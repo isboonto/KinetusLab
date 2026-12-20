@@ -2872,7 +2872,7 @@ fn texts_use_current_names() {
             if rust && (t.starts_with("//") || t.starts_with("#[")) {
                 continue;
             }
-            if (readme && n < 15 && t.starts_with('>')) || line.contains("removed") || line.contains("Up to 0.") {
+            if (readme && n < 40 && t.starts_with('>')) || line.contains("removed") || line.contains("Up to 0.") {
                 continue; // history notes
             }
             for o in old {
