@@ -1,0 +1,796 @@
+{
+ "format": "mujoco_lab_model_builder",
+ "version": 1,
+ "name": "arm_pid_masked",
+ "diagram": {
+  "blocks": [
+   {
+    "id": 1,
+    "name": "World",
+    "kind": {
+     "type": "World"
+    },
+    "pos": [
+     30.0,
+     60.0
+    ]
+   },
+   {
+    "id": 20,
+    "name": "Ref1",
+    "kind": {
+     "type": "Step",
+     "t0": 0.5,
+     "y0": 0.0,
+     "y1": 1.2
+    },
+    "pos": [
+     30.0,
+     420.0
+    ]
+   },
+   {
+    "id": 21,
+    "name": "Ref2",
+    "kind": {
+     "type": "Sine",
+     "amp": 0.5,
+     "freq": 0.5,
+     "phase": 0.0,
+     "bias": 0.0
+    },
+    "pos": [
+     30.0,
+     560.0
+    ]
+   },
+   {
+    "id": 22,
+    "name": "Err1",
+    "kind": {
+     "type": "Sum",
+     "signs": "+-"
+    },
+    "pos": [
+     180.0,
+     420.0
+    ]
+   },
+   {
+    "id": 23,
+    "name": "Err2",
+    "kind": {
+     "type": "Sum",
+     "signs": "+-"
+    },
+    "pos": [
+     180.0,
+     560.0
+    ]
+   },
+   {
+    "id": 24,
+    "name": "PID1",
+    "kind": {
+     "type": "Pid",
+     "kp": 60.0,
+     "ki": 30.0,
+     "kd": 8.0,
+     "n": 100.0,
+     "lo": -15.0,
+     "hi": 15.0
+    },
+    "pos": [
+     330.0,
+     420.0
+    ]
+   },
+   {
+    "id": 25,
+    "name": "PID2",
+    "kind": {
+     "type": "Pid",
+     "kp": 25.0,
+     "ki": 10.0,
+     "kd": 3.0,
+     "n": 100.0,
+     "lo": -6.0,
+     "hi": 6.0
+    },
+    "pos": [
+     330.0,
+     560.0
+    ]
+   },
+   {
+    "id": 26,
+    "name": "Scope",
+    "kind": {
+     "type": "Scope",
+     "n": 4
+    },
+    "pos": [
+     520.0,
+     480.0
+    ]
+   },
+   {
+    "id": 40,
+    "name": "Arm",
+    "kind": {
+     "type": "Subsystem",
+     "inner": {
+      "blocks": [
+       {
+        "id": 2,
+        "name": "Base",
+        "kind": {
+         "type": "Solid",
+         "shape": "Box",
+         "size": [
+          0.12,
+          0.12,
+          0.04
+         ],
+         "mass": 0.0,
+         "inertia": "FromShape",
+         "color": [
+          0.3,
+          0.3,
+          0.33
+         ]
+        },
+        "pos": [
+         180.0,
+         0.0
+        ]
+       },
+       {
+        "id": 3,
+        "name": "Shoulder",
+        "kind": {
+         "type": "Revolute",
+         "axis": "Y",
+         "k": 0.0,
+         "c": 0.05,
+         "q_eq": 0.0,
+         "q0": 0.0,
+         "v0": 0.0,
+         "actuated": true,
+         "sense_q": true,
+         "sense_v": true
+        },
+        "pos": [
+         180.0,
+         100.0
+        ]
+       },
+       {
+        "id": 4,
+        "name": "Link1Centre",
+        "kind": {
+         "type": "Transform",
+         "t": [
+          0.0,
+          0.0,
+          -0.25
+         ],
+         "axis": "Z",
+         "angle": 0.0
+        },
+        "pos": [
+         340.0,
+         40.0
+        ]
+       },
+       {
+        "id": 5,
+        "name": "Link1",
+        "kind": {
+         "type": "Solid",
+         "shape": "Cylinder",
+         "size": [
+          0.02,
+          0.5,
+          0.0
+         ],
+         "mass": 1.0,
+         "inertia": "FromShape",
+         "color": [
+          0.2,
+          0.4,
+          0.8
+         ]
+        },
+        "pos": [
+         500.0,
+         40.0
+        ]
+       },
+       {
+        "id": 6,
+        "name": "ElbowOffset",
+        "kind": {
+         "type": "Transform",
+         "t": [
+          0.0,
+          0.0,
+          -0.5
+         ],
+         "axis": "Z",
+         "angle": 0.0
+        },
+        "pos": [
+         340.0,
+         160.0
+        ]
+       },
+       {
+        "id": 7,
+        "name": "Elbow",
+        "kind": {
+         "type": "Revolute",
+         "axis": "Y",
+         "k": 0.0,
+         "c": 0.02,
+         "q_eq": 0.0,
+         "q0": 0.0,
+         "v0": 0.0,
+         "actuated": true,
+         "sense_q": true,
+         "sense_v": true
+        },
+        "pos": [
+         500.0,
+         160.0
+        ]
+       },
+       {
+        "id": 8,
+        "name": "Link2Centre",
+        "kind": {
+         "type": "Transform",
+         "t": [
+          0.0,
+          0.0,
+          -0.2
+         ],
+         "axis": "Z",
+         "angle": 0.0
+        },
+        "pos": [
+         660.0,
+         120.0
+        ]
+       },
+       {
+        "id": 9,
+        "name": "Link2",
+        "kind": {
+         "type": "Solid",
+         "shape": "Cylinder",
+         "size": [
+          0.015,
+          0.4,
+          0.0
+         ],
+         "mass": 0.6,
+         "inertia": "FromShape",
+         "color": [
+          0.9,
+          0.5,
+          0.1
+         ]
+        },
+        "pos": [
+         820.0,
+         120.0
+        ]
+       },
+       {
+        "id": 10,
+        "name": "TipOffset",
+        "kind": {
+         "type": "Transform",
+         "t": [
+          0.0,
+          0.0,
+          -0.4
+         ],
+         "axis": "Z",
+         "angle": 0.0
+        },
+        "pos": [
+         660.0,
+         220.0
+        ]
+       },
+       {
+        "id": 11,
+        "name": "Payload",
+        "kind": {
+         "type": "Solid",
+         "shape": "Sphere",
+         "size": [
+          0.04,
+          0.0,
+          0.0
+         ],
+         "mass": 0.3,
+         "inertia": "FromShape",
+         "color": [
+          0.8,
+          0.2,
+          0.2
+         ]
+        },
+        "pos": [
+         820.0,
+         220.0
+        ]
+       },
+       {
+        "id": 30,
+        "name": "Mount",
+        "kind": {
+         "type": "ConnPort",
+         "right": false
+        },
+        "pos": [
+         30.0,
+         0.0
+        ]
+       },
+       {
+        "id": 31,
+        "name": "Tau1",
+        "kind": {
+         "type": "Inport"
+        },
+        "pos": [
+         30.0,
+         100.0
+        ]
+       },
+       {
+        "id": 32,
+        "name": "Tau2",
+        "kind": {
+         "type": "Inport"
+        },
+        "pos": [
+         30.0,
+         200.0
+        ]
+       },
+       {
+        "id": 33,
+        "name": "Q1",
+        "kind": {
+         "type": "Outport"
+        },
+        "pos": [
+         980.0,
+         0.0
+        ]
+       },
+       {
+        "id": 34,
+        "name": "Q2",
+        "kind": {
+         "type": "Outport"
+        },
+        "pos": [
+         980.0,
+         100.0
+        ]
+       },
+       {
+        "id": 35,
+        "name": "W1",
+        "kind": {
+         "type": "Outport"
+        },
+        "pos": [
+         980.0,
+         200.0
+        ]
+       },
+       {
+        "id": 36,
+        "name": "W2",
+        "kind": {
+         "type": "Outport"
+        },
+        "pos": [
+         980.0,
+         300.0
+        ]
+       }
+      ],
+      "wires": [
+       {
+        "a": {
+         "block": 3,
+         "port": "F"
+        },
+        "b": {
+         "block": 4,
+         "port": "B"
+        }
+       },
+       {
+        "a": {
+         "block": 4,
+         "port": "F"
+        },
+        "b": {
+         "block": 5,
+         "port": "R"
+        }
+       },
+       {
+        "a": {
+         "block": 3,
+         "port": "F"
+        },
+        "b": {
+         "block": 6,
+         "port": "B"
+        }
+       },
+       {
+        "a": {
+         "block": 6,
+         "port": "F"
+        },
+        "b": {
+         "block": 7,
+         "port": "B"
+        }
+       },
+       {
+        "a": {
+         "block": 7,
+         "port": "F"
+        },
+        "b": {
+         "block": 8,
+         "port": "B"
+        }
+       },
+       {
+        "a": {
+         "block": 8,
+         "port": "F"
+        },
+        "b": {
+         "block": 9,
+         "port": "R"
+        }
+       },
+       {
+        "a": {
+         "block": 7,
+         "port": "F"
+        },
+        "b": {
+         "block": 10,
+         "port": "B"
+        }
+       },
+       {
+        "a": {
+         "block": 10,
+         "port": "F"
+        },
+        "b": {
+         "block": 11,
+         "port": "R"
+        }
+       },
+       {
+        "a": {
+         "block": 30,
+         "port": "F"
+        },
+        "b": {
+         "block": 2,
+         "port": "R"
+        }
+       },
+       {
+        "a": {
+         "block": 30,
+         "port": "F"
+        },
+        "b": {
+         "block": 3,
+         "port": "B"
+        }
+       },
+       {
+        "a": {
+         "block": 31,
+         "port": "y"
+        },
+        "b": {
+         "block": 3,
+         "port": "t"
+        }
+       },
+       {
+        "a": {
+         "block": 32,
+         "port": "y"
+        },
+        "b": {
+         "block": 7,
+         "port": "t"
+        }
+       },
+       {
+        "a": {
+         "block": 3,
+         "port": "q"
+        },
+        "b": {
+         "block": 33,
+         "port": "u"
+        }
+       },
+       {
+        "a": {
+         "block": 7,
+         "port": "q"
+        },
+        "b": {
+         "block": 34,
+         "port": "u"
+        }
+       },
+       {
+        "a": {
+         "block": 3,
+         "port": "w"
+        },
+        "b": {
+         "block": 35,
+         "port": "u"
+        }
+       },
+       {
+        "a": {
+         "block": 7,
+         "port": "w"
+        },
+        "b": {
+         "block": 36,
+         "port": "u"
+        }
+       }
+      ],
+      "next_id": 37,
+      "gravity": [
+       0.0,
+       0.0,
+       -9.81
+      ],
+      "stop_time": 10.0,
+      "timestep": 0.001
+     },
+     "mask": {
+      "icon": "2-link arm\nm1={m1} kg  m2={m2} kg\nmp={mp} kg",
+      "description": "Planar two-link arm (hanging, q = 0 down), both joints torque driven. Link lengths 0.5 m and 0.4 m.",
+      "params": [
+       {
+        "name": "m1",
+        "prompt": "Link 1 mass",
+        "unit": "kg",
+        "value": 1.0,
+        "targets": [
+         {
+          "block": "Link1",
+          "field": "mass"
+         }
+        ]
+       },
+       {
+        "name": "m2",
+        "prompt": "Link 2 mass",
+        "unit": "kg",
+        "value": 0.6,
+        "targets": [
+         {
+          "block": "Link2",
+          "field": "mass"
+         }
+        ]
+       },
+       {
+        "name": "mp",
+        "prompt": "Payload mass",
+        "unit": "kg",
+        "value": 0.3,
+        "targets": [
+         {
+          "block": "Payload",
+          "field": "mass"
+         }
+        ]
+       },
+       {
+        "name": "c1",
+        "prompt": "Shoulder damping",
+        "unit": "N\u00b7m\u00b7s/rad",
+        "value": 0.05,
+        "targets": [
+         {
+          "block": "Shoulder",
+          "field": "c"
+         }
+        ]
+       },
+       {
+        "name": "c2",
+        "prompt": "Elbow damping",
+        "unit": "N\u00b7m\u00b7s/rad",
+        "value": 0.02,
+        "targets": [
+         {
+          "block": "Elbow",
+          "field": "c"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    "pos": [
+     700.0,
+     420.0
+    ]
+   }
+  ],
+  "wires": [
+   {
+    "a": {
+     "block": 1,
+     "port": "F"
+    },
+    "b": {
+     "block": 40,
+     "port": "Mount"
+    }
+   },
+   {
+    "a": {
+     "block": 20,
+     "port": "y"
+    },
+    "b": {
+     "block": 22,
+     "port": "in1"
+    }
+   },
+   {
+    "a": {
+     "block": 40,
+     "port": "Q1"
+    },
+    "b": {
+     "block": 22,
+     "port": "in2"
+    }
+   },
+   {
+    "a": {
+     "block": 22,
+     "port": "y"
+    },
+    "b": {
+     "block": 24,
+     "port": "u"
+    }
+   },
+   {
+    "a": {
+     "block": 24,
+     "port": "y"
+    },
+    "b": {
+     "block": 40,
+     "port": "Tau1"
+    }
+   },
+   {
+    "a": {
+     "block": 21,
+     "port": "y"
+    },
+    "b": {
+     "block": 23,
+     "port": "in1"
+    }
+   },
+   {
+    "a": {
+     "block": 40,
+     "port": "Q2"
+    },
+    "b": {
+     "block": 23,
+     "port": "in2"
+    }
+   },
+   {
+    "a": {
+     "block": 23,
+     "port": "y"
+    },
+    "b": {
+     "block": 25,
+     "port": "u"
+    }
+   },
+   {
+    "a": {
+     "block": 25,
+     "port": "y"
+    },
+    "b": {
+     "block": 40,
+     "port": "Tau2"
+    }
+   },
+   {
+    "a": {
+     "block": 20,
+     "port": "y"
+    },
+    "b": {
+     "block": 26,
+     "port": "in1"
+    }
+   },
+   {
+    "a": {
+     "block": 40,
+     "port": "Q1"
+    },
+    "b": {
+     "block": 26,
+     "port": "in2"
+    }
+   },
+   {
+    "a": {
+     "block": 21,
+     "port": "y"
+    },
+    "b": {
+     "block": 26,
+     "port": "in3"
+    }
+   },
+   {
+    "a": {
+     "block": 40,
+     "port": "Q2"
+    },
+    "b": {
+     "block": 26,
+     "port": "in4"
+    }
+   }
+  ],
+  "next_id": 41,
+  "gravity": [
+   0.0,
+   0.0,
+   -9.81
+  ],
+  "stop_time": 10.0,
+  "timestep": 0.001
+ }
+}

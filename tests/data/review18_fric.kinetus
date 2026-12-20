@@ -1,0 +1,141 @@
+{
+ "format": "mujoco_lab_model_builder",
+ "version": 2,
+ "name": "fric",
+ "diagram": {
+  "blocks": [
+   {
+    "id": 1,
+    "name": "W1",
+    "kind": {
+     "type": "World"
+    },
+    "pos": [
+     190.0,
+     60.0
+    ]
+   },
+   {
+    "id": 2,
+    "name": "F1",
+    "kind": {
+     "type": "Step",
+     "t0": 0.5,
+     "y0": 0.0,
+     "y1": 5.0
+    },
+    "pos": [
+     340.0,
+     60.0
+    ]
+   },
+   {
+    "id": 3,
+    "name": "Jx",
+    "kind": {
+     "type": "Prismatic",
+     "axis": "X",
+     "k": 20.0,
+     "c": 2.0,
+     "q_eq": 0.0,
+     "q0": 0.0,
+     "v0": 0.0,
+     "actuated": true,
+     "sense_q": true,
+     "sense_v": true,
+     "friction": 1.0
+    },
+    "pos": [
+     490.0,
+     60.0
+    ]
+   },
+   {
+    "id": 4,
+    "name": "M",
+    "kind": {
+     "type": "Solid",
+     "shape": "Box",
+     "size": [
+      0.1,
+      0.1,
+      0.1
+     ],
+     "mass": 1.0,
+     "inertia": "PointMass",
+     "color": [
+      0.5,
+      0.5,
+      0.5
+     ]
+    },
+    "pos": [
+     640.0,
+     60.0
+    ]
+   },
+   {
+    "id": 5,
+    "name": "S",
+    "kind": {
+     "type": "Scope",
+     "n": 1
+    },
+    "pos": [
+     790.0,
+     60.0
+    ]
+   }
+  ],
+  "wires": [
+   {
+    "a": {
+     "block": 1,
+     "port": "F"
+    },
+    "b": {
+     "block": 3,
+     "port": "B"
+    }
+   },
+   {
+    "a": {
+     "block": 3,
+     "port": "F"
+    },
+    "b": {
+     "block": 4,
+     "port": "R"
+    }
+   },
+   {
+    "a": {
+     "block": 2,
+     "port": "y"
+    },
+    "b": {
+     "block": 3,
+     "port": "f"
+    }
+   },
+   {
+    "a": {
+     "block": 3,
+     "port": "p"
+    },
+    "b": {
+     "block": 5,
+     "port": "in1"
+    }
+   }
+  ],
+  "next_id": 99,
+  "gravity": [
+   0.0,
+   0.0,
+   -9.81
+  ],
+  "stop_time": 5.0,
+  "timestep": 0.001
+ }
+}

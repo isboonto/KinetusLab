@@ -1,0 +1,31 @@
+{"format":"mujoco_lab_model_builder","version":1,"name":"mask_expr","diagram":{
+"blocks":[
+{"id":1,"name":"World","kind":{"type":"World"},"pos":[30,40]},
+{"id":2,"name":"Rotor","kind":{"type":"Subsystem","inner":{
+  "blocks":[
+   {"id":1,"name":"Base","kind":{"type":"ConnPort","right":false},"pos":[20,40]},
+   {"id":2,"name":"Shaft","kind":{"type":"Revolute","axis":"Z","k":0,"c":0,"q_eq":0,"q0":0,"v0":0,"actuated":true,"sense_q":false,"sense_v":true},"pos":[180,40],"exprs":{"Damping":"b","Coulomb friction":"mu"}},
+   {"id":3,"name":"Disc","kind":{"type":"Solid","shape":"Cylinder","size":[0.05,0.02,0],"mass":1.0,"inertia":{"Custom":[1.0,1.0,1.0]},"color":[0.8,0.5,0.2]},"pos":[340,40],"exprs":{"Ixx":"J","Iyy":"J","Izz":"J"}},
+   {"id":4,"name":"tau","kind":{"type":"Inport"},"pos":[20,160]},
+   {"id":5,"name":"w","kind":{"type":"Outport"},"pos":[340,160]}
+  ],
+  "wires":[
+   {"a":{"block":1,"port":"F"},"b":{"block":2,"port":"B"}},
+   {"a":{"block":2,"port":"F"},"b":{"block":3,"port":"R"}},
+   {"a":{"block":4,"port":"y"},"b":{"block":2,"port":"t"}},
+   {"a":{"block":2,"port":"w"},"b":{"block":5,"port":"u"}}
+  ],
+  "next_id":6,"gravity":[0,0,-9.81],"stop_time":2.0,"timestep":0.001},
+  "mask":{"icon":"Rotor\nJ={J} b={b} mu={mu}","description":"rotor with viscous and Coulomb friction","params":[
+    {"name":"J","prompt":"Inertia","unit":"kg·m²","value":0.01,"targets":[]},
+    {"name":"b","prompt":"Viscous damping","unit":"N·m·s/rad","value":0.1,"targets":[]},
+    {"name":"mu","prompt":"Coulomb friction","unit":"N·m","value":0.05,"targets":[]}]}},"pos":[200,40]},
+{"id":3,"name":"T","kind":{"type":"Step","t0":0.0,"y0":0,"y1":0.1},"pos":[30,220]},
+{"id":4,"name":"Speed","kind":{"type":"Scope","n":1},"pos":[420,220]}
+],
+"wires":[
+{"a":{"block":1,"port":"F"},"b":{"block":2,"port":"Base"}},
+{"a":{"block":3,"port":"y"},"b":{"block":2,"port":"tau"}},
+{"a":{"block":2,"port":"w"},"b":{"block":4,"port":"in1"}}
+],
+"next_id":5,"gravity":[0,0,-9.81],"stop_time":2.0,"timestep":0.001}}

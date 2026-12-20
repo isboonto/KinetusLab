@@ -1,0 +1,37 @@
+{
+  "format": "mujoco_lab_model_builder",
+  "version": 1,
+  "name": "msd_params",
+  "diagram": {
+    "blocks": [
+      {"id": 1, "name": "World", "kind": {"type": "World"}, "pos": [30, 60]},
+      {"id": 2, "name": "Slider", "kind": {"type": "Prismatic", "axis": "X", "k": 0.0, "c": 0.0, "q_eq": 0.0, "q0": 0.0, "v0": 0.0, "actuated": true, "sense_q": true, "sense_v": false}, "pos": [180, 60],
+       "exprs": {"Spring stiffness": "k", "Damping": "c"}},
+      {"id": 3, "name": "Mass", "kind": {"type": "Solid", "shape": "Box", "size": [0.2, 0.2, 0.2], "mass": 1.0, "inertia": "PointMass", "color": [0.2, 0.6, 0.3]}, "pos": [340, 60],
+       "exprs": {"Mass": "m"}},
+      {"id": 4, "name": "F", "kind": {"type": "Step", "t0": 0.5, "y0": 0.0, "y1": 1.0}, "pos": [30, 200], "unit": "N",
+       "exprs": {"Final value": "F0"}},
+      {"id": 5, "name": "Gain", "kind": {"type": "Gain", "k": 1.0}, "pos": [180, 200], "exprs": {"Gain k": "1/k"}},
+      {"id": 6, "name": "Scope", "kind": {"type": "Scope", "n": 2}, "pos": [400, 200]}
+    ],
+    "wires": [
+      {"a": {"block": 1, "port": "F"}, "b": {"block": 2, "port": "B"}},
+      {"a": {"block": 2, "port": "F"}, "b": {"block": 3, "port": "R"}},
+      {"a": {"block": 4, "port": "y"}, "b": {"block": 2, "port": "f"}},
+      {"a": {"block": 4, "port": "y"}, "b": {"block": 5, "port": "u"}},
+      {"a": {"block": 2, "port": "p"}, "b": {"block": 6, "port": "in1"}},
+      {"a": {"block": 5, "port": "y"}, "b": {"block": 6, "port": "in2"}}
+    ],
+    "params": [
+      {"name": "m", "prompt": "Mass", "unit": "kg", "value": 2.0},
+      {"name": "k", "prompt": "Spring stiffness", "unit": "N/m", "value": 8.0},
+      {"name": "c", "prompt": "Damping", "unit": "N·s/m", "value": 0.8},
+      {"name": "F0", "prompt": "Force step", "unit": "N", "value": 2.0}
+    ],
+    "next_id": 7,
+    "gravity": [0.0, 0.0, -9.81],
+    "stop_time": 20.0,
+    "timestep": 0.001,
+    "integrator": "RK4"
+  }
+}

@@ -1,0 +1,23 @@
+{"format":"mujoco_lab_model_builder","version":1,"name":"cruise_b300","diagram":{
+"blocks":[
+{"id":1,"name":"World","kind":{"type":"World"},"pos":[30,40]},
+{"id":2,"name":"Car","kind":{"type":"Prismatic","axis":"X","k":0,"c":150,"q_eq":0,"q0":0,"v0":0,"actuated":true,"sense_q":false,"sense_v":true},"pos":[180,40],"exprs":{"Damping":"b"}},
+{"id":3,"name":"Body","kind":{"type":"Solid","shape":"Box","size":[2.0,1.0,0.5],"mass":1000.0,"inertia":"FromShape","color":[0.2,0.3,0.6]},"pos":[340,40]},
+{"id":4,"name":"SetSpeed","kind":{"type":"Constant","v":50},"pos":[30,220]},
+{"id":5,"name":"Controller","kind":{"type":"Gain","k":100},"pos":[180,220],"exprs":{"Gain k":"b/2.237"}},
+{"id":6,"name":"Speed_mph","kind":{"type":"Gain","k":2.237},"pos":[340,220]},
+{"id":7,"name":"G_vehicle","kind":{"type":"TransferFcn","num":[2.237],"den":[1000.0,150.0]},"pos":[340,320],"exprs":{"Denominator coefficient 2":"b"}},
+{"id":8,"name":"Scope","kind":{"type":"Scope","n":2},"pos":[520,260]}
+],
+"wires":[
+{"a":{"block":1,"port":"F"},"b":{"block":2,"port":"B"}},
+{"a":{"block":2,"port":"F"},"b":{"block":3,"port":"R"}},
+{"a":{"block":4,"port":"y"},"b":{"block":5,"port":"u"}},
+{"a":{"block":5,"port":"y"},"b":{"block":2,"port":"f"}},
+{"a":{"block":5,"port":"y"},"b":{"block":7,"port":"u"}},
+{"a":{"block":2,"port":"v"},"b":{"block":6,"port":"u"}},
+{"a":{"block":6,"port":"y"},"b":{"block":8,"port":"in1"}},
+{"a":{"block":7,"port":"y"},"b":{"block":8,"port":"in2"}}
+],
+"params":[{"name":"b","prompt":"Rolling and drag friction","unit":"N·s/m","value":300.0,"targets":[]}],
+"next_id":9,"gravity":[0,0,0],"stop_time":30.0,"timestep":0.01}}

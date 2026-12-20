@@ -1,0 +1,12 @@
+{"format":"mujoco_lab_model_builder","version":1,"name":"sig_div_noG","diagram":{
+"blocks":[
+{"id":3,"name":"Int","kind":{"type":"Integrator","x0":1},"pos":[200,200]},
+{"id":4,"name":"K","kind":{"type":"Gain","k":-120},"pos":[350,200]},
+{"id":5,"name":"Scope","kind":{"type":"Scope","n":1},"pos":[500,60]}
+],
+"wires":[
+{"a":{"block":4,"port":"y"},"b":{"block":3,"port":"u"}},
+{"a":{"block":3,"port":"y"},"b":{"block":4,"port":"u"}},
+{"a":{"block":3,"port":"y"},"b":{"block":5,"port":"in1"}}
+],
+"next_id":6,"gravity":[0,0,-9.81],"stop_time":5.0,"timestep":0.012}}

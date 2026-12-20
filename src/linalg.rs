@@ -1,0 +1,351 @@
+//! Small numerical helpers: eigenvalues, polynomials, matrix log/exp, transfer functions.
+
+use nalgebra::{DMatrix, DVector};
+use num_complex::Complex64;
+
+pub type Mat = DMatrix<f64>;
+
+/// Eigenvalues of a real square matrix (complex in general).
+pub fn eig(a: &Mat) -> Vec<Complex64> {
+    if a.nrows() == 0 {
+        return vec![];
+    }
+    a.clone().complex_eigenvalues().iter().copied().collect()
+}
+
+/// Polynomial (highest power first) with the given roots.
+pub fn poly_from_roots(roots: &[Complex64]) -> Vec<f64> {
+    let mut p = vec![Complex64::new(1.0, 0.0)];
+    for r in roots {
+        let mut q = vec![Complex64::new(0.0, 0.0); p.len() + 1];
+        for (i, c) in p.iter().enumerate() {
+            q[i] += c;
+            q[i + 1] -= c * r;
+        }
+        p = q;
+    }
+    p.iter().map(|c| c.re).collect()
+}
+
+pub fn trim_leading(p: &[f64]) -> Vec<f64> {
+    let i = p.iter().position(|&c| c != 0.0).unwrap_or(p.len());
+    if i == p.len() { vec![0.0] } else { p[i..].to_vec() }
+}
+
+/// Roots of a polynomial (highest power first) via the companion matrix.
+pub fn roots(p: &[f64]) -> Vec<Complex64> {
+    let p = trim_leading(p);
+    let n = p.len() - 1;
+    if n == 0 {
+        return vec![];
+    }
+    // strip trailing zeros -> roots at the origin
+    let nz = p.iter().rev().take_while(|&&c| c == 0.0).count();
+    let core = &p[..p.len() - nz];
+    let m = core.len() - 1;
+    let mut out = vec![Complex64::new(0.0, 0.0); nz];
+    if m > 0 {
+        let mut c = Mat::zeros(m, m);
+        for j in 0..m {
+            c[(0, j)] = -core[j + 1] / core[0];
+        }
+        for i in 1..m {
+            c[(i, i - 1)] = 1.0;
+        }
+        out.extend(eig(&c));
+    }
+    out
+}
+
+pub fn polyadd(a: &[f64], b: &[f64]) -> Vec<f64> {
+    let n = a.len().max(b.len());
+    let mut out = vec![0.0; n];
+    for (i, v) in a.iter().enumerate() {
+        out[n - a.len() + i] += v;
+    }
+    for (i, v) in b.iter().enumerate() {
+        out[n - b.len() + i] += v;
+    }
+    out
+}
+
+pub fn polymul(a: &[f64], b: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0; a.len() + b.len() - 1];
+    for (i, x) in a.iter().enumerate() {
+        for (j, y) in b.iter().enumerate() {
+            out[i + j] += x * y;
+        }
+    }
+    out
+}
+
+pub fn polyscale(a: &[f64], k: f64) -> Vec<f64> {
+    a.iter().map(|v| v * k).collect()
+}
+
+pub fn polyval_c(p: &[f64], s: Complex64) -> Complex64 {
+    p.iter().fold(Complex64::new(0.0, 0.0), |acc, &c| acc * s + c)
+}
+
+/// SISO state space -> transfer function num/den (like scipy.signal.ss2tf).
+/// `b` is a column (n), `c` a row (n), `d` scalar.
+pub fn ss2tf(a: &Mat, b: &DVector<f64>, c: &DVector<f64>, d: f64) -> (Vec<f64>, Vec<f64>) {
+    let n = a.nrows();
+    if n == 0 {
+        return (vec![d], vec![1.0]);
+    }
+    let den = poly_from_roots(&eig(a));
+    let abc = a - b * c.transpose();
+    let p2 = poly_from_roots(&eig(&abc));
+    // num = poly(A - BC) + (D - 1) den
+    let num = polyadd(&p2, &polyscale(&den, d - 1.0));
+    (clean_num(&num), den)
+}
+
+/// `ss2tf` followed by `minreal`: the transfer function as students should see it.
+pub fn ss2tf_min(a: &Mat, b: &DVector<f64>, c: &DVector<f64>, d: f64) -> (Vec<f64>, Vec<f64>) {
+    let (n, dd) = ss2tf(a, b, c, d);
+    minreal(&n, &dd, MINREAL_TOL)
+}
+
+/// Relative tolerance for cancelling a zero against a pole (MuJoCo's finite-difference
+/// linearisation puts a cancelling pair about 1e-6 apart).
+pub const MINREAL_TOL: f64 = 1e-4;
+
+/// Minimal form of num/den: cancel the zeros that sit on poles (|z − p| ≤ tol·max(1, |p|)), like
+/// MATLAB's `minreal`. A speed output of a model whose state includes the position gives
+/// s·N(s) / (s·D(s)) from `ss2tf`: the s = 0 pole is not part of the transfer function and must not
+/// be shown as a pole (or make a speed loop look marginally stable). The gain is kept.
+pub fn minreal(num: &[f64], den: &[f64], tol: f64) -> (Vec<f64>, Vec<f64>) {
+    let num = trim_leading(num);
+    let den = trim_leading(den);
+    if num.len() < 2 || den.len() < 2 || num.iter().all(|&c| c == 0.0) {
+        return (num, den);
+    }
+    let zs = roots(&num);
+    let mut ps = roots(&den);
+    let mut keep_z = Vec::new();
+    for z in zs {
+        let best = ps.iter().enumerate()
+            .map(|(i, p)| (i, (z - p).norm(), p.norm()))
+            .filter(|&(_, d, pn)| d <= tol * pn.max(1.0))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        match best {
+            Some((i, _, _)) => { ps.remove(i); }
+            None => keep_z.push(z),
+        }
+    }
+    if ps.len() + 1 == den.len() {
+        return (num, den); // nothing cancelled
+    }
+    let n = polyscale(&poly_from_roots(&keep_z), num[0]);
+    let d = polyscale(&poly_from_roots(&ps), den[0]);
+    (clean_num(&n), d)
+}
+
+/// Remove numerical noise from a numerator: leading coefficients ~1e-3 of the largest
+/// are O(dt) finite-difference artefacts of MuJoCo's discrete-time linearisation.
+pub fn clean_num(num: &[f64]) -> Vec<f64> {
+    let nmax = num.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let mut v: Vec<f64> = num.to_vec();
+    while v.len() > 1 && v[0].abs() < 1e-7 * nmax {
+        v.remove(0);
+    }
+    for c in v.iter_mut() {
+        // rounding noise: an 8th-order loop has coefficients up to 10⁹ and showed +0.009171 for a 0 (review)
+        if c.abs() < 1e-10 * nmax.max(1e-300) {
+            *c = 0.0;
+        }
+    }
+    trim_leading(&v)
+}
+
+fn norm1(m: &Mat) -> f64 {
+    (0..m.ncols()).map(|j| m.column(j).iter().map(|v| v.abs()).sum::<f64>()).fold(0.0, f64::max)
+}
+
+/// Matrix square root (Denman-Beavers iteration).
+fn sqrtm(x: &Mat) -> Option<Mat> {
+    let n = x.nrows();
+    let mut y = x.clone();
+    let mut z = Mat::identity(n, n);
+    for _ in 0..100 {
+        let yi = y.clone().try_inverse()?;
+        let zi = z.clone().try_inverse()?;
+        let y2 = (&y + zi) * 0.5;
+        let z2 = (&z + yi) * 0.5;
+        let diff = norm1(&(&y2 - &y));
+        y = y2;
+        z = z2;
+        if diff < 1e-14 * norm1(&y).max(1.0) {
+            break;
+        }
+    }
+    Some(y)
+}
+
+/// Principal matrix logarithm by inverse scaling and squaring + Mercator series.
+pub fn logm(m: &Mat) -> Option<Mat> {
+    let n = m.nrows();
+    let id = Mat::identity(n, n);
+    let mut x = m.clone();
+    let mut k = 0;
+    while norm1(&(&x - &id)) > 0.2 {
+        x = sqrtm(&x)?;
+        k += 1;
+        if k > 40 {
+            return None;
+        }
+    }
+    let e = &x - &id;
+    let mut term = e.clone();
+    let mut sum = e.clone();
+    for j in 2..60 {
+        term = &term * &e;
+        let s = if j % 2 == 0 { -1.0 } else { 1.0 };
+        sum += &term * (s / j as f64);
+        if norm1(&term) < 1e-17 {
+            break;
+        }
+    }
+    let out = sum * 2f64.powi(k);
+    out.iter().all(|v| v.is_finite()).then_some(out)
+}
+
+pub fn expm(m: &Mat) -> Mat {
+    m.exp()
+}
+
+/// Least squares solve X b = y.
+pub fn lstsq(x: &Mat, y: &DVector<f64>) -> DVector<f64> {
+    let svd = x.clone().svd(true, true);
+    svd.solve(y, 1e-12).unwrap_or_else(|_| DVector::zeros(x.ncols()))
+}
+
+pub fn rank(m: &Mat) -> usize {
+    if m.nrows() == 0 || m.ncols() == 0 {
+        return 0;
+    }
+    let s = m.clone().svd(false, false).singular_values;
+    let smax = s.iter().cloned().fold(0.0, f64::max);
+    s.iter().filter(|&&v| v > 1e-8 * smax.max(1.0)).count()
+}
+
+/// Solve the continuous Lyapunov equation Aᵀ X + X A + M = 0 (small n: Kronecker form).
+pub fn lyap(a: &Mat, m: &Mat) -> Option<Mat> {
+    let n = a.nrows();
+    let i = Mat::identity(n, n);
+    let at = a.transpose();
+    // column-major vec: vec(Aᵀ X) = (I ⊗ Aᵀ) vec X, vec(X A) = (Aᵀ ⊗ I) vec X
+    let k = i.kronecker(&at) + at.kronecker(&i);
+    let rhs = DVector::from_iterator(n * n, m.iter().map(|v| -v));
+    let x = k.lu().solve(&rhs)?;
+    let x = Mat::from_column_slice(n, n, x.as_slice());
+    Some((&x + x.transpose()) * 0.5)
+}
+
+/// Stabilising solution P of the continuous algebraic Riccati equation (CARE)
+/// Aᵀ P + P A − P B R⁻¹ Bᵀ P + Q = 0, so that K = R⁻¹ Bᵀ P makes A − B K stable.
+///
+/// Method: the matrix sign function of the Hamiltonian H = [A, −B R⁻¹ Bᵀ; −Q, −Aᵀ] (Newton
+/// iteration with determinant scaling) gives the stable invariant subspace [I; P]; a few
+/// Newton–Kleinman steps (one Lyapunov solve each) then polish P to machine precision.
+/// None when (A, B) is not stabilisable or (A, Q) has unobservable modes on the imaginary axis.
+pub fn care(a: &Mat, b: &Mat, q: &Mat, r: &Mat) -> Option<Mat> {
+    let n = a.nrows();
+    let rinv = r.clone().try_inverse()?;
+    let g = b * &rinv * b.transpose();
+    let mut h = Mat::zeros(2 * n, 2 * n);
+    h.view_mut((0, 0), (n, n)).copy_from(a);
+    h.view_mut((0, n), (n, n)).copy_from(&(-&g));
+    h.view_mut((n, 0), (n, n)).copy_from(&(-q));
+    h.view_mut((n, n), (n, n)).copy_from(&(-a.transpose()));
+    let mut z = h;
+    for _ in 0..100 {
+        let det = z.determinant().abs();
+        if !(det > 0.0) || !det.is_finite() {
+            return None;
+        }
+        let c = det.powf(-1.0 / (2.0 * n as f64));
+        let zi = (&z * c).try_inverse()?;
+        let zn = (&z * c + zi) * 0.5;
+        let diff = (&zn - &z).abs().sum();
+        let size = zn.abs().sum();
+        z = zn;
+        if diff <= 1e-13 * size {
+            break;
+        }
+    }
+    // (W + I) [I; P] = 0  →  [W12; W22 + I] P = −[W11 + I; W21]
+    let i = Mat::identity(n, n);
+    let mut lhs = Mat::zeros(2 * n, n);
+    lhs.view_mut((0, 0), (n, n)).copy_from(&z.view((0, n), (n, n)));
+    lhs.view_mut((n, 0), (n, n)).copy_from(&(z.view((n, n), (n, n)) + &i));
+    let mut rhs = Mat::zeros(2 * n, n);
+    rhs.view_mut((0, 0), (n, n)).copy_from(&(-(z.view((0, 0), (n, n)) + &i)));
+    rhs.view_mut((n, 0), (n, n)).copy_from(&(-z.view((n, 0), (n, n))));
+    let mut p = lhs.svd(true, true).solve(&rhs, 1e-14).ok()?;
+    p = (&p + p.transpose()) * 0.5;
+    // Newton–Kleinman polish
+    for _ in 0..6 {
+        let k = &rinv * b.transpose() * &p;
+        let acl = a - b * &k;
+        if eig(&acl).iter().any(|l| l.re >= 0.0) {
+            return None;
+        }
+        let pn = lyap(&acl, &(q + k.transpose() * r * &k))?;
+        let d = (&pn - &p).abs().max();
+        p = pn;
+        if d <= 1e-14 * p.abs().max().max(1.0) {
+            break;
+        }
+    }
+    let k = &rinv * b.transpose() * &p;
+    let res = a.transpose() * &p + &p * a - &p * &g * &p + q;
+    let ok = eig(&(a - b * k)).iter().all(|l| l.re < 0.0) && res.abs().max() <= 1e-8 * p.abs().max().max(q.abs().max()).max(1.0);
+    p.iter().all(|v| v.is_finite()).then_some(p).filter(|_| ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn care_double_integrator() {
+        // ẍ = u, Q = I, R = 1: K = [1, √3]
+        let a = Mat::from_row_slice(2, 2, &[0.0, 1.0, 0.0, 0.0]);
+        let b = Mat::from_row_slice(2, 1, &[0.0, 1.0]);
+        let p = care(&a, &b, &Mat::identity(2, 2), &Mat::identity(1, 1)).unwrap();
+        let k = b.transpose() * &p;
+        assert!((k[(0, 0)] - 1.0).abs() < 1e-12 && (k[(0, 1)] - 3f64.sqrt()).abs() < 1e-12, "{k}");
+        // an unstabilisable pair is refused
+        let b0 = Mat::from_row_slice(2, 1, &[0.0, 0.0]);
+        assert!(care(&Mat::from_row_slice(2, 2, &[1.0, 0.0, 0.0, 1.0]), &b0, &Mat::identity(2, 2), &Mat::identity(1, 1)).is_none());
+    }
+
+    #[test]
+    fn logm_inverts_expm() {
+        let a = Mat::from_row_slice(3, 3, &[0.0, 1.0, 0.0, -20.0, -2.0, 5.0, 0.0, 0.0, -20.0]) * 0.01;
+        let l = logm(&expm(&a)).unwrap();
+        assert!((l - a).abs().max() < 1e-10);
+    }
+
+    #[test]
+    fn roots_and_poly() {
+        let p = poly_from_roots(&[Complex64::new(-1.0, 2.0), Complex64::new(-1.0, -2.0), Complex64::new(0.0, 0.0)]);
+        assert!((p[0] - 1.0).abs() < 1e-12 && (p[1] - 2.0).abs() < 1e-12 && (p[2] - 5.0).abs() < 1e-12);
+        let r = roots(&p);
+        assert_eq!(r.len(), 3);
+    }
+
+    #[test]
+    fn ss2tf_msd() {
+        let a = Mat::from_row_slice(2, 2, &[0.0, 1.0, -20.0, -2.0]);
+        let b = DVector::from_vec(vec![0.0, 1.0]);
+        let c = DVector::from_vec(vec![1.0, 0.0]);
+        let (num, den) = ss2tf(&a, &b, &c, 0.0);
+        assert_eq!(num.len(), 1);
+        assert!((num[0] - 1.0).abs() < 1e-9);
+        assert!((den[1] - 2.0).abs() < 1e-9 && (den[2] - 20.0).abs() < 1e-9);
+    }
+}

@@ -1,0 +1,10 @@
+# build outputs
+/target/
+/target_*/
+/dist/
+# MuJoCo's official Windows release (download it: see README, "Run")
+/third_party/mujoco-4.1.0/
+# run-time files
+MUJOCO_LOG.TXT
+*.old-update
+/cartpole_noise.csv

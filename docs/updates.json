@@ -1,0 +1,8 @@
+{
+  "updates": [],
+  "setup": {
+    "version": "1.0.0-beta.1",
+    "file": "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.1/KinetusLab-1.0.0-beta.1-Setup.exe",
+    "notes": "the first public release"
+  }
+}

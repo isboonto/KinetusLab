@@ -1,0 +1,225 @@
+{
+ "format": "mujoco_lab_model_builder",
+ "version": 2,
+ "name": "par_caps",
+ "diagram": {
+  "blocks": [
+   {
+    "id": 1,
+    "name": "V",
+    "kind": {
+     "type": "VoltageSource",
+     "input": false,
+     "value": 10.0
+    },
+    "pos": [
+     200,
+     60
+    ]
+   },
+   {
+    "id": 2,
+    "name": "G",
+    "kind": {
+     "type": "ElecRef"
+    },
+    "pos": [
+     360,
+     60
+    ]
+   },
+   {
+    "id": 3,
+    "name": "R",
+    "kind": {
+     "type": "Resistor",
+     "r": 1000.0
+    },
+    "pos": [
+     520,
+     60
+    ]
+   },
+   {
+    "id": 4,
+    "name": "C1",
+    "kind": {
+     "type": "Capacitor",
+     "c": 0.001,
+     "v0": 0.0
+    },
+    "pos": [
+     680,
+     60
+    ]
+   },
+   {
+    "id": 5,
+    "name": "C2",
+    "kind": {
+     "type": "Capacitor",
+     "c": 0.002,
+     "v0": 0.0
+    },
+    "pos": [
+     840,
+     60
+    ]
+   },
+   {
+    "id": 6,
+    "name": "VC",
+    "kind": {
+     "type": "VoltageSensor"
+    },
+    "pos": [
+     40,
+     180
+    ]
+   },
+   {
+    "id": 7,
+    "name": "IC2",
+    "kind": {
+     "type": "CurrentSensor"
+    },
+    "pos": [
+     200,
+     180
+    ]
+   },
+   {
+    "id": 8,
+    "name": "Scope",
+    "kind": {
+     "type": "Scope",
+     "n": 2
+    },
+    "pos": [
+     360,
+     180
+    ]
+   }
+  ],
+  "wires": [
+   {
+    "a": {
+     "block": 1,
+     "port": "n"
+    },
+    "b": {
+     "block": 2,
+     "port": "g"
+    }
+   },
+   {
+    "a": {
+     "block": 1,
+     "port": "p"
+    },
+    "b": {
+     "block": 3,
+     "port": "p"
+    }
+   },
+   {
+    "a": {
+     "block": 3,
+     "port": "n"
+    },
+    "b": {
+     "block": 4,
+     "port": "p"
+    }
+   },
+   {
+    "a": {
+     "block": 4,
+     "port": "n"
+    },
+    "b": {
+     "block": 2,
+     "port": "g"
+    }
+   },
+   {
+    "a": {
+     "block": 3,
+     "port": "n"
+    },
+    "b": {
+     "block": 7,
+     "port": "p"
+    }
+   },
+   {
+    "a": {
+     "block": 7,
+     "port": "n"
+    },
+    "b": {
+     "block": 5,
+     "port": "p"
+    }
+   },
+   {
+    "a": {
+     "block": 5,
+     "port": "n"
+    },
+    "b": {
+     "block": 2,
+     "port": "g"
+    }
+   },
+   {
+    "a": {
+     "block": 6,
+     "port": "p"
+    },
+    "b": {
+     "block": 4,
+     "port": "p"
+    }
+   },
+   {
+    "a": {
+     "block": 6,
+     "port": "n"
+    },
+    "b": {
+     "block": 2,
+     "port": "g"
+    }
+   },
+   {
+    "a": {
+     "block": 6,
+     "port": "v"
+    },
+    "b": {
+     "block": 8,
+     "port": "in1"
+    }
+   },
+   {
+    "a": {
+     "block": 7,
+     "port": "i"
+    },
+    "b": {
+     "block": 8,
+     "port": "in2"
+    }
+   }
+  ],
+  "next_id": 9,
+  "gravity": [
+   0,
+   0,
+   -9.81
+  ],
+  "stop_time": 12,
+  "timestep": 0.001
+ }
+}

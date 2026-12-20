@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KinetusLab — system modelling and control, by drawing and by Julia</title>
+<meta name="description" content="KinetusLab: a free teaching app for system modelling and control. Draw a mechanism and its controller, simulate it in 3-D with MuJoCo, analyse it, and drive it from Julia.">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="brand"><img src="img/icon.png" alt="" width="56" height="56"><span>KinetusLab</span></div>
+    <h1>System modelling and control,<br>by drawing and by Julia</h1>
+    <p class="lead">A free teaching app for a first course in system modelling. Draw a mechanism and its controller as a
+      block diagram, run it in 3-D with the MuJoCo physics engine, and analyse it: step and frequency response,
+      linearisation, poles, PID and state feedback. Then do the same from Julia.</p>
+    <p class="cta">
+      <a class="button" id="download" href="https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.1/KinetusLab-1.0.0-beta.1-Setup.exe">⬇ Download KinetusLab 1.0.0-beta.1</a>
+      <span class="meta">Windows 10/11, 64-bit · 264 MB · free · includes Julia</span>
+    </p>
+    <p class="small"><a href="https://github.com/isboonto/KinetusLab/releases">All releases and release notes</a> ·
+      <a href="https://github.com/isboonto/KinetusLab">Source code</a> ·
+      <a href="https://github.com/isboonto/KinetusLab.jl">KinetusLab.jl</a></p>
+    <figure class="shot hero-shot"><img src="img/main.png" alt="The KinetusLab main window: a block diagram of a mechanism and its controller, with the 3-D view"></figure>
+  </div>
+</header>
+
+<main>
+<section class="wrap features">
+  <article>
+    <h2>Draw it</h2>
+    <p>Bodies, joints, springs, motors and sensors on a canvas, wired to controller blocks: Sum, Gain, Integrator,
+      Transfer Fcn, PID, State Feedback, MPC, a Julia Function. Electrical parts too: resistors, capacitors, inductors,
+      sources and a DC-motor converter. Subsystems with masks, as in Simulink.</p>
+  </article>
+  <article>
+    <h2>Run it in 3-D</h2>
+    <p>MuJoCo simulates the mechanism while the diagram runs; the 3-D view follows. Scopes plot every signal, with
+      line styles you choose, and export figures as PDF, SVG or PNG, the data as CSV and the plot as a Julia script.</p>
+  </article>
+  <article>
+    <h2>Analyse it</h2>
+    <p>Step and frequency response of the whole diagram, its linear model (A, B, C, D with named states), poles,
+      transfer functions and stability, with the textbook theory beside the numbers. Warnings say when a result is not
+      to be trusted: a coarse time step, an operating point that is not at rest.</p>
+  </article>
+  <article>
+    <h2>Script it in Julia</h2>
+    <p><strong>Julia Editor</strong> is a MATLAB-style Julia IDE with a command window, workspace, debugger and Pluto
+      notebooks. The <strong>KinetusLab.jl</strong> package simulates, linearises and controls the same models, with
+      ControlSystems and Makie.</p>
+  </article>
+</section>
+
+<section class="wrap gallery">
+  <figure class="shot"><img src="img/scopes.png" alt="The Scopes window with styled signal traces"><figcaption>Scopes: every signal of a run, styled for a report.</figcaption></figure>
+  <figure class="shot"><img src="img/linear.png" alt="The linearisation page: linear model, step response, poles and Bode plot"><figcaption>Linearisation of the whole diagram: poles, step and Bode.</figcaption></figure>
+  <figure class="shot"><img src="img/editor.png" alt="Julia Editor with a script, the command window and the workspace"><figcaption>Julia Editor drives KinetusLab from Julia.</figcaption></figure>
+</section>
+
+<section class="wrap two">
+  <div>
+    <h2>Install</h2>
+    <ol>
+      <li>Download the setup above and run it. It installs <em>just for you</em>, with no admin rights.</li>
+      <li>Windows may warn that the setup is not signed: choose <em>More info → Run anyway</em>.</li>
+      <li>At the end the setup prepares Julia once (15 to 30 minutes, with a progress bar). After that Julia starts in seconds.</li>
+    </ol>
+    <p>Your models and settings live in <code>%APPDATA%\KinetusLab</code> and are kept through updates and uninstall.</p>
+  </div>
+  <div>
+    <h2>Update</h2>
+    <p>Use <em>Help ▸ Updates…</em> in KinetusLab or Julia Editor: it checks this site and installs just the part that
+      changed, in seconds, without the full setup.</p>
+    <p>Or run a newer setup over your installation: it lists the parts and replaces only the ones that changed
+      (KinetusLab, Julia Editor, KinetusLab.jl, or Julia itself).</p>
+  </div>
+</section>
+
+<section class="wrap">
+  <h2>What is inside</h2>
+  <table class="parts">
+    <thead><tr><th>Part</th><th>Version</th><th>What it is</th></tr></thead>
+    <tbody>
+      <tr><td>KinetusLab</td><td>1.0.0-beta.1</td><td>The app: block diagrams, Analysis, Model Editor, Scopes</td></tr>
+      <tr><td>Julia Editor</td><td>1.0.0-beta.1</td><td>The Julia IDE (editor, command window, workspace, debugger, Pluto)</td></tr>
+      <tr><td>KinetusLab.jl</td><td>1.0.0-beta.1</td><td>The Julia package, with its manual (HTML and PDF)</td></tr>
+      <tr><td>Julia</td><td>1.13.5</td><td>With ControlSystemsBase, GLMakie, CairoMakie and Pluto, ready to use offline</td></tr>
+      <tr><td>MuJoCo</td><td>4.1.0</td><td>The physics engine, by Google DeepMind</td></tr>
+    </tbody>
+  </table>
+  <p class="small">This is a beta: the teaching material and the Julia API are settled (the API is frozen for 1.x), and
+    feedback from courses is welcome on <a href="https://github.com/isboonto/KinetusLab/issues">GitHub issues</a>.</p>
+</section>
+
+<section class="wrap">
+  <h2>For lecturers</h2>
+  <p>KinetusLab follows MATLAB and Simulink names and conventions (<code>tf</code>, <code>ss</code>, <code>step</code>,
+    <code>bode</code>, <code>margin</code>, <code>stepinfo</code>; e = r − y; SI units), so lecture notes carry over. The
+    gallery and labs cover first- and second-order systems, the pendulum and cart-pole, DC motors, Furuta, ball and
+    beam, quarter-car, and RC/RLC circuits. Teaching material is CC BY 4.0: adapt it for your course with credit.</p>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>KinetusLab by Sudchai Boonto. Code: MIT licence. Teaching material and this site: CC BY 4.0.</p>
+    <p>KinetusLab is not part of the MuJoCo project; it is powered by the MuJoCo physics engine (Apache 2.0).</p>
+  </div>
+</footer>
+</body>
+</html>

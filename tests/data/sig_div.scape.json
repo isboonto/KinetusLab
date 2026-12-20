@@ -1,0 +1,16 @@
+{"format":"mujoco_lab_model_builder","version":1,"name":"sig_div","diagram":{
+"blocks":[
+{"id":1,"name":"Force","kind":{"type":"Step","t0":0.0,"y0":0,"y1":1},"pos":[30,60]},
+{"id":2,"name":"G","kind":{"type":"TransferFcn","num":[20000],"den":[1,2,20000]},"pos":[200,60]},
+{"id":3,"name":"Int","kind":{"type":"Integrator","x0":1},"pos":[200,200]},
+{"id":4,"name":"K","kind":{"type":"Gain","k":-120},"pos":[350,200]},
+{"id":5,"name":"Scope","kind":{"type":"Scope","n":2},"pos":[500,60]}
+],
+"wires":[
+{"a":{"block":1,"port":"y"},"b":{"block":2,"port":"u"}},
+{"a":{"block":2,"port":"y"},"b":{"block":5,"port":"in1"}},
+{"a":{"block":4,"port":"y"},"b":{"block":3,"port":"u"}},
+{"a":{"block":3,"port":"y"},"b":{"block":4,"port":"u"}},
+{"a":{"block":3,"port":"y"},"b":{"block":5,"port":"in2"}}
+],
+"next_id":6,"gravity":[0,0,-9.81],"stop_time":5.0,"timestep":0.02}}

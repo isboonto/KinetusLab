@@ -1,0 +1,391 @@
+//! Embedded MuJoCo 3-D view: renders with MuJoCo's own OpenGL renderer straight into the
+//! egui window (paint callback), with mouse camera control and trajectory playback.
+
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use eframe::egui::{self, Sense, Ui, vec2};
+use eframe::glow::{self, HasContext};
+
+use crate::core::Plant;
+use crate::mj::{GlScene, mjtGeom_};
+
+pub struct View3D {
+    id: &'static str,
+    scene: Option<Arc<Mutex<GlScene>>>,
+    name: String,
+    pub traj_t: Vec<f64>,
+    traj_q: Vec<f64>,
+    nq: usize,
+    idx: usize,
+    playing: bool,
+    play_wall: Instant,
+    play_sim: f64,
+    speed: f64,
+    looping: bool,
+    /// the camera follows a body (set automatically when a run carries a body far away)
+    follow: bool,
+    /// (qpos index, body) of every slide joint and free-joint position: what can travel far
+    slides: Vec<(usize, i32)>,
+}
+
+impl View3D {
+    pub fn new(id: &'static str) -> Self {
+        View3D { id, scene: None, name: String::new(), traj_t: vec![], traj_q: vec![], nq: 0, idx: 0,
+                 playing: false, play_wall: Instant::now(), play_sim: 0.0, speed: 1.0, looping: true,
+                 follow: false, slides: vec![] }
+    }
+
+    pub fn set_plant(&mut self, plant: &Plant) {
+        match &self.scene {
+            None => self.scene = Some(Arc::new(Mutex::new(GlScene::new(&plant.model)))),
+            Some(s) => {
+                // built-in systems only change numeric parameters -> keep the GL context
+                let keep = plant.name == self.name && plant.sysdef.is_some();
+                s.lock().unwrap().set_model(&plant.model, keep)
+            }
+        }
+        if plant.name != self.name {
+            self.name = plant.name.clone();
+            self.reset_camera();
+        }
+        self.traj_t.clear();
+        self.traj_q.clear();
+        self.nq = plant.nq();
+        let m = &plant.model;
+        self.slides = (0..m.njnt()).flat_map(|j| {
+            let (a, b) = (m.jnt_qposadr()[j] as usize, m.jnt_bodyid()[j]);
+            match m.jnt_type()[j] {
+                0 => vec![(a, b), (a + 1, b), (a + 2, b)], // free joint: x, y, z
+                2 => vec![(a, b)],                          // slide joint
+                _ => vec![],
+            }
+        }).collect();
+        self.set_follow(None);
+        self.playing = false;
+    }
+
+    /// Model name and camera, to give another view of the same model the same viewpoint.
+    pub fn camera(&self) -> Option<(String, crate::ffi::mjvCamera)> {
+        let s = self.scene.as_ref()?;
+        Some((self.name.clone(), s.lock().unwrap().cam))
+    }
+
+    /// Use the camera of another view if it shows the same model; true when applied.
+    pub fn set_camera(&mut self, name: &str, cam: crate::ffi::mjvCamera) -> bool {
+        match &self.scene {
+            Some(s) if self.name == name => {
+                s.lock().unwrap().cam = cam;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn reset_camera(&mut self) {
+        let Some(s) = &self.scene else { return };
+        let mut s = s.lock().unwrap();
+        let m = s.model().clone();
+        s.data.forward();
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        let mut any = false;
+        // the moving parts first; then the small static parts near them (a base, a post), not the
+        // scenery far away (the cones along a road would push the camera hundreds of metres back)
+        let (mut mlo, mut mhi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        let mut moving = false;
+        for g in 0..m.ngeom() {
+            if m.geom_type()[g] != mjtGeom_::mjGEOM_PLANE as i32 && m.body_weldid()[m.geom_bodyid()[g] as usize] != 0 {
+                let r = if m.geom_rbound()[g] > 0.0 { m.geom_rbound()[g] } else { 0.1 };
+                let p = s.data.geom_xpos(g);
+                for k in 0..3 {
+                    mlo[k] = mlo[k].min(p[k] - r);
+                    mhi[k] = mhi[k].max(p[k] + r);
+                }
+                moving = true;
+            }
+        }
+        for g in 0..m.ngeom() {
+            if m.geom_type()[g] == mjtGeom_::mjGEOM_PLANE as i32 {
+                continue;
+            }
+            let r = if m.geom_rbound()[g] > 0.0 { m.geom_rbound()[g] } else { 0.1 };
+            let stat = m.body_weldid()[m.geom_bodyid()[g] as usize] == 0;
+            if stat && r > 0.6 {
+                continue; // long static scenery (rails, posts) shouldn't dictate the framing
+            }
+            let p = s.data.geom_xpos(g);
+            if stat && moving && (0..3).any(|k| p[k] < mlo[k] - 2.0 || p[k] > mhi[k] + 2.0) {
+                continue;
+            }
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k] - r);
+                hi[k] = hi[k].max(p[k] + r);
+            }
+            any = true;
+        }
+        let (center, extent) = if any {
+            ([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0],
+             (0..3).map(|k| hi[k] - lo[k]).fold(0.0, f64::max))
+        } else {
+            (m.stat_center(), 2.0 * m.stat_extent())
+        };
+        s.cam.r#type = crate::ffi::mjtCamera_::mjCAMERA_FREE;
+        s.cam.lookat = center;
+        s.cam.distance = (1.5 * extent).max(1.0);
+        s.cam.azimuth = 90.0;
+        s.cam.elevation = -12.0;
+    }
+
+    /// Follow `body` with the camera (None: free camera).
+    fn set_follow(&mut self, body: Option<i32>) {
+        self.follow = body.is_some();
+        if let Some(s) = &self.scene {
+            let mut s = s.lock().unwrap();
+            match body {
+                Some(b) => {
+                    s.cam.r#type = crate::ffi::mjtCamera_::mjCAMERA_TRACKING;
+                    s.cam.trackbodyid = b;
+                }
+                None => s.cam.r#type = crate::ffi::mjtCamera_::mjCAMERA_FREE,
+            }
+        }
+    }
+
+    /// The body that travels furthest in the trajectory, if it leaves the 3-D view (> 2.5 m).
+    fn far_body(&self) -> Option<i32> {
+        let n = self.traj_t.len();
+        if self.nq == 0 || n == 0 {
+            return None;
+        }
+        self.slides.iter().map(|&(i, b)| {
+            let col = (0..n).map(|k| self.traj_q[k * self.nq + i]);
+            let (lo, hi) = col.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            (hi - lo, b)
+        }).filter(|(r, _)| *r > 2.5).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, b)| b)
+    }
+
+    pub fn set_trajectory(&mut self, t: Vec<f64>, qpos: Vec<f64>, autoplay: bool) {
+        self.traj_t = t;
+        self.traj_q = qpos;
+        if let Some(b) = self.far_body() {
+            self.set_follow(Some(b));
+        }
+        self.idx = 0;
+        self.show_index(0);
+        if autoplay { self.play() } else { self.playing = false }
+    }
+
+    pub fn show_qpos(&mut self, q: &[f64]) {
+        if let Some(s) = &self.scene {
+            let mut s = s.lock().unwrap();
+            let n = s.data.qpos().len().min(q.len());
+            s.data.qpos()[..n].copy_from_slice(&q[..n]);
+        }
+    }
+
+    fn show_index(&mut self, i: usize) {
+        if self.traj_t.is_empty() {
+            return;
+        }
+        let i = i.min(self.traj_t.len() - 1);
+        // the time moves on even with nothing to draw (nq = 0)
+        self.idx = i;
+        if self.nq == 0 || self.traj_q.len() < (i + 1) * self.nq {
+            return;
+        }
+        let q = self.traj_q[i * self.nq..(i + 1) * self.nq].to_vec();
+        self.show_qpos(&q);
+    }
+
+    pub fn play(&mut self) {
+        if self.traj_t.is_empty() {
+            return;
+        }
+        if self.idx + 1 >= self.traj_t.len() {
+            self.idx = 0;
+        }
+        self.play_sim = self.traj_t[self.idx];
+        self.play_wall = Instant::now();
+        self.playing = true;
+    }
+
+    pub fn stop(&mut self) {
+        self.playing = false;
+    }
+
+    /// Whether the replay is playing.
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    /// Stop and show the start of the trajectory (▶ Run starts over).
+    pub fn rewind(&mut self) {
+        self.playing = false;
+        self.show_index(0);
+    }
+
+    /// Current playback time (for the plot cursor), if a trajectory is loaded.
+    pub fn time(&self) -> Option<f64> {
+        self.traj_t.get(self.idx).copied()
+    }
+
+    /// The replay speed (1 = real time).
+    pub fn speed(&self) -> f64 {
+        self.speed
+    }
+
+    /// Set the replay speed, carrying on from the frame shown.
+    pub fn set_speed(&mut self, s: f64) {
+        self.play_sim = self.time().unwrap_or(0.0);
+        self.play_wall = Instant::now();
+        self.speed = s;
+    }
+
+    /// Move the replay to the time now (called each frame by the view, and by the Scopes, which follow
+    /// the replay even while the 3-D view is not drawn). True while it plays.
+    pub fn advance(&mut self) -> bool {
+        if !self.playing || self.traj_t.is_empty() {
+            return false;
+        }
+        let t0 = self.traj_t[0];
+        let t1 = *self.traj_t.last().unwrap();
+        let mut t = self.play_sim + self.play_wall.elapsed().as_secs_f64() * self.speed;
+        if t > t1 {
+            if self.looping {
+                self.play_sim = t0;
+                self.play_wall = Instant::now();
+                t = t0;
+            } else {
+                t = t1;
+                self.playing = false;
+            }
+        }
+        let i = self.traj_t.partition_point(|&x| x < t);
+        self.show_index(i);
+        true
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, height: f32, playback: bool) {
+        // advance playback
+        if self.advance() {
+            ui.ctx().request_repaint();
+        }
+
+        let bar_h = if playback { 26.0 } else { 0.0 };
+        let size = vec2(ui.available_width(), (height - bar_h).max(120.0));
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        if let Some(s) = self.scene.clone() {
+            {
+                let mut s = s.lock().unwrap();
+                let d = resp.drag_delta();
+                if resp.dragged_by(egui::PointerButton::Primary) {
+                    s.cam.azimuth -= 0.4 * d.x as f64;
+                    s.cam.elevation = (s.cam.elevation - 0.4 * d.y as f64).clamp(-89.0, 89.0);
+                } else if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) {
+                    let (az, el) = (s.cam.azimuth.to_radians(), s.cam.elevation.to_radians());
+                    let right = [az.sin(), -az.cos(), 0.0];
+                    let fwd = [el.cos() * az.cos(), el.cos() * az.sin(), el.sin()];
+                    let up = [right[1] * fwd[2] - right[2] * fwd[1], right[2] * fwd[0] - right[0] * fwd[2],
+                              right[0] * fwd[1] - right[1] * fwd[0]];
+                    let k = s.cam.distance / rect.height().max(1.0) as f64;
+                    for i in 0..3 {
+                        s.cam.lookat[i] += k * (-(d.x as f64) * right[i] + d.y as f64 * up[i]);
+                    }
+                }
+                if resp.hovered() {
+                    let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                    if scroll != 0.0 {
+                        s.cam.distance = (s.cam.distance * (1.0 - 0.0015 * scroll as f64)).clamp(0.05, 100.0);
+                    }
+                }
+            }
+            if resp.double_clicked() {
+                self.reset_camera();
+            }
+            let sc = s.clone();
+            let cb = egui_glow::CallbackFn::new(move |info, painter| {
+                let gl = painter.gl();
+                // WP57: a GL error left by egui before MuJoCo draws (logged, then cleared)
+                let e0 = unsafe { gl.get_error() };
+                if e0 != glow::NO_ERROR {
+                    super::log_line(&format!("GL error 0x{e0:x} before MuJoCo's drawing"));
+                }
+                // MuJoCo draws with the fixed-function pipeline: clear egui's shader/buffer bindings first.
+                unsafe {
+                    gl.use_program(None);
+                    gl.bind_vertex_array(None);
+                    gl.bind_buffer(glow::ARRAY_BUFFER, None);
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
+                    gl.active_texture(glow::TEXTURE0);
+                    gl.bind_texture(glow::TEXTURE_2D, None);
+                    gl.disable(glow::BLEND);
+                }
+                let vp = info.viewport_in_pixels();
+                if let Ok(mut s) = sc.lock() {
+                    unsafe { s.paint((vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px)) };
+                }
+                // WP57 (F315): give egui back the pixel-store state its texture uploads assume. egui_glow
+                // sets only UNPACK_ALIGNMENT before uploading new glyphs; a row length, skip or unpack
+                // buffer left by MuJoCo (it uploads its own fonts and textures when a model arrives)
+                // would scramble the glyphs drawn from then on, in every window.
+                unsafe {
+                    let e1 = gl.get_error();
+                    if e1 != glow::NO_ERROR {
+                        super::log_line(&format!("GL error 0x{e1:x} after MuJoCo's drawing"));
+                    }
+                    gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
+                    gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+                    gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+                    gl.pixel_store_i32(glow::UNPACK_SKIP_ROWS, 0);
+                    gl.pixel_store_i32(glow::UNPACK_SKIP_PIXELS, 0);
+                    gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+                    gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
+                    gl.active_texture(glow::TEXTURE0);
+                    gl.bind_texture(glow::TEXTURE_2D, None);
+                    gl.use_program(None);
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                }
+            });
+            ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
+        }
+
+        if playback {
+            ui.horizontal(|ui| {
+                let enabled = self.traj_t.len() > 1;
+                ui.add_enabled_ui(enabled, |ui| {
+                    if ui.button(if self.playing { "⏸ Pause" } else { "▶ Play" }).clicked() {
+                        if self.playing { self.stop() } else { self.play() }
+                    }
+                    let n = self.traj_t.len().max(1);
+                    let mut i = self.idx;
+                    let w = (ui.available_width() - 295.0).max(30.0); // room for t, speed, Loop and Follow
+                    ui.spacing_mut().slider_width = w;
+                    if ui.add(egui::Slider::new(&mut i, 0..=n - 1).show_value(false)).changed() {
+                        self.show_index(i);
+                        if self.playing {
+                            self.play_sim = self.traj_t[self.idx];
+                            self.play_wall = Instant::now();
+                        }
+                    }
+                    ui.label(format!("t = {:.3} s", self.time().unwrap_or(0.0)));
+                    egui::ComboBox::from_id_salt((self.id, "speed")).width(56.0)
+                        .selected_text(format!("{}x", self.speed))
+                        .show_ui(ui, |ui| {
+                            for s in [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0] {
+                                if ui.selectable_label(self.speed == s, format!("{s}x")).clicked() {
+                                    self.set_speed(s);
+                                }
+                            }
+                        });
+                    ui.checkbox(&mut self.looping, "Loop");
+                    let mut f = self.follow;
+                    if ui.checkbox(&mut f, "Follow").on_hover_text("The camera follows the moving body (on by itself when a body \
+                                                                    travels out of view, like a car)").changed() {
+                        let b = if f { Some(self.far_body().or_else(|| self.slides.first().map(|s| s.1)).unwrap_or(1)) } else { None };
+                        self.set_follow(b);
+                    }
+                });
+            });
+        }
+    }
+}

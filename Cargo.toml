@@ -1,0 +1,44 @@
+[package]
+name = "kinetuslab"
+version = "1.0.0-beta.1"
+edition = "2024"
+rust-version = "1.92"
+default-run = "kinetuslab"
+description = "KinetusLab - teaching app for System Modelling and Analysis (Rust rewrite)"
+license = "MIT"
+authors = ["Sudchai Boonto"]
+
+[dependencies]
+eframe = { version = "0.35", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+egui_glow = "0.35"
+egui_plot = "0.36"
+nalgebra = "0.34"
+num-complex = "0.4"
+rfd = "0.15"
+# check a code font file before egui loads it (egui panics on a bad one); already egui's own font reader
+skrifa = "0.42"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+png = "0.17"
+# how many columns a character takes in the terminal (already a dependency of others)
+unicode-width = "0.2"
+# Scope figures as PNG (the SVG drawn with the system's fonts)
+resvg = "0.47"
+# update files (zip, deflate) and their CRC: already used by png and others
+flate2 = "1"
+crc32fast = "1"
+semver = "1"
+
+[dev-dependencies]
+approx = "0.5"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[patch.crates-io]
+# eframe 0.35.0 with a one-line change: request a compatibility-profile OpenGL
+# context so MuJoCo's (legacy-GL) renderer can draw inside the egui window.
+eframe = { path = "third_party/eframe-0.35.0-compat" }

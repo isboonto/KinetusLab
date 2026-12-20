@@ -1,0 +1,333 @@
+{
+  "format": "mujoco_lab_model_builder",
+  "version": 1,
+  "name": "pendulum_pid",
+  "diagram": {
+    "blocks": [
+      {
+        "id": 1,
+        "name": "World",
+        "kind": {
+          "type": "World"
+        },
+        "pos": [
+          30.0,
+          60.0
+        ]
+      },
+      {
+        "id": 2,
+        "name": "Base",
+        "kind": {
+          "type": "Solid",
+          "shape": "Box",
+          "size": [
+            0.2,
+            0.12,
+            0.04
+          ],
+          "mass": 1.0,
+          "inertia": "FromShape",
+          "color": [
+            0.3,
+            0.3,
+            0.33
+          ]
+        },
+        "pos": [
+          180.0,
+          0.0
+        ]
+      },
+      {
+        "id": 3,
+        "name": "Hinge",
+        "kind": {
+          "type": "Revolute",
+          "axis": "Y",
+          "k": 0.0,
+          "c": 0.05,
+          "q_eq": 0.0,
+          "q0": 0.0,
+          "v0": 0.0,
+          "actuated": true,
+          "sense_q": true,
+          "sense_v": false
+        },
+        "pos": [
+          180.0,
+          90.0
+        ]
+      },
+      {
+        "id": 4,
+        "name": "RodCentre",
+        "kind": {
+          "type": "Transform",
+          "t": [
+            0.0,
+            0.0,
+            -0.25
+          ],
+          "axis": "Z",
+          "angle": 0.0
+        },
+        "pos": [
+          340.0,
+          40.0
+        ]
+      },
+      {
+        "id": 5,
+        "name": "Rod",
+        "kind": {
+          "type": "Solid",
+          "shape": "Cylinder",
+          "size": [
+            0.01,
+            0.5,
+            0.0
+          ],
+          "mass": 0.1,
+          "inertia": "FromShape",
+          "color": [
+            0.3,
+            0.3,
+            0.33
+          ]
+        },
+        "pos": [
+          490.0,
+          40.0
+        ]
+      },
+      {
+        "id": 6,
+        "name": "BobOffset",
+        "kind": {
+          "type": "Transform",
+          "t": [
+            0.0,
+            0.0,
+            -0.5
+          ],
+          "axis": "Z",
+          "angle": 0.0
+        },
+        "pos": [
+          340.0,
+          140.0
+        ]
+      },
+      {
+        "id": 7,
+        "name": "Bob",
+        "kind": {
+          "type": "Solid",
+          "shape": "Sphere",
+          "size": [
+            0.05,
+            0.0,
+            0.0
+          ],
+          "mass": 1.0,
+          "inertia": "FromShape",
+          "color": [
+            0.92,
+            0.42,
+            0.12
+          ]
+        },
+        "pos": [
+          490.0,
+          140.0
+        ]
+      },
+      {
+        "id": 8,
+        "name": "Reference",
+        "kind": {
+          "type": "Step",
+          "t0": 0.5,
+          "y0": 0.0,
+          "y1": 0.8
+        },
+        "pos": [
+          30.0,
+          300.0
+        ]
+      },
+      {
+        "id": 9,
+        "name": "Error",
+        "kind": {
+          "type": "Sum",
+          "signs": "+-"
+        },
+        "pos": [
+          180.0,
+          300.0
+        ]
+      },
+      {
+        "id": 10,
+        "name": "PID",
+        "kind": {
+          "type": "Pid",
+          "kp": 40.0,
+          "ki": 30.0,
+          "kd": 6.0,
+          "n": 100.0,
+          "lo": 0.0,
+          "hi": 0.0
+        },
+        "pos": [
+          330.0,
+          300.0
+        ]
+      },
+      {
+        "id": 11,
+        "name": "Scope",
+        "kind": {
+          "type": "Scope",
+          "n": 2
+        },
+        "pos": [
+          520.0,
+          300.0
+        ]
+      }
+    ],
+    "wires": [
+      {
+        "a": {
+          "block": 1,
+          "port": "F"
+        },
+        "b": {
+          "block": 2,
+          "port": "R"
+        }
+      },
+      {
+        "a": {
+          "block": 1,
+          "port": "F"
+        },
+        "b": {
+          "block": 3,
+          "port": "B"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "F"
+        },
+        "b": {
+          "block": 4,
+          "port": "B"
+        }
+      },
+      {
+        "a": {
+          "block": 4,
+          "port": "F"
+        },
+        "b": {
+          "block": 5,
+          "port": "R"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "F"
+        },
+        "b": {
+          "block": 6,
+          "port": "B"
+        }
+      },
+      {
+        "a": {
+          "block": 6,
+          "port": "F"
+        },
+        "b": {
+          "block": 7,
+          "port": "R"
+        }
+      },
+      {
+        "a": {
+          "block": 8,
+          "port": "y"
+        },
+        "b": {
+          "block": 9,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "q"
+        },
+        "b": {
+          "block": 9,
+          "port": "in2"
+        }
+      },
+      {
+        "a": {
+          "block": 9,
+          "port": "y"
+        },
+        "b": {
+          "block": 10,
+          "port": "u"
+        }
+      },
+      {
+        "a": {
+          "block": 10,
+          "port": "y"
+        },
+        "b": {
+          "block": 3,
+          "port": "t"
+        }
+      },
+      {
+        "a": {
+          "block": 8,
+          "port": "y"
+        },
+        "b": {
+          "block": 11,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "q"
+        },
+        "b": {
+          "block": 11,
+          "port": "in2"
+        }
+      }
+    ],
+    "next_id": 12,
+    "gravity": [
+      0.0,
+      0.0,
+      -9.81
+    ],
+    "stop_time": 6.0,
+    "timestep": 0.001
+  }
+}
