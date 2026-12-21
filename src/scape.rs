@@ -126,6 +126,10 @@ pub const FRICTION_SOLIMP: &str = "0.9999 0.9999 0.001 0.5 2";
 /// The impedance of the joints' limit constraint (see the MJCF writer).
 pub const LIMIT_SOLIMP: &str = "0.99 0.9999 0.001 0.5 2";
 
+fn display_digits() -> u8 {
+    4
+}
+
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
 }
@@ -306,6 +310,17 @@ pub enum BKind {
     /// Julia controller; it runs in Julia (▶ Run runs such a model in Julia Editor).
     JuliaFcn { n_in: u8, n_out: u8 },
     Scope { n: u8 },
+    /// Display (as Simulink's): shows its input's latest value on the block, `digits` significant digits
+    Display {
+        #[serde(default = "display_digits")]
+        digits: u8,
+    },
+    /// To File (as Simulink's, but CSV): after each run, writes its input to `file` (columns t and the
+    /// signal); a relative name is in the model's folder (or the models folder for an unsaved model)
+    ToFile { file: String },
+    /// To Workspace (as Simulink's): after each run, its input is in Julia Editor's workspace as
+    /// `var.time` and `var.data` (see [`workspace_script`])
+    ToWorkspace { var: String },
     // --- electrical (Dyad gaps 1–2; see [`crate::circuit`]): terminals p, n wired acausally ---
     /// resistance r [Ω]
     Resistor { r: f64 },
@@ -436,7 +451,7 @@ pub struct StateMpcSpec {
 pub enum BType {
     World, Transform, Solid, Revolute, Prismatic, Spherical, Free, SpringDamper, Force, Sensor,
     Constant, Step, Sine, Ramp, SigGen, Gain, Sum, Pid, Integrator, TransferFcn, Saturation, Scope,
-    Relay, LeadLag, StateFeedback, Mpc, StateMpc, JuliaFcn,
+    Relay, LeadLag, StateFeedback, Mpc, StateMpc, JuliaFcn, Display, ToFile, ToWorkspace,
     Resistor, Capacitor, Inductor, VoltageSource, CurrentSource, ElecRef, VoltageSensor, CurrentSensor, EmConverter,
     AnalogIn, DigitalIn, DigitalOut, Pwm, Encoder,
     Subsystem, Inport, Outport, ConnPort,
@@ -451,7 +466,7 @@ pub const LIBRARY: &[(&str, &[BType])] = &[
     ("Sources", &[BType::Constant, BType::Step, BType::Sine, BType::Ramp, BType::SigGen]),
     ("Math", &[BType::Sum, BType::Gain, BType::Integrator, BType::TransferFcn, BType::Saturation]),
     ("Controllers", &[BType::Pid, BType::LeadLag, BType::StateFeedback, BType::Mpc, BType::StateMpc, BType::Relay, BType::JuliaFcn]),
-    ("Sinks", &[BType::Scope]),
+    ("Sinks", &[BType::Scope, BType::Display, BType::ToFile, BType::ToWorkspace]),
     ("Electrical Elements", &[BType::Resistor, BType::Capacitor, BType::Inductor, BType::ElecRef]),
     ("Electrical Sources", &[BType::VoltageSource, BType::CurrentSource]),
     ("Electrical Sensors", &[BType::VoltageSensor, BType::CurrentSensor]),
@@ -515,6 +530,9 @@ impl BType {
             BType::StateMpc => "State MPC (tube)",
             BType::JuliaFcn => "Julia Function",
             BType::Scope => "Scope",
+            BType::Display => "Display",
+            BType::ToFile => "To File",
+            BType::ToWorkspace => "To Workspace",
             BType::Resistor => "Resistor",
             BType::Capacitor => "Capacitor",
             BType::Inductor => "Inductor",
@@ -565,6 +583,9 @@ impl BType {
             BType::Mpc => "MPC",
             BType::StateMpc => "StateMPC",
             BType::Scope => "Scope",
+            BType::Display => "Display",
+            BType::ToFile => "ToFile",
+            BType::ToWorkspace => "ToWorkspace",
             BType::Resistor => "R",
             BType::Capacitor => "C",
             BType::Inductor => "L",
@@ -619,6 +640,9 @@ impl BType {
                                 the first move. Tube MPC: it plans for the model's own nominal state and adds the feedback −K(x − z), which \
                                 keeps the real state in a tube around the plan despite disturbances and model errors.",
             BType::Scope => "Plots its inputs after ▶ Run.",
+            BType::Display => "Shows its input's value on the block: the last value of a run, and live while a model runs on an Arduino.",
+            BType::ToFile => "Writes its input to a CSV file (columns t and the signal) after each run, as Simulink's To File (which writes a MAT-file).",
+            BType::ToWorkspace => "Puts its input into Julia Editor's workspace after each run, as Simulink's To Workspace: var.time and var.data.",
             BType::Resistor => "An ideal resistor: v = R·i (v = v(p) − v(n), i from p through it to n).",
             BType::Capacitor => "An ideal capacitor: i = C·dv/dt, starting at its initial voltage.",
             BType::Inductor => "An ideal inductor: v = L·di/dt, starting at its initial current.",
@@ -644,6 +668,11 @@ impl BType {
     pub fn is_physical(self) -> bool {
         matches!(self, BType::World | BType::Transform | BType::Solid | BType::Revolute | BType::Prismatic
             | BType::Spherical | BType::Free | BType::SpringDamper | BType::Force | BType::Sensor | BType::ConnPort)
+    }
+    /// A sink: it takes signals and gives none (Scope, Display, To File, To Workspace). Sinks are not
+    /// part of the controller: the analyses and the Julia export leave them out.
+    pub fn is_sink(self) -> bool {
+        matches!(self, BType::Scope | BType::Display | BType::ToFile | BType::ToWorkspace)
     }
     /// A block of the Arduino library: it reads or writes a real board's pin.
     pub fn is_arduino(self) -> bool {
@@ -689,6 +718,9 @@ impl BType {
                                                             q: vec![10.0, 1.0], r: 0.1, rd: 0.0, lo: -1.0, hi: 1.0,
                                                             tube: false, margin: 0.2, rho: 0.1 }),
             BType::Scope => BKind::Scope { n: 1 },
+            BType::Display => BKind::Display { digits: 4 },
+            BType::ToFile => BKind::ToFile { file: "untitled.csv".into() },
+            BType::ToWorkspace => BKind::ToWorkspace { var: "simout".into() },
             BType::Resistor => BKind::Resistor { r: 1000.0 },
             BType::Capacitor => BKind::Capacitor { c: 1e-3, v0: 0.0 },
             BType::Inductor => BKind::Inductor { l: 0.01, i0: 0.0 },
@@ -749,6 +781,9 @@ impl BKind {
             BKind::Mpc(_) => BType::Mpc,
             BKind::StateMpc(_) => BType::StateMpc,
             BKind::Scope { .. } => BType::Scope,
+            BKind::Display { .. } => BType::Display,
+            BKind::ToFile { .. } => BType::ToFile,
+            BKind::ToWorkspace { .. } => BType::ToWorkspace,
             BKind::Resistor { .. } => BType::Resistor,
             BKind::Capacitor { .. } => BType::Capacitor,
             BKind::Inductor { .. } => BType::Inductor,
@@ -889,6 +924,7 @@ impl BKind {
                     v.push(port(&format!("in{}", i + 1), In, false, ""));
                 }
             }
+            BKind::Display { .. } | BKind::ToFile { .. } | BKind::ToWorkspace { .. } => v.push(port("u", In, false, "")),
             BKind::Resistor { .. } | BKind::Capacitor { .. } | BKind::Inductor { .. } => {
                 v.push(port("p", Elec, false, ""));
                 v.push(port("n", Elec, true, ""));
@@ -3748,6 +3784,123 @@ pub struct SimOut {
     pub end_state: Option<EndState>,
     /// a run with Arduino blocks: the board and how well the run kept to real time
     pub hw_note: Option<String>,
+    /// what the Display, To File and To Workspace blocks received
+    pub sinks: Vec<SinkData>,
+}
+
+/// What a Display, To File or To Workspace block received in a run (one value per time of
+/// [`SimOut::t`]).
+#[derive(Clone, Debug, Default)]
+pub struct SinkData {
+    /// the block in the model that was run
+    pub block: u32,
+    /// the block's path on the canvas: its id, after the ids of the subsystems it is in
+    pub path: Vec<u32>,
+    pub name: String,
+    pub kind: Option<BType>,
+    /// To File: the file name; To Workspace: the variable name; Display: empty
+    pub target: String,
+    /// Display: significant digits
+    pub digits: u8,
+    /// the signal wired to it, and its unit
+    pub signal: String,
+    pub unit: String,
+    pub values: Vec<f64>,
+}
+
+impl SinkData {
+    /// The value it shows (a Display): its latest value with its significant digits.
+    pub fn shown(&self) -> Option<String> {
+        self.values.last().map(|v| fmt_digits(*v, self.digits))
+    }
+}
+
+/// `v` with `digits` significant digits (as a Display block shows it): 0.1235, 14.99, 1.235e+06.
+pub fn fmt_digits(v: f64, digits: u8) -> String {
+    let d = digits.clamp(1, 15) as i32;
+    if !v.is_finite() {
+        return format!("{v}");
+    }
+    if v == 0.0 {
+        return "0".into();
+    }
+    let e = v.abs().log10().floor() as i32;
+    if !(-4..9).contains(&e) {
+        return format!("{:.*e}", (d - 1) as usize, v);
+    }
+    format!("{:.*}", (d - 1 - e).max(0) as usize, v)
+}
+
+/// Is `v` a name a To Workspace block can give its variable in Julia?
+pub fn julia_var_ok(v: &str) -> Result<(), String> {
+    const KEYWORDS: &[&str] = &["begin", "while", "if", "for", "try", "return", "break", "continue", "function", "macro",
+        "quote", "let", "local", "global", "const", "do", "struct", "module", "baremodule", "using", "import", "export",
+        "end", "else", "elseif", "catch", "finally", "true", "false", "abstract", "mutable", "primitive", "type"];
+    let ok = v.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !ok {
+        return Err(format!("'{v}' is not a Julia variable name: use letters, digits and _, starting with a letter (e.g. simout)"));
+    }
+    if KEYWORDS.contains(&v) {
+        return Err(format!("'{v}' is a Julia keyword: choose another variable name"));
+    }
+    Ok(())
+}
+
+/// Where a To File block's `file` goes: as given when absolute, else in `dir`; ".csv" is added to a
+/// name without an extension.
+pub fn sink_file_path(file: &str, dir: &std::path::Path) -> std::path::PathBuf {
+    let mut p = std::path::PathBuf::from(file.trim());
+    if p.extension().is_none() {
+        p.set_extension("csv");
+    }
+    if p.is_absolute() { p } else { dir.join(p) }
+}
+
+/// The CSV text of one sink: a header `t,<signal>` and one row per time.
+fn sink_csv(t: &[f64], sk: &SinkData) -> String {
+    let mut s = String::with_capacity(24 * t.len() + 32);
+    s.push_str(&format!("t,{}\n", sk.signal.replace(',', ";")));
+    for (t, v) in t.iter().zip(&sk.values) {
+        s.push_str(&format!("{t},{v}\n"));
+    }
+    s
+}
+
+/// After a run: write each To File block's signal to its CSV file (a relative name in `dir`). One
+/// line per block for the status bar: "untitled.csv: 2001 rows" or what went wrong.
+pub fn write_sink_files(out: &SimOut, dir: &std::path::Path) -> Vec<(bool, String)> {
+    out.sinks.iter().filter(|s| s.kind == Some(BType::ToFile)).map(|sk| {
+        let p = sink_file_path(&sk.target, dir);
+        match std::fs::write(&p, sink_csv(&out.t, sk)) {
+            Ok(()) => (true, format!("{} wrote {} ({} rows)", sk.name, p.display(), sk.values.len())),
+            Err(e) => (false, format!("{} could not write {}: {e}", sk.name, p.display())),
+        }
+    }).collect()
+}
+
+/// After a run with To Workspace blocks: write each one's signal to `<dir>/<model>_<var>.csv` and a
+/// Julia script `<dir>/<model>_workspace.jl` that loads them, `var = (time = [...], data = [...])` (as
+/// Simulink's timeseries `var.Time`, `var.Data`), with only Base Julia. Ok(None) without such blocks.
+pub fn workspace_script(out: &SimOut, dir: &std::path::Path, model: &str) -> Result<Option<std::path::PathBuf>, String> {
+    let ws: Vec<&SinkData> = out.sinks.iter().filter(|s| s.kind == Some(BType::ToWorkspace)).collect();
+    if ws.is_empty() {
+        return Ok(None);
+    }
+    let mut jl = format!("# KinetusLab: the To Workspace blocks of '{model}', written after its run.\n\
+                          # Each variable has .time [s] and .data (as Simulink's timeseries .Time and .Data).\n");
+    for sk in &ws {
+        let csv = dir.join(format!("{model}_{}.csv", sk.target));
+        std::fs::write(&csv, sink_csv(&out.t, sk)).map_err(|e| format!("could not write {}: {e}", csv.display()))?;
+        let unit = if sk.unit.is_empty() { String::new() } else { format!(" [{}]", sk.unit) };
+        jl.push_str(&format!("{v} = let rows = [parse.(Float64, split(l, ',')) for l in Iterators.drop(eachline(raw\"{f}\"), 1)]\n    \
+                              (time = first.(rows), data = last.(rows), signal = \"{sig}{unit}\")\nend\n\
+                              println(\"{v}: \", {sig:?}, \"{unit}, \", length({v}.time), \" samples, t = \", first({v}.time), \" … \", last({v}.time), \" s\")\n",
+                             v = sk.target, f = csv.display(), sig = sk.signal));
+    }
+    let path = dir.join(format!("{model}_workspace.jl"));
+    std::fs::write(&path, jl).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    Ok(Some(path))
 }
 
 /// A run with Arduino blocks ([`Diagram::simulate_hw`]): the board, real-time pacing, and what the
@@ -3765,6 +3918,9 @@ pub struct HwRun<'a> {
 pub struct Live {
     pub t: Vec<f64>,
     pub scopes: Vec<ScopeData>,
+    /// each Display, To File and To Workspace block with its latest value only (`path`: the block in the
+    /// model run; the Model Builder maps it to the canvas)
+    pub sinks: Vec<SinkData>,
     /// the latest qpos (empty without moving parts)
     pub qpos: Vec<f64>,
 }
@@ -4538,9 +4694,9 @@ impl Diagram {
     }
 
     /// The blocks evaluated as signal blocks, in diagram order: everything but the MuJoCo blocks,
-    /// Scopes and the Electrical blocks without a signal port (resistors, capacitors …).
+    /// sinks (Scope, Display, To File, To Workspace) and the Electrical blocks without a signal port (resistors, capacitors …).
     fn signal_blocks(&self) -> Vec<&Block> {
-        self.blocks.iter().filter(|b| !b.kind.btype().is_physical() && b.kind.btype() != BType::Scope
+        self.blocks.iter().filter(|b| !b.kind.btype().is_physical() && !b.kind.btype().is_sink()
             && (!b.kind.btype().is_electrical() || b.kind.fixed_source().is_some()
                 || b.kind.ports().iter().any(|p| matches!(p.kind, PortKind::In | PortKind::Out)))).collect()
     }
@@ -4605,6 +4761,37 @@ impl Diagram {
                                                         b.name, o.name)));
                 }
                 used.push((pin, ro, b));
+            }
+        }
+        // Display, To File, To Workspace: a name each, and something to show or write
+        let mut targets: Vec<(String, &Block)> = vec![];
+        for b in self.blocks.iter() {
+            let target = match &b.kind {
+                BKind::ToWorkspace { var } => {
+                    if let Err(e) = julia_var_ok(var) {
+                        errors.push(err(Some(b.id), format!("{}: {e}", b.name)));
+                    }
+                    format!("var {var}")
+                }
+                BKind::ToFile { file } => {
+                    if file.trim().is_empty() {
+                        errors.push(err(Some(b.id), format!("{}: give the file a name, e.g. out.csv", b.name)));
+                    }
+                    format!("file {}", file.trim().to_lowercase())
+                }
+                BKind::Display { .. } => String::new(),
+                _ => continue,
+            };
+            if self.source_of(&PortRef::new(b.id, "u")).is_none() {
+                warnings.push(warn(Some(b.id), format!("{}.u is not connected: it has nothing to {}", b.name,
+                    match b.kind { BKind::Display { .. } => "show", _ => "write" })));
+            }
+            if !target.is_empty() {
+                if let Some((_, o)) = targets.iter().find(|(t, _)| *t == target) {
+                    let what = if target.starts_with("var") { "variable" } else { "file" };
+                    errors.push(err(Some(b.id), format!("{}: {} also writes this {what}: give each block its own", b.name, o.name)));
+                }
+                targets.push((target, b));
             }
         }
         if !errors.is_empty() {
@@ -4743,6 +4930,10 @@ impl Diagram {
                 for t in out.scopes.iter_mut().flat_map(|sd| sd.traces.iter_mut()) {
                     if let Some(n) = names.get(&t.0) { t.0 = n.clone(); }
                 }
+                for sk in out.sinks.iter_mut() {
+                    if let Some(p) = origin.get(&sk.block) { sk.path = p.clone(); }
+                    if let Some(n) = names.get(&sk.signal) { sk.signal = n.clone(); }
+                }
                 for w in out.warnings.iter_mut() {
                     w.block = w.block.and_then(top);
                 }
@@ -4857,6 +5048,20 @@ impl Diagram {
                 }
             }
             scopes.push((sd, srcs));
+        }
+        // Display, To File and To Workspace
+        let mut sinks: Vec<(SinkData, Option<usize>)> = vec![];
+        for b in &self.blocks {
+            let (target, digits) = match &b.kind {
+                BKind::Display { digits } => (String::new(), *digits),
+                BKind::ToFile { file } => (file.clone(), 0),
+                BKind::ToWorkspace { var } => (var.clone(), 0),
+                _ => continue,
+            };
+            let Some(r) = self.source_of(&PortRef::new(b.id, "u")) else { continue };
+            let unit = self.port(r).map(|p| p.unit).unwrap_or("").to_string();
+            sinks.push((SinkData { block: b.id, path: vec![b.id], name: b.name.clone(), kind: Some(b.kind.btype()), target, digits,
+                                   signal: self.signal_name(r), unit, values: vec![] }, slot.get(r).copied()));
         }
 
         // initial state
@@ -5082,6 +5287,9 @@ impl Diagram {
                     tr.2.push(get(&val, *s));
                 }
             }
+            for (sk, s) in sinks.iter_mut() {
+                sk.values.push(get(&val, *s));
+            }
             // the run so far, for the Model Builder while it runs
             if io_step {
                 if let Some(l) = hw.as_ref().and_then(|h| h.live.as_ref()) {
@@ -5093,6 +5301,8 @@ impl Diagram {
                             }
                         }
                         l.qpos = d.qpos().to_vec();
+                        l.sinks = sinks.iter().map(|(sk, _)| SinkData { values: sk.values.last().copied().into_iter().collect(),
+                                                                         ..sk.clone() }).collect();
                     }
                     flushed = out.t.len();
                 }
@@ -5231,6 +5441,7 @@ impl Diagram {
             out.end_state = Some(EndState { t: d.time(), mech, blocks: bs });
         }
         out.scopes = scopes.into_iter().map(|(s, _)| s).collect();
+        out.sinks = sinks.into_iter().map(|(s, _)| s).collect();
         // a coarse step whose run grew by orders of magnitude diverged: unstable, not just inaccurate (L1)
         if out.unstable_at.is_none() {
             if let Some(w) = warnings.iter_mut().find(|w| w.msg.contains(" is coarse for this ")) {
@@ -7011,6 +7222,12 @@ fn known_keys() -> &'static BTreeSet<String> {
         all.extend(labs().into_iter().map(|l| l.1));
         for d in &all {
             if let Ok(v) = serde_json::to_value(d) {
+                walk(&v, &mut out);
+            }
+        }
+        // every library block's fields, also of a block no built-in model uses (To File's file)
+        for t in LIBRARY.iter().flat_map(|(_, ts)| ts.iter()) {
+            if let Ok(v) = serde_json::to_value(t.default_kind()) {
                 walk(&v, &mut out);
             }
         }
@@ -10308,14 +10525,17 @@ pub fn arduino_blink_knob() -> Diagram {
     let knob = d.add_named("Knob_A0", BKind::ArduinoAnalogIn { pin: 0 }, [40.0, 200.0]);
     let volts = d.add_named("ToVolts", BKind::Gain { k: 5.0 / 1023.0 }, [240.0, 200.0]);
     let sc = d.add_named("Scope", BKind::Scope { n: 2 }, [440.0, 120.0]);
+    let disp = d.add_named("Volts", BKind::Display { digits: 3 }, [440.0, 260.0]);
     d.wire(blink, "y", led, "u");
     d.wire(blink, "y", sc, "in1");
     d.wire(knob, "y", volts, "u");
     d.wire(volts, "y", sc, "in2");
+    d.wire(volts, "y", disp, "u");
     d.card = card("Talk to a real Arduino: blink the board's LED and read a voltage on A0, every Ts = 10 ms, in real time.",
                   "The Blink frequency (try 5 Hz); Ts in Model settings ▸ Arduino (try 100 ms and watch the steps). \
                    Turn the knob: a potentiometer with its ends on 5V and GND and its middle pin on A0.",
-                  "The LED marked L on the board, and the Scope: the LED signal (0 or 1) and the A0 voltage [V].",
+                  "The LED marked L on the board; the Display Volts shows the A0 voltage as it changes; the Scope: the \
+                   LED signal (0 or 1) and the A0 voltage [V].",
                   "Needs a board with the KinetusLab IO sketch (Model settings ▸ ⬆ Upload the sketch to the board). \
                    The LED is on for 0.5 s and off for 0.5 s. A0 reads 0 … 1023 for 0 … 5 V, so ToVolts = 5/1023; \
                    with nothing on A0 the reading drifts (a floating pin). ■ Stop ends the run; the LED goes off.");
@@ -10905,7 +11125,7 @@ impl Diagram {
     /// the main window's analysis pages leave out of a Builder model (F180).
     pub fn signal_block_names(&self) -> Vec<String> {
         let flat = if self.needs_flatten() { self.flatten().0 } else { self.clone() };
-        flat.blocks.iter().filter(|b| !b.kind.btype().is_physical() && b.kind.btype() != BType::Scope && !b.kind.is_port()
+        flat.blocks.iter().filter(|b| !b.kind.btype().is_physical() && !b.kind.btype().is_sink() && !b.kind.is_port()
                                        && !matches!(b.kind, BKind::Subsystem { .. }))
             .map(|b| b.name.clone()).collect()
     }

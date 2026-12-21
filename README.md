@@ -572,6 +572,16 @@ Saturation, Scope — and controller blocks (*Controllers* group): PID Controlle
 with anti-windup), Lead-Lag k(s/z+1)/(s/p+1), State Feedback u = N·r − K·x (any number of state inputs; for LQR
 gains), **MPC Controller**, **State MPC (tube)** and Relay (on-off with hysteresis).
 
+**Sinks** (as Simulink's): **Scope**; **Display** shows its input's value on the block (the last value of a run, following
+the replay, and live during an Arduino run); **To File** writes its input to a CSV file after each run (header
+`t,<signal>`, one row per time step; a name without a folder goes in the model's folder, or the models folder for an
+unsaved model; Simulink's writes a MAT-file); **To Workspace** puts its input into Julia Editor's workspace after
+each run as `simout.time` and `simout.data` (as Simulink's timeseries `.Time`, `.Data`): KinetusLab writes
+`<model>_workspace.jl` and a CSV file per variable in the Julia scripts folder, and Julia Editor runs it (it is started
+if needed; when it is busy, run the script yourself). Two blocks cannot write the same file or variable, a To Workspace
+name must be a Julia variable name, and sinks stay out of the analyses and the Julia export, as the Scope does.
+`tests/sinks.rs` checks them (and the generated script was run in Julia).
+
 **Design helpers:** the State Feedback block shows on the canvas which signal is wired to each x input (the gains
 follow that order), and its *⚙ Design K (LQR)…* panel linearises the model (exactly, as the Linearisation page,
 about the initial-position-zero state with zero input) in the order of the wired states, solves the continuous

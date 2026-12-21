@@ -2,19 +2,19 @@
     "updates":  [
                     {
                         "part":  "KinetusLab",
-                        "version":  "1.0.0-beta.5",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.5/KinetusLab-1.0.0-beta.5.kinetusupdate",
-                        "sha256":  "c3ef221d2521668ce0b62b6c87fcf698d2960890d161fd670d9ce4b114e99a64",
-                        "size":  8341788,
+                        "version":  "1.0.0-beta.6",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.6/KinetusLab-1.0.0-beta.6.kinetusupdate",
+                        "sha256":  "c535613fcfe779c610a81db2c403f3caa07c09953ad98a96f2a72cda8d613732",
+                        "size":  8339180,
                         "requires":  {
                                          "KinetusLab.jl":  "\u003e=1.0.0-beta.1"
                                      },
-                        "notes":  "Two Arduino examples in the New model window: blink an LED and read a knob; DC motor speed control (PI, encoder)"
+                        "notes":  "Display, To File and To Workspace sink blocks (as Simulink); pressing Run again during an Arduino run no longer fails with Access is denied."
                     },
                     {
                         "part":  "Julia Editor",
                         "version":  "1.0.0-beta.3",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.5/Julia-Editor-1.0.0-beta.3.kinetusupdate",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.6/Julia-Editor-1.0.0-beta.3.kinetusupdate",
                         "sha256":  "519d9ca142dc257c174ffb160e32de85732af538cba3971519b359d23efba2ee",
                         "size":  4087118,
                         "requires":  {
@@ -24,8 +24,8 @@
                     }
                 ],
     "setup":  {
-                  "version":  "1.0.0-beta.5",
-                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.5/KinetusLab-1.0.0-beta.5-Setup.exe",
+                  "version":  "1.0.0-beta.6",
+                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.6/KinetusLab-1.0.0-beta.6-Setup.exe",
                   "notes":  "the full setup (a new Julia or MuJoCo needs it)"
               }
 }

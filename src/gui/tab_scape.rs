@@ -43,7 +43,7 @@ const QUICK_ALIASES: &[(&str, BType)] = &[
     ("tf", BType::TransferFcn), ("transfer function", BType::TransferFcn), ("pid", BType::Pid),
     ("slider", BType::Prismatic), ("hinge", BType::Revolute), ("ball joint", BType::Spherical),
     ("free joint", BType::Free), ("body", BType::Solid), ("mass", BType::Solid), ("spring", BType::SpringDamper),
-    ("damper", BType::SpringDamper), ("add", BType::Sum), ("subtract", BType::Sum), ("plot", BType::Scope),
+    ("damper", BType::SpringDamper), ("add", BType::Sum), ("subtract", BType::Sum), ("plot", BType::Scope), ("number", BType::Display), ("csv", BType::ToFile), ("workspace", BType::ToWorkspace), ("simout", BType::ToWorkspace),
     ("limit", BType::Saturation), ("integral", BType::Integrator), ("sine", BType::Sine),
     ("square", BType::SigGen), ("sawtooth", BType::SigGen), ("triangle", BType::SigGen), ("function generator", BType::SigGen),
     ("battery", BType::VoltageSource), ("dc", BType::VoltageSource), ("in1", BType::Inport),
@@ -119,6 +119,8 @@ struct Job {
     /// as the canvas shows them (inside subsystems)
     live: Option<Arc<std::sync::Mutex<scape::Live>>>,
     live_names: HashMap<String, String>,
+    /// a run with Arduino blocks in subsystems: each block of the run → its path on the canvas
+    live_paths: HashMap<u32, Vec<u32>>,
 }
 
 /// ▶ Run of a model with Arduino blocks, on the worker thread: open the board (a pretend one with
@@ -683,6 +685,53 @@ impl ScapeTab {
             }
         }
         self.msg = Some((true, super::tab_julia::ide_open(&path)));
+    }
+
+    /// After a run: the To File blocks write their CSV files (a relative name in the model's folder, or
+    /// the models folder for an unsaved model) and the To Workspace blocks' variables go to Julia
+    /// Editor (a script it runs; it is started if needed). One status line per block or script.
+    fn write_sinks(&self, out: &scape::SimOut) -> Vec<(bool, String)> {
+        let dir = self.file.as_ref().and_then(|f| f.parent().map(|p| p.to_path_buf()))
+            .unwrap_or_else(super::common::models_dir);
+        let mut lines = scape::write_sink_files(out, &dir);
+        let folder = super::tab_julia::script_folder();
+        match scape::workspace_script(out, &folder, self.model_name()) {
+            Ok(None) => {}
+            Err(e) => lines.push((false, format!("To Workspace: {e}"))),
+            Ok(Some(path)) => {
+                let vars: Vec<&str> = out.sinks.iter().filter(|s| s.kind == Some(BType::ToWorkspace)).map(|s| s.target.as_str()).collect();
+                let file = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let line = if std::env::var_os("MUJOCO_LAB_SCREENSHOT").is_some() {
+                    format!("To Workspace: {} in {file}", vars.join(", "))
+                } else {
+                    match super::ide_link::send("PING") {
+                        Ok(s) if s.contains("busy") => format!("To Workspace: Julia Editor is busy; run {file} there for {}", vars.join(", ")),
+                        Ok(_) => match super::ide_link::send(&format!("RUN {}", path.display())) {
+                            Ok(_) => format!("To Workspace: {} in Julia Editor", vars.join(", ")),
+                            Err(e) => format!("To Workspace: Julia Editor did not take {file}: {e}"),
+                        },
+                        Err(_) => format!("To Workspace: {} ({})", vars.join(", "), super::launch_ide_args(&["--run"], Some(&path))),
+                    }
+                };
+                lines.push((true, line));
+            }
+        }
+        lines
+    }
+
+    /// What Display block `id` of the canvas shown shows: the value of the last run (at the time the
+    /// Scopes have drawn up to while they replay it), live during a run on an Arduino.
+    fn sink_shown(&self, id: u32) -> Option<String> {
+        let out = self.out.as_ref()?;
+        let mut path = self.path.clone();
+        path.push(id);
+        let sk = out.sinks.iter().find(|s| s.path == path)?;
+        let i = if self.reveal.is_some() && sk.values.len() == out.t.len() {
+            out.t.partition_point(|t| *t <= self.reveal_last).max(1) - 1
+        } else {
+            sk.values.len().checked_sub(1)?
+        };
+        sk.values.get(i).map(|v| scape::fmt_digits(*v, sk.digits))
     }
 
     /// While a finished run is drawn: the time drawn up to (None: the whole run). The Scopes follow
@@ -2806,6 +2855,7 @@ impl ScapeTab {
         let hw = self.diagram.has_arduino();
         let live = hw.then(|| Arc::new(std::sync::Mutex::new(scape::Live::default())));
         let live_names = if hw && self.diagram.needs_flatten() { self.diagram.flat_names().1 } else { HashMap::new() };
+        let live_paths = if hw && self.diagram.needs_flatten() { self.diagram.flatten().1 } else { HashMap::new() };
         if hw {
             self.hw_prev = self.out.take();
         }
@@ -2825,7 +2875,7 @@ impl ScapeTab {
         } else {
             format!("Simulating '{name}'…")
         }));
-        self.job = Some(Job { cancel, progress, rx, t0: Instant::now(), name, ran: normalized(&self.diagram), live, live_names });
+        self.job = Some(Job { cancel, progress, rx, t0: Instant::now(), name, ran: normalized(&self.diagram), live, live_names, live_paths });
     }
 
     /// ■ Stop: end the running simulation (the result so far is kept) and the 3-D replay.
@@ -2845,8 +2895,14 @@ impl ScapeTab {
         let Some(job) = &self.job else { return };
         // a run with Arduino blocks: draw it so far
         if let Some(lv) = &job.live {
-            let snap = lv.lock().ok().filter(|l| !l.scopes.is_empty()).map(|l| (l.t.clone(), l.scopes.clone(), l.qpos.clone()));
-            if let Some((t, mut scopes, qpos)) = snap {
+            let snap = lv.lock().ok().filter(|l| !l.scopes.is_empty() || !l.sinks.is_empty())
+                .map(|l| (l.t.clone(), l.scopes.clone(), l.qpos.clone(), l.sinks.clone()));
+            if let Some((t, mut scopes, qpos, mut sinks)) = snap {
+                for sk in sinks.iter_mut() {
+                    if let Some(p) = job.live_paths.get(&sk.block) {
+                        sk.path = p.clone();
+                    }
+                }
                 for tr in scopes.iter_mut().flat_map(|s| s.traces.iter_mut()) {
                     if let Some(n) = job.live_names.get(&tr.0) {
                         tr.0 = n.clone();
@@ -2857,7 +2913,7 @@ impl ScapeTab {
                     self.view.show_qpos(&qpos);
                 }
                 let now = t.last().copied().unwrap_or(0.0);
-                self.out = Some(scape::SimOut { t, scopes, nq, ..Default::default() });
+                self.out = Some(scape::SimOut { t, scopes, nq, sinks, ..Default::default() });
                 self.hw_live = true;
                 self.msg = Some((true, format!("Running '{}' on the Arduino: t = {now:.1} s of {} s. ■ Stop ends it and switches \
                                                 the outputs off", job.name, crate::core::fmt(self.diagram.stop_time))));
@@ -2916,6 +2972,13 @@ impl ScapeTab {
                         (None, None) => format!("Ran {} of '{name}' in real time · {note}", super::common::fmt_time(simulated)),
                         _ => format!("{} · {note}", shared.status),
                     };
+                }
+                // To File and To Workspace blocks (as Simulink's, after the run)
+                for (ok, line) in self.write_sinks(&out) {
+                    shared.status = format!("{} · {line}", shared.status);
+                    if !ok {
+                        self.issues.push(Issue { block: None, msg: line, error: false, blocks: vec![], path: vec![] });
+                    }
                 }
                 self.msg = Some((out.unstable_at.is_none() && !out.warnings.iter().any(|w| w.error), shared.status.clone()));
                 if self.scopes_float && !out.scopes.is_empty() {
@@ -3397,6 +3460,11 @@ impl ScapeTab {
                 }
             } else {
                 glyph(painter, &b.kind, r.shrink(if masked { 6.0 } else { 14.0 } * zc), zc, b.flip);
+                if matches!(b.kind, BKind::Display { .. }) {
+                    if let Some(v) = self.sink_shown(b.id) {
+                        display_box(painter, r.shrink(14.0 * zc), zc, &v);
+                    }
+                }
             }
             // name under the block
             let name_r = halo_text(painter, pos2(r.center().x, r.bottom() + 3.0 * z), Align2::CENTER_TOP, &b.name,
@@ -4765,6 +4833,45 @@ impl ScapeTab {
                     changed |= ui.checkbox(elec, "electrical terminal (not a frame)")
                         .on_hover_text("An electrical terminal joins circuit nodes inside and outside the subsystem; a frame joins MuJoCo frames")
                         .changed();
+                    ui.end_row();
+                }
+                BKind::Display { digits } => {
+                    ui.label("Significant digits");
+                    let mut c = *digits as u32;
+                    if ui.add(egui::Slider::new(&mut c, 1..=10)).changed() {
+                        *digits = c as u8;
+                        changed = true;
+                    }
+                    ui.end_row();
+                    ui.label("");
+                    ui.label(RichText::new("Shows the last value of a run (following the replay), and the value as it changes \
+                                            while a model runs on an Arduino.").small().weak());
+                    ui.end_row();
+                }
+                BKind::ToFile { file } => {
+                    ui.label("File name");
+                    changed |= ui.add(egui::TextEdit::singleline(file).desired_width(170.0))
+                        .on_hover_text("A CSV file: a name (out.csv) or a full path. .csv is added to a name without one").changed();
+                    ui.end_row();
+                    ui.label("");
+                    ui.label(RichText::new("After each ▶ Run: columns t and the signal, one row per time step. A name without a \
+                                            folder goes in the model's folder (the models folder until the model is saved).").small().weak());
+                    ui.end_row();
+                }
+                BKind::ToWorkspace { var } => {
+                    ui.label("Variable name");
+                    changed |= ui.add(egui::TextEdit::singleline(var).desired_width(120.0))
+                        .on_hover_text("A Julia variable name, e.g. simout").changed();
+                    ui.end_row();
+                    if let Err(e) = scape::julia_var_ok(var) {
+                        ui.label("");
+                        ui.label(RichText::new(format!("⚠ {e}")).small().color(pal().bad));
+                        ui.end_row();
+                    }
+                    ui.label("");
+                    ui.label(RichText::new(format!("After each ▶ Run, Julia Editor has {v}.time [s] and {v}.data (as Simulink's \
+                                                    timeseries); it is started if it is not open.", v = if var.is_empty() { "simout" } else { var.as_str() }))
+                        .small().weak());
                     ui.end_row();
                 }
                 BKind::Scope { n: count } => {
@@ -8680,6 +8787,23 @@ fn glyph(p: &egui::Painter, k: &BKind, r: Rect, z: f32, flip: bool) {
             }
             p.text(c + vec2(0.0, 6.0 * z), Align2::CENTER_CENTER, "f(u)", fs(12.0), ink);
         }
+        BKind::Display { .. } => display_box(p, r, z, "0"),
+        BKind::ToFile { file } => {
+            // a page with a folded corner, and the file's name
+            let (pw, ph) = (9.0 * z.max(0.5), 12.0 * z.max(0.5));
+            let o = pos2(c.x - pw / 2.0, c.y - ph - 1.0 * z);
+            let fold = 3.5 * z.max(0.5);
+            let page = vec![o, pos2(o.x + pw - fold, o.y), pos2(o.x + pw, o.y + fold), pos2(o.x + pw, o.y + ph), pos2(o.x, o.y + ph), o];
+            p.add(EShape::line(page, Stroke::new(1.2, ink)));
+            let name = std::path::Path::new(file.trim()).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let name = if name.chars().count() > 13 { format!("{}…", name.chars().take(12).collect::<String>()) } else { name };
+            p.text(c + vec2(0.0, 6.0 * z), Align2::CENTER_CENTER, name, fs(9.0), ink);
+        }
+        BKind::ToWorkspace { var } => {
+            let v = if var.chars().count() > 14 { format!("{}…", var.chars().take(13).collect::<String>()) } else { var.clone() };
+            p.text(c - vec2(0.0, 3.0 * z), Align2::CENTER_CENTER, v, fs(12.0), ink);
+            p.text(c + vec2(0.0, 9.0 * z), Align2::CENTER_CENTER, "→ Julia", fs(8.5), pal().muted);
+        }
         BKind::Scope { .. } => {
             let s = Rect::from_center_size(c, vec2(w * 0.7, (r.height() * 0.8).min(22.0 * z.max(0.5))));
             p.rect_filled(s, 2.0, pal().overlay);
@@ -8691,6 +8815,20 @@ fn glyph(p: &egui::Painter, k: &BKind, r: Rect, z: f32, flip: bool) {
             p.add(EShape::line(pts, Stroke::new(1.2, pal().mj)));
         }
     }
+}
+
+/// A Display block's face: its value in a framed box (as Simulink's Display).
+fn display_box(p: &egui::Painter, r: Rect, z: f32, text: &str) {
+    let c = r.center();
+    let w = r.width().min(r.height() * 2.4) * 0.9;
+    let b = Rect::from_center_size(c, vec2(w, (r.height() * 0.8).min(24.0 * z.max(0.5))));
+    p.rect_filled(b, 2.0, pal().overlay);
+    p.rect_stroke(b, 2.0, Stroke::new((1.0 * z).max(1.0), pal().ink), StrokeKind::Inside);
+    let size = font_px((11.0 * z).max(6.0));
+    let g = p.layout_no_wrap(text.to_string(), FontId::monospace(size), pal().ink);
+    // a long number is made smaller to fit the box
+    let scale = ((b.width() - 10.0 * z.max(0.5)) / g.size().x.max(1.0)).min(1.0);
+    p.text(c, Align2::CENTER_CENTER, text, FontId::monospace(size * scale), pal().ink);
 }
 
 fn sup(n: usize) -> String {

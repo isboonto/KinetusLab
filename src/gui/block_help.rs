@@ -603,7 +603,54 @@ pub static PAGES: &[Page] = &[
         mujoco: "",
         matlab: "Simulink: Scope",
         julia: "the model's Julia script plots each Scope with Makie",
-        see: &[B::Step, B::Sensor],
+        see: &[B::Step, B::Sensor, B::Display, B::ToWorkspace],
+    },
+    Page {
+        t: B::Display,
+        what: &["Shows the value of its input on the block: the last value of a run. While the Scopes replay a run it \
+                 follows them, and while a model runs on an Arduino it shows the value as it changes."],
+        eq: &[],
+        ports: &[("u", "the signal shown")],
+        params: &[("Significant digits", "how many digits are shown, 1 … 10 (4: 0.1235, 14.99, 1.235e+06)")],
+        notes: &["A Display is a sink, as a Scope: it does not change the run, and the analyses leave it out.",
+                 "To read a value at another time, use the Scopes window's Cursors."],
+        mujoco: "",
+        matlab: "Simulink: Display",
+        julia: "not in the model's Julia script: there the signals are arrays already (print the last value)",
+        see: &[B::Scope, B::ToWorkspace, B::AnalogIn],
+    },
+    Page {
+        t: B::ToFile,
+        what: &["After each ▶ Run, writes its input to a CSV file: a header line t,<signal> and then one row per time \
+                 step (t [s] and the value)."],
+        eq: &[],
+        ports: &[("u", "the signal written")],
+        params: &[("File name", "a name (out.csv) or a full path; .csv is added to a name without an extension. A name \
+                    without a folder goes in the model's folder (the models folder until the model is saved)")],
+        notes: &["The file is written again after every run: copy it to keep a run.",
+                 "Two To File blocks cannot write the same file.",
+                 "Simulink's To File writes a MAT-file; this one writes CSV, which Excel, MATLAB (readmatrix) and Julia read.",
+                 "The Scopes window's Export CSV… saves every Scope signal of a run at once."],
+        mujoco: "",
+        matlab: "Simulink: To File",
+        julia: "read it with readdlm (DelimitedFiles) or CSV.jl",
+        see: &[B::ToWorkspace, B::Scope],
+    },
+    Page {
+        t: B::ToWorkspace,
+        what: &["After each ▶ Run, puts its input into Julia Editor's workspace as a variable with .time [s] and .data, \
+                 as Simulink's To Workspace (Timeseries format) does in MATLAB."],
+        eq: &[],
+        ports: &[("u", "the signal saved")],
+        params: &[("Variable name", "a Julia variable name, e.g. simout (letters, digits and _)")],
+        notes: &["KinetusLab writes <model>_workspace.jl (and a CSV file per variable) in the Julia scripts folder and \
+                  Julia Editor runs it: it is started if it is not open. When it is busy, run that script yourself.",
+                 "In Julia Editor: plot(simout.time, simout.data), or simout.data[end] for the last value.",
+                 "Two To Workspace blocks cannot use the same variable."],
+        mujoco: "",
+        matlab: "Simulink: To Workspace (simout.Time, simout.Data)",
+        julia: "a NamedTuple: simout.time, simout.data and simout.signal (its name)",
+        see: &[B::ToFile, B::Display, B::Scope],
     },
     // ----------------------------------------------------------------- Electrical
     Page {
@@ -1325,9 +1372,10 @@ fn page_ui(ui: &mut Ui, t: BType, kind: Option<&BKind>, go: &mut dyn FnMut(BType
 mod tests {
     use super::*;
 
-    const ALL: [BType; 46] = [
+    const ALL: [BType; 49] = [
         B::World, B::Transform, B::Solid, B::Revolute, B::Prismatic, B::Spherical, B::Free, B::SpringDamper, B::Force, B::Sensor,
         B::Constant, B::Step, B::Sine, B::Ramp, B::SigGen, B::Gain, B::Sum, B::Pid, B::Integrator, B::TransferFcn, B::Saturation, B::Scope,
+        B::Display, B::ToFile, B::ToWorkspace,
         B::Relay, B::LeadLag, B::StateFeedback, B::Mpc, B::StateMpc, B::JuliaFcn,
         B::Resistor, B::Capacitor, B::Inductor, B::VoltageSource, B::CurrentSource, B::ElecRef, B::VoltageSensor,
         B::CurrentSensor, B::EmConverter,
