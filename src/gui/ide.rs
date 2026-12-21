@@ -413,7 +413,7 @@ fn default_folder() -> PathBuf {
     crate::app_folder(&docs, false)
 }
 
-fn open_url(url: &str) -> Result<(), String> {
+pub(crate) fn open_url(url: &str) -> Result<(), String> {
     // testing: print the address instead of opening a browser
     if std::env::var_os("MUJOCO_LAB_NO_BROWSER").is_some() {
         eprintln!("OPEN {url}");
@@ -1741,6 +1741,10 @@ impl Ide {
                 if ui.button("Updates…").on_hover_text(super::UPDATES_TIP).clicked() {
                     ui.close();
                     self.updates.open = true;
+                }
+                if ui.button(super::SPONSOR_LABEL).on_hover_text(super::SPONSOR_TIP).clicked() {
+                    ui.close();
+                    self.status = super::open_sponsor();
                 }
                 if ui.button("About Julia Editor").clicked() {
                     ui.close();

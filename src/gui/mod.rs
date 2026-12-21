@@ -813,6 +813,14 @@ impl App {
             "guide" => (self.show_guide, self.help_vp) = (true, from),
             "about" => (self.show_about, self.help_vp) = (true, from),
             "updates" => (self.updates.open, self.help_vp) = (true, from),
+            "sponsor" => {
+                let msg = open_sponsor();
+                match from {
+                    f if f == egui::ViewportId::ROOT || f == scopes_vp() => self.status_builder = msg,
+                    f if f == editor_vp() => self.status_editor = msg,
+                    _ => self.shared.status = msg,
+                }
+            }
             // the message goes to the status line of the window whose menu asked (requests run between draws)
             "manual" => {
                 let msg = crate::julia::open_manual().unwrap_or_else(|e| e);
@@ -1621,6 +1629,10 @@ impl App {
                         self.updates.open = true;
                         self.help_vp = ui.ctx().viewport_id();
                     }
+                    if ui.button(SPONSOR_LABEL).on_hover_text(SPONSOR_TIP).clicked() {
+                        ui.close();
+                        self.shared.status = open_sponsor();
+                    }
                     if ui.button("About").clicked() {
                         ui.close();
                         self.show_about = true;
@@ -2340,8 +2352,20 @@ pub(super) fn program_menu(ui: &mut Ui, progs: &[(&'static str, Icon, &'static s
 }
 
 /// The Help menu of every window (the Analysis window's adds the same items by hand).
-const HELP_ITEMS: [(&str, &str); 5] = [("guide", "Teaching guide"), ("keys", "Keyboard shortcuts"), ("manual", "KinetusLab.jl manual"),
-                                       ("updates", "Updates…"), ("about", "About")];
+const HELP_ITEMS: [(&str, &str); 6] = [("guide", "Teaching guide"), ("keys", "Keyboard shortcuts"), ("manual", "KinetusLab.jl manual"),
+                                       ("updates", "Updates…"), ("sponsor", SPONSOR_LABEL), ("about", "About")];
+/// Help ▸ Sponsor: the author's GitHub Sponsors page, in the browser.
+pub(super) const SPONSOR_URL: &str = "https://github.com/sponsors/isboonto";
+pub(super) const SPONSOR_LABEL: &str = "♥ Sponsor KinetusLab";
+pub(super) const SPONSOR_TIP: &str = "KinetusLab is free. If it helps your course, you can support it through GitHub Sponsors \
+                                      (opens github.com/sponsors/isboonto in your browser)";
+/// Open the Sponsors page; the status line's message.
+pub(super) fn open_sponsor() -> String {
+    match ide::open_url(SPONSOR_URL) {
+        Ok(()) => "Opened the GitHub Sponsors page in your browser: thank you".into(),
+        Err(e) => format!("Could not open the browser ({e}): the page is {SPONSOR_URL}"),
+    }
+}
 pub(super) const UPDATES_TIP: &str = "Update KinetusLab, Julia Editor or KinetusLab.jl on its own, from an update file or the \
                                       update source: no need to run the whole setup again";
 pub(super) const MANUAL_TIP: &str = "The Julia package's manual (HTML, opens in your browser): simulate, linearise, controllers, identification, plots";
@@ -2355,7 +2379,7 @@ pub(super) fn app_menus(ui: &mut Ui, shared: &mut Shared) {
     });
     ui.menu_button("Help", |ui| {
         for (req, label) in HELP_ITEMS {
-            if ui.button(label).on_hover_text(match req { "manual" => MANUAL_TIP, "updates" => UPDATES_TIP, _ => "" }).clicked() {
+            if ui.button(label).on_hover_text(match req { "manual" => MANUAL_TIP, "updates" => UPDATES_TIP, "sponsor" => SPONSOR_TIP, _ => "" }).clicked() {
                 ui.close();
                 shared.app_req.push(req);
             }
@@ -2399,7 +2423,7 @@ pub(super) fn window_menus(ui: &mut Ui, file: impl FnOnce(&mut Ui)) -> Option<&'
         });
         let h = ui.menu_button("Help", |ui| {
             for (req, label) in HELP_ITEMS {
-                if ui.button(label).on_hover_text(match req { "manual" => MANUAL_TIP, "updates" => UPDATES_TIP, _ => "" }).clicked() {
+                if ui.button(label).on_hover_text(match req { "manual" => MANUAL_TIP, "updates" => UPDATES_TIP, "sponsor" => SPONSOR_TIP, _ => "" }).clicked() {
                     ui.close();
                     out = Some(req);
                 }
