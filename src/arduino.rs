@@ -221,8 +221,8 @@ impl SerialBoard {
                     Err(e) => tried.push(format!("{p}: {e}")),
                 }
             }
-            return Err(format!("no board answered on {}. Upload the KinetusLab IO sketch to the Arduino (Help ▸ Arduino sketch), \
-                                then try again", tried.join("; ")));
+            return Err(format!("no board answered on {}. Put the KinetusLab IO sketch on the Arduino (Model settings ▸ ⬆ Upload the \
+                                sketch to the board) and close the Arduino IDE's Serial Monitor, then try again", tried.join("; ")));
         }
         let p = sys::Port::open(port, BAUD).map_err(|e| format!("cannot open {port}: {e}"))?;
         let mut b = SerialBoard { port: p, name: port.to_string(), de: Deframer::default(), n_in: 0, configured: false };
@@ -429,6 +429,15 @@ impl Board for FakeBoard {
 // =====================================================================================
 // uploading the sketch with the Arduino IDE's arduino-cli
 // =====================================================================================
+
+/// Held by whoever has the board's port open (a run, an upload): a run started while the last one is
+/// still letting go of the port (▶ Run pressed again) waits for it instead of finding the port busy.
+pub static BOARD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Take [`BOARD_LOCK`] (a run that panicked leaves it usable).
+pub fn lock_board() -> std::sync::MutexGuard<'static, ()> {
+    BOARD_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// The boards the upload offers: (name, FQBN). An empty FQBN (Automatic) takes the board arduino-cli
 /// recognises on the port.

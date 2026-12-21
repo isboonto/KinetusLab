@@ -127,6 +127,11 @@ fn run_on_board(d: &Diagram, name: &str, cancel: &AtomicBool, progress: &AtomicU
     -> Result<scape::SimOut, Vec<Issue>> {
     use crate::arduino::{Board, FakeBoard, SerialBoard};
     let (mut fake, mut real);
+    // the previous run (▶ Run pressed again) lets go of the port within a sample time: wait for it
+    let _port = crate::arduino::lock_board();
+    if cancel.load(Ordering::Relaxed) {
+        return Err(vec![Issue { block: None, msg: "stopped".into(), error: false, blocks: vec![], path: vec![] }]);
+    }
     let board: &mut dyn Board = if std::env::var_os("MUJOCO_LAB_FAKE_ARDUINO").is_some() {
         fake = FakeBoard::new(d.arduino.ts.max(d.timestep));
         &mut fake
@@ -1632,6 +1637,7 @@ impl ScapeTab {
                 let (port, board, ctx) = (cfg.port.clone(), cfg.board.clone(), ui.ctx().clone());
                 std::thread::spawn(move || {
                     let work = std::env::temp_dir().join("KinetusLab");
+                    let _port = crate::arduino::lock_board();
                     let _ = tx.send(crate::arduino::upload_sketch(&port, &board, &work));
                     ctx.request_repaint();
                 });
