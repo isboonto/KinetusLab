@@ -755,6 +755,88 @@ pub static PAGES: &[Page] = &[
         julia: "ModelingToolkitStandardLibrary: Electrical.EMF",
         see: &[B::Revolute, B::Inductor, B::VoltageSource],
     },
+    // ----------------------------------------------------------------- Arduino (Connected IO)
+    Page {
+        t: B::AnalogIn,
+        what: &["Reads an analog pin of a real Arduino board every sample time Ts, while ▶ Run runs the model on the PC \
+                 (Connected IO, as Simulink's Arduino support package). The output is the 10-bit reading 0 … 1023.",
+                "Upload the KinetusLab IO sketch to the board once (Help ▸ Arduino sketch), then choose the port and Ts \
+                 in Model settings."],
+        eq: &[r"y = \text{round}\left(1023\,\frac{V_{pin}}{5\ \text{V}}\right), \qquad V_{pin} = \frac{5}{1023}\,y"],
+        ports: &[("y", "output: the reading 0 … 1023, held between samples")],
+        params: &[("Pin", "A0 … A5")],
+        notes: &["A Gain of 5/1023 turns the reading into volts; a potentiometer on a shaft gives its angle the same way.",
+                 "Never put more than 5 V on a pin (3.3 V on 3.3 V boards)."],
+        mujoco: "",
+        matlab: "Simulink Support Package for Arduino: Analog Input",
+        julia: "",
+        see: &[B::DigitalIn, B::Encoder, B::Gain],
+    },
+    Page {
+        t: B::DigitalIn,
+        what: &["Reads a digital pin of a real Arduino board every sample time Ts: 1 when the pin is HIGH, 0 when LOW. \
+                 It runs while ▶ Run runs the model on the PC (Connected IO)."],
+        eq: &[r"y = \begin{cases} 1 & \text{pin HIGH} \\ 0 & \text{pin LOW} \end{cases}"],
+        ports: &[("y", "output: 0 or 1, held between samples")],
+        params: &[("Pin", "digital pins 2 … 13 (0 and 1 carry the USB serial)")],
+        notes: &["A push button or limit switch needs a pull-down resistor (10 kΩ from the pin to GND), so the pin reads \
+                  0 when the button is open."],
+        mujoco: "",
+        matlab: "Simulink Support Package for Arduino: Digital Input",
+        julia: "",
+        see: &[B::AnalogIn, B::DigitalOut, B::Relay],
+    },
+    Page {
+        t: B::Encoder,
+        what: &["Counts the pulses of a quadrature encoder (the two channels A and B of a motor's encoder) on a real \
+                 Arduino board, and gives the count every sample time Ts. The count starts at 0 when the run starts and \
+                 goes down when the shaft turns the other way.",
+                "The board counts every edge itself (interrupts), so no pulse is missed between samples."],
+        eq: &[r"\theta = \frac{2\pi}{4N}\,y \ \text{[rad]}, \qquad \omega \approx \frac{\theta_k - \theta_{k-1}}{T_s}"],
+        ports: &[("y", "output: the count (4 per encoder line with A and B on pins 2 and 3; 2 per line otherwise)")],
+        params: &[("Channel A", "pin 2 or 3 (an interrupt pin)"), ("Channel B", "another digital pin; pin 3 or 2 counts 4 per line")],
+        notes: &["N is the encoder's lines (pulses) per revolution of the shaft it is on; check the motor's datasheet, and the \
+                  gear ratio if the encoder is on the motor before the gearbox.",
+                 "If the count goes the wrong way, swap A and B (or put a Gain of −1 after the block).",
+                 "At most two encoders per board."],
+        mujoco: "",
+        matlab: "Simulink Support Package for Arduino: Encoder",
+        julia: "",
+        see: &[B::Pwm, B::AnalogIn, B::Gain],
+    },
+    Page {
+        t: B::DigitalOut,
+        what: &["Sets a digital pin of a real Arduino board every sample time Ts: HIGH (5 V) when the input is 0.5 or \
+                 more, LOW (0 V) otherwise. It runs while ▶ Run runs the model on the PC (Connected IO); the pin goes LOW \
+                 when the run ends."],
+        eq: &[r"\text{pin} = \begin{cases} \text{HIGH} & u \ge 0.5 \\ \text{LOW} & u < 0.5 \end{cases}"],
+        ports: &[("u", "input: 1 for HIGH, 0 for LOW (a Relay's output, a comparison)")],
+        params: &[("Pin", "digital pins 2 … 13; pin 13 is the board's own LED")],
+        notes: &["A pin gives at most 20 mA: an LED needs a series resistor (about 220 Ω), and a motor, relay or solenoid \
+                  needs a driver (transistor, relay module).",
+                 "The board switches every output off when the PC stops talking to it for 250 ms."],
+        mujoco: "",
+        matlab: "Simulink Support Package for Arduino: Digital Output",
+        julia: "",
+        see: &[B::Pwm, B::Relay, B::DigitalIn],
+    },
+    Page {
+        t: B::Pwm,
+        what: &["Drives a PWM pin of a real Arduino board (marked ~) every sample time Ts: the input, rounded and limited \
+                 to 0 … 255, is the duty (255: always on). The average voltage is duty/255 × 5 V. It runs while ▶ Run \
+                 runs the model on the PC (Connected IO); the duty goes to 0 when the run ends."],
+        eq: &[r"d = \min\left(255,\ \max\left(0,\ \text{round}(u)\right)\right), \qquad \bar V = \frac{d}{255}\,5\ \text{V}"],
+        ports: &[("u", "input: the duty 0 … 255 (a controller's output through a Gain and a Saturation)")],
+        params: &[("Pin", "a pin with PWM: 3, 5, 6, 9, 10 or 11 on an Uno")],
+        notes: &["Drive a motor through a driver board (an H-bridge such as L298N or TB6612), never straight from the pin; \
+                  a second Digital Output sets its direction.",
+                 "The PWM frequency is about 490 Hz (980 Hz on pins 5 and 6).",
+                 "A PID's output in volts becomes a duty with a Gain of 255/V_supply."],
+        mujoco: "",
+        matlab: "Simulink Support Package for Arduino: PWM",
+        julia: "",
+        see: &[B::DigitalOut, B::Encoder, B::Saturation],
+    },
     // ----------------------------------------------------------------- Subsystems
     Page {
         t: B::Subsystem,
@@ -1243,12 +1325,13 @@ fn page_ui(ui: &mut Ui, t: BType, kind: Option<&BKind>, go: &mut dyn FnMut(BType
 mod tests {
     use super::*;
 
-    const ALL: [BType; 41] = [
+    const ALL: [BType; 46] = [
         B::World, B::Transform, B::Solid, B::Revolute, B::Prismatic, B::Spherical, B::Free, B::SpringDamper, B::Force, B::Sensor,
         B::Constant, B::Step, B::Sine, B::Ramp, B::SigGen, B::Gain, B::Sum, B::Pid, B::Integrator, B::TransferFcn, B::Saturation, B::Scope,
         B::Relay, B::LeadLag, B::StateFeedback, B::Mpc, B::StateMpc, B::JuliaFcn,
         B::Resistor, B::Capacitor, B::Inductor, B::VoltageSource, B::CurrentSource, B::ElecRef, B::VoltageSensor,
         B::CurrentSensor, B::EmConverter,
+        B::AnalogIn, B::DigitalIn, B::DigitalOut, B::Pwm, B::Encoder,
         B::Subsystem, B::Inport, B::Outport, B::ConnPort,
     ];
 

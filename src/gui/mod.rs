@@ -813,8 +813,8 @@ impl App {
             "guide" => (self.show_guide, self.help_vp) = (true, from),
             "about" => (self.show_about, self.help_vp) = (true, from),
             "updates" => (self.updates.open, self.help_vp) = (true, from),
-            "sponsor" => {
-                let msg = open_sponsor();
+            "sponsor" | "arduino" => {
+                let msg = if req == "sponsor" { open_sponsor() } else { save_arduino_sketch().1 };
                 match from {
                     f if f == egui::ViewportId::ROOT || f == scopes_vp() => self.status_builder = msg,
                     f if f == editor_vp() => self.status_editor = msg,
@@ -1750,7 +1750,7 @@ const GUIDE: &[(&str, &str)] = &[
     ("4 · Control (Julia)",
      "The ⨍ Control (Julia) tab runs controllers written in Julia (PID, LQR, swing-up …); a PID is a block in KinetusLab or Julia code here (KinetusLab.jl's PID differentiates the measurement: no spike at a set-point step). Julia Editor is its own program: editor, command window and Pluto notebooks.\nIn Julia, lab = connect_lab() connects to this app, and m = lab_model(lab) loads the model every page runs.\nanimate!(lab, Plant(m), controller) simulates while this page shows it, paced to real time. Julia prints the factor achieved.\nshow!(lab, result) sends a finished run, lab_plot!(lab, t, v) any signal, status!(lab, text) the status bar.\nThe left column shows the connection, the simulation time and Ts (animate! uses them), and the page's Julia script.\n▶ Run in Julia runs the script in Julia Editor. ■ Stop ends a running animate! early."),
     ("KinetusLab ▸ Blocks",
-     "KinetusLab's diagram is Simscape and Simulink style. Drag blocks from the Library onto the canvas, or click them.\nThe MuJoCo library (physical blocks, as Simscape Multibody): World Frame, Rigid Transform, Solid, the joints, Spring-Damper, External Force and Transform Sensor.\nThe Control library (signals, as Simulink): sources (Signal Generator: sine, square, sawtooth or triangle), Sum, Gain, Integrator, Transfer Fcn, Saturation and Scope.\nControllers: PID, Lead-Lag, State Feedback (with ⚙ Design K (LQR)…), MPC Controller and Relay.\nThe Electrical library (circuits, as Simscape Electrical): Resistor, Capacitor, Inductor, Electrical Reference, voltage and current sources (from an input signal or a constant), voltage and current sensors and the Electromechanical Converter (a DC motor's coupling to a joint). Terminals join into nodes without a direction; click a circuit block for the circuit's equations.\nEvery block has a help page (as Simulink's block reference): ? Help in its panel, F1, right-click ▸ Help (also on a Library block) or Help ▸ Block reference. It gives the equation, the ports and parameters, the MuJoCo element, the matching Simulink or Simscape block and models that use it.\nA Solid with mass 0 is look-only. A model of signal blocks only needs no World Frame.\nNumber fields take expressions such as 2*pi or 9.81*0.3^2.\nModel parameters (click the background ▸ Model settings) are names such as b = 150 that every field can use, e.g. b/2.237."),
+     "KinetusLab's diagram is Simscape and Simulink style. Drag blocks from the Library onto the canvas, or click them.\nThe MuJoCo library (physical blocks, as Simscape Multibody): World Frame, Rigid Transform, Solid, the joints, Spring-Damper, External Force and Transform Sensor.\nThe Control library (signals, as Simulink): sources (Signal Generator: sine, square, sawtooth or triangle), Sum, Gain, Integrator, Transfer Fcn, Saturation and Scope.\nControllers: PID, Lead-Lag, State Feedback (with ⚙ Design K (LQR)…), MPC Controller and Relay.\nThe Electrical library (circuits, as Simscape Electrical): Resistor, Capacitor, Inductor, Electrical Reference, voltage and current sources (from an input signal or a constant), voltage and current sensors and the Electromechanical Converter (a DC motor's coupling to a joint). Terminals join into nodes without a direction; click a circuit block for the circuit's equations.\nThe Arduino library (a real board, as Simulink's Arduino Connected IO): Analog Input, Digital Input, Encoder, Digital Output and PWM read and write the board's pins every sample time Ts while ▶ Run runs the model in real time. Upload the sketch once (Help ▸ Arduino sketch…) and choose the port and Ts in Model settings; every output switches off when the run ends.\nEvery block has a help page (as Simulink's block reference): ? Help in its panel, F1, right-click ▸ Help (also on a Library block) or Help ▸ Block reference. It gives the equation, the ports and parameters, the MuJoCo element, the matching Simulink or Simscape block and models that use it.\nA Solid with mass 0 is look-only. A model of signal blocks only needs no World Frame.\nNumber fields take expressions such as 2*pi or 9.81*0.3^2.\nModel parameters (click the background ▸ Model settings) are names such as b = 150 that every field can use, e.g. b/2.237."),
     ("KinetusLab ▸ Two models at once",
      "File ▸ Open in new window… (Ctrl+Shift+O) opens a second model beside this one; File ▸ New model in new window (Ctrl+Shift+N) starts a new one.\nTo build a new model from parts of an old one: select the blocks in the old model, Ctrl+C, then Ctrl+V in the new one. Windows key + ← / → puts the two windows side by side.\nThe wires among the blocks and the model parameters they use come along. If the new model already has a parameter with that name, its value there is kept, and a message tells you when the two values differ.\nA model can have several World Frames: they are all the same frame. Parts copied without their World need a wire to one. A Rigid Transform after the World moves a pasted mechanism aside.\nJulia and Julia Editor work with the window you opened first."),
     ("KinetusLab ▸ Wiring",
@@ -2352,8 +2352,8 @@ pub(super) fn program_menu(ui: &mut Ui, progs: &[(&'static str, Icon, &'static s
 }
 
 /// The Help menu of every window (the Analysis window's adds the same items by hand).
-const HELP_ITEMS: [(&str, &str); 6] = [("guide", "Teaching guide"), ("keys", "Keyboard shortcuts"), ("manual", "KinetusLab.jl manual"),
-                                       ("updates", "Updates…"), ("sponsor", SPONSOR_LABEL), ("about", "About")];
+const HELP_ITEMS: [(&str, &str); 7] = [("guide", "Teaching guide"), ("keys", "Keyboard shortcuts"), ("manual", "KinetusLab.jl manual"),
+                                       ("arduino", "Arduino sketch…"), ("updates", "Updates…"), ("sponsor", SPONSOR_LABEL), ("about", "About")];
 /// Help ▸ Sponsor: the author's GitHub Sponsors page, in the browser.
 pub(super) const SPONSOR_URL: &str = "https://github.com/sponsors/isboonto";
 pub(super) const SPONSOR_LABEL: &str = "♥ Sponsor KinetusLab";
@@ -2368,6 +2368,21 @@ pub(super) fn open_sponsor() -> String {
 }
 pub(super) const UPDATES_TIP: &str = "Update KinetusLab, Julia Editor or KinetusLab.jl on its own, from an update file or the \
                                       update source: no need to run the whole setup again";
+pub(super) const ARDUINO_TIP: &str = "Save the KinetusLab IO sketch for the Arduino blocks: upload it to the board once with the Arduino IDE";
+
+/// Help ▸ Arduino sketch… and Model settings ▸ ⬇ Save the Arduino sketch…: ask for a folder and save the
+/// KinetusLab IO sketch there (in its own KinetusLabIO folder, as the Arduino IDE wants). (ok, message)
+pub(super) fn save_arduino_sketch() -> (bool, String) {
+    let Some(dir) = rfd::FileDialog::new().set_title("Save the Arduino sketch in this folder").pick_folder() else {
+        return (true, "The Arduino sketch was not saved".into());
+    };
+    match crate::arduino::save_sketch(&dir) {
+        Ok(f) => (true, format!("Saved the Arduino sketch {}: open it in the Arduino IDE, choose your board and port, and Upload",
+                                f.display())),
+        Err(e) => (false, format!("Could not save the Arduino sketch in {}: {e}", dir.display())),
+    }
+}
+
 pub(super) const MANUAL_TIP: &str = "The Julia package's manual (HTML, opens in your browser): simulate, linearise, controllers, identification, plots";
 
 /// KinetusLab's Windows and Help menus (in the diagram's menu bar).
@@ -2379,7 +2394,7 @@ pub(super) fn app_menus(ui: &mut Ui, shared: &mut Shared) {
     });
     ui.menu_button("Help", |ui| {
         for (req, label) in HELP_ITEMS {
-            if ui.button(label).on_hover_text(match req { "manual" => MANUAL_TIP, "updates" => UPDATES_TIP, "sponsor" => SPONSOR_TIP, _ => "" }).clicked() {
+            if ui.button(label).on_hover_text(match req { "manual" => MANUAL_TIP, "updates" => UPDATES_TIP, "sponsor" => SPONSOR_TIP, "arduino" => ARDUINO_TIP, _ => "" }).clicked() {
                 ui.close();
                 shared.app_req.push(req);
             }
@@ -2423,7 +2438,7 @@ pub(super) fn window_menus(ui: &mut Ui, file: impl FnOnce(&mut Ui)) -> Option<&'
         });
         let h = ui.menu_button("Help", |ui| {
             for (req, label) in HELP_ITEMS {
-                if ui.button(label).on_hover_text(match req { "manual" => MANUAL_TIP, "updates" => UPDATES_TIP, "sponsor" => SPONSOR_TIP, _ => "" }).clicked() {
+                if ui.button(label).on_hover_text(match req { "manual" => MANUAL_TIP, "updates" => UPDATES_TIP, "sponsor" => SPONSOR_TIP, "arduino" => ARDUINO_TIP, _ => "" }).clicked() {
                     ui.close();
                     out = Some(req);
                 }

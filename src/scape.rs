@@ -339,6 +339,17 @@ pub enum BKind {
     /// v(p) − v(n) = k·w (input w [rad/s], wired from a joint's speed), torque t = k·i (output [N·m],
     /// wired to the joint's torque input)
     EmConverter { k: f64 },
+    // --- Arduino Connected IO (see [`crate::arduino`]): the board's pins, read and written over USB while ▶ Run runs ---
+    /// Analog Input: analogRead of pin A`pin`, 0 … 1023 (10 bits of 0 … 5 V on an Uno), as Simulink's Arduino block
+    ArduinoAnalogIn { pin: u8 },
+    /// Digital Input: digitalRead of pin `pin`, 0 or 1
+    ArduinoDigitalIn { pin: u8 },
+    /// Digital Output: pin `pin` HIGH when the input is ≥ 0.5, else LOW
+    ArduinoDigitalOut { pin: u8 },
+    /// PWM: analogWrite of pin `pin`, duty 0 … 255 (the input rounded and limited)
+    ArduinoPwm { pin: u8 },
+    /// Encoder: the counts of a quadrature encoder on pins `pin_a` (an interrupt pin) and `pin_b`
+    ArduinoEncoder { pin_a: u8, pin_b: u8 },
     // --- subsystems ---
     /// a group of blocks shown as one block; its ports are the Inport, Outport and Connection Port
     /// blocks inside it (top to bottom). Simulation expands it in place ([`Diagram::flatten`]).
@@ -427,6 +438,7 @@ pub enum BType {
     Constant, Step, Sine, Ramp, SigGen, Gain, Sum, Pid, Integrator, TransferFcn, Saturation, Scope,
     Relay, LeadLag, StateFeedback, Mpc, StateMpc, JuliaFcn,
     Resistor, Capacitor, Inductor, VoltageSource, CurrentSource, ElecRef, VoltageSensor, CurrentSensor, EmConverter,
+    AnalogIn, DigitalIn, DigitalOut, Pwm, Encoder,
     Subsystem, Inport, Outport, ConnPort,
 }
 
@@ -444,6 +456,7 @@ pub const LIBRARY: &[(&str, &[BType])] = &[
     ("Electrical Sources", &[BType::VoltageSource, BType::CurrentSource]),
     ("Electrical Sensors", &[BType::VoltageSensor, BType::CurrentSensor]),
     ("Electromechanical", &[BType::EmConverter]),
+    ("Arduino I/O", &[BType::AnalogIn, BType::DigitalIn, BType::Encoder, BType::DigitalOut, BType::Pwm]),
     ("Subsystems", &[BType::Subsystem, BType::Inport, BType::Outport, BType::ConnPort]),
 ];
 
@@ -461,6 +474,10 @@ pub const LIBRARIES: &[(&str, &str, &[&str])] = &[
       (orange circles) join into nodes, without a direction. A signal sets a source; a sensor gives a signal; the \
       Electromechanical Converter couples a circuit to a joint (a DC motor).",
      &["Electrical Elements", "Electrical Sources", "Electrical Sensors", "Electromechanical"]),
+    ("Arduino", "A real Arduino board's pins (as Simulink's Arduino support package, Connected IO): the model runs on the PC \
+      and reads and writes the pins over USB while ▶ Run runs, in real time. Upload the KinetusLab IO sketch once \
+      (Help ▸ Arduino sketch) and choose the port in Model settings.",
+     &["Arduino I/O"]),
     ("Subsystems", "Group blocks of either library into a subsystem, with its ports", &["Subsystems"]),
 ];
 
@@ -507,6 +524,11 @@ impl BType {
             BType::VoltageSensor => "Voltage Sensor",
             BType::CurrentSensor => "Current Sensor",
             BType::EmConverter => "Electromechanical Converter",
+            BType::AnalogIn => "Analog Input",
+            BType::DigitalIn => "Digital Input",
+            BType::DigitalOut => "Digital Output",
+            BType::Pwm => "PWM",
+            BType::Encoder => "Encoder",
             BType::Subsystem => "Subsystem",
             BType::Inport => "Inport",
             BType::Outport => "Outport",
@@ -552,6 +574,11 @@ impl BType {
             BType::VoltageSensor => "Voltmeter",
             BType::CurrentSensor => "Ammeter",
             BType::EmConverter => "Motor",
+            BType::AnalogIn => "AnalogIn",
+            BType::DigitalIn => "DigitalIn",
+            BType::DigitalOut => "DigitalOut",
+            BType::Pwm => "PWM",
+            BType::Encoder => "Encoder",
             BType::Subsystem => "Subsystem",
             BType::Inport => "In",
             BType::Outport => "Out",
@@ -602,6 +629,12 @@ impl BType {
             BType::CurrentSensor => "Measures the current from p through it to n [A] as a signal. Put it in series; it has no voltage across it.",
             BType::EmConverter => "Couples a circuit to a joint, as a DC motor's armature: back-EMF v(p) − v(n) = K·w and torque t = K·i. \
                                    Wire the joint's speed w (Revolute: tick rate w) to w and t to the joint's torque input (tick Actuation).",
+            BType::AnalogIn => "Arduino: reads an analog pin (A0 … A5) every sample time, 0 … 1023 for 0 … 5 V (as Simulink's Arduino Analog Input).",
+            BType::DigitalIn => "Arduino: reads a digital pin every sample time, 0 or 1 (as Simulink's Arduino Digital Input).",
+            BType::DigitalOut => "Arduino: sets a digital pin HIGH when its input is ≥ 0.5, else LOW (as Simulink's Arduino Digital Output).",
+            BType::Pwm => "Arduino: PWM on a ~ pin, duty 0 … 255 from its input (rounded and limited; as Simulink's Arduino PWM). \
+                           Drive a motor through a driver board, never straight from the pin.",
+            BType::Encoder => "Arduino: counts a quadrature encoder on two pins (channel A on pin 2 or 3), 4 counts per line (as Simulink's Arduino Encoder).",
             BType::Subsystem => "A group of blocks shown as one block. Double-click it to open it in a tab; its Inport, Outport and Connection Port blocks are its ports. Make one from a selection with ⧉ Group (Ctrl+G).",
             BType::Inport => "Inside a subsystem: a signal coming in. It appears as an input port on the subsystem block.",
             BType::Outport => "Inside a subsystem: a signal going out. It appears as an output port on the subsystem block.",
@@ -611,6 +644,10 @@ impl BType {
     pub fn is_physical(self) -> bool {
         matches!(self, BType::World | BType::Transform | BType::Solid | BType::Revolute | BType::Prismatic
             | BType::Spherical | BType::Free | BType::SpringDamper | BType::Force | BType::Sensor | BType::ConnPort)
+    }
+    /// A block of the Arduino library: it reads or writes a real board's pin.
+    pub fn is_arduino(self) -> bool {
+        matches!(self, BType::AnalogIn | BType::DigitalIn | BType::DigitalOut | BType::Pwm | BType::Encoder)
     }
     /// A block of the Electrical library (its terminals join into circuit nodes).
     pub fn is_electrical(self) -> bool {
@@ -661,6 +698,11 @@ impl BType {
             BType::VoltageSensor => BKind::VoltageSensor,
             BType::CurrentSensor => BKind::CurrentSensor,
             BType::EmConverter => BKind::EmConverter { k: 0.05 },
+            BType::AnalogIn => BKind::ArduinoAnalogIn { pin: 0 },
+            BType::DigitalIn => BKind::ArduinoDigitalIn { pin: 2 },
+            BType::DigitalOut => BKind::ArduinoDigitalOut { pin: 13 },
+            BType::Pwm => BKind::ArduinoPwm { pin: 9 },
+            BType::Encoder => BKind::ArduinoEncoder { pin_a: 2, pin_b: 3 },
             BType::Subsystem => {
                 // like Simulink's: In1 → Out1
                 let mut inner = Diagram::default();
@@ -716,6 +758,11 @@ impl BKind {
             BKind::VoltageSensor => BType::VoltageSensor,
             BKind::CurrentSensor => BType::CurrentSensor,
             BKind::EmConverter { .. } => BType::EmConverter,
+            BKind::ArduinoAnalogIn { .. } => BType::AnalogIn,
+            BKind::ArduinoDigitalIn { .. } => BType::DigitalIn,
+            BKind::ArduinoDigitalOut { .. } => BType::DigitalOut,
+            BKind::ArduinoPwm { .. } => BType::Pwm,
+            BKind::ArduinoEncoder { .. } => BType::Encoder,
             BKind::Subsystem { .. } => BType::Subsystem,
             BKind::Inport => BType::Inport,
             BKind::Outport => BType::Outport,
@@ -871,6 +918,8 @@ impl BKind {
                 v.push(port("w", In, false, "rad/s"));
                 v.push(port("t", Out, true, "N·m"));
             }
+            BKind::ArduinoAnalogIn { .. } | BKind::ArduinoDigitalIn { .. } | BKind::ArduinoEncoder { .. } => v.push(port("y", Out, true, "")),
+            BKind::ArduinoDigitalOut { .. } | BKind::ArduinoPwm { .. } => v.push(port("u", In, false, "")),
             BKind::Subsystem { inner, .. } => {
                 for b in inner.port_blocks() {
                     v.push(match b.kind {
@@ -1258,6 +1307,42 @@ pub struct Diagram {
     /// the Scopes window's ✎ Edit plot, used on screen and in the exported figures
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub scope_styles: BTreeMap<String, ScopeStyle>,
+    /// the Arduino blocks' board: its serial port and sample time (left out of the file when as default)
+    #[serde(default, skip_serializing_if = "ArduinoCfg::is_default")]
+    pub arduino: ArduinoCfg,
+}
+
+/// Where the Arduino blocks' board is and how often they read and write it (Model settings).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArduinoCfg {
+    /// the serial port ("COM3"); empty: the first port where a board answers
+    #[serde(default)]
+    pub port: String,
+    /// the sample time Ts [s]: the pins are read and written every Ts (a multiple of the time step h)
+    #[serde(default = "ArduinoCfg::default_ts")]
+    pub ts: f64,
+    /// the board type for uploading the sketch (an FQBN, e.g. "arduino:avr:uno"); empty: the board
+    /// arduino-cli recognises
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub board: String,
+}
+
+impl Default for ArduinoCfg {
+    fn default() -> Self {
+        ArduinoCfg { port: String::new(), ts: Self::default_ts(), board: String::new() }
+    }
+}
+
+impl ArduinoCfg {
+    fn default_ts() -> f64 {
+        0.01
+    }
+    pub fn is_default(&self) -> bool {
+        *self == ArduinoCfg::default()
+    }
+    /// The shortest sample time the Arduino blocks take [s]: a sample is a read and a write over USB
+    /// at 115200 baud, about 2 … 4 ms.
+    pub const MIN_TS: f64 = 0.005;
 }
 
 /// What [`Diagram::paste_copied`] did.
@@ -1357,7 +1442,7 @@ impl Default for Diagram {
     fn default() -> Self {
         Diagram { blocks: vec![], wires: vec![], next_id: 1, gravity: [0.0, 0.0, -9.81], stop_time: 10.0, timestep: 0.001,
                   integrator: Integrator::ImplicitFast, card: None, params: vec![], outer_vars: vec![], io_names: BTreeMap::new(),
-                  scope_styles: BTreeMap::new() }
+                  scope_styles: BTreeMap::new(), arduino: ArduinoCfg::default() }
     }
 }
 
@@ -2003,7 +2088,8 @@ impl Diagram {
         let shift = [180.0 - lo[0], 60.0 - lo[1]];
         let mut inner = Diagram { blocks: vec![], wires: vec![], next_id: 1, gravity: self.gravity,
                                   stop_time: self.stop_time, timestep: self.timestep, integrator: self.integrator, card: None,
-                                  params: vec![], outer_vars: vec![], io_names: BTreeMap::new(), scope_styles: BTreeMap::new() };
+                                  params: vec![], outer_vars: vec![], io_names: BTreeMap::new(), scope_styles: BTreeMap::new(),
+                                  arduino: ArduinoCfg::default() };
         let mut idmap: HashMap<u32, u32> = HashMap::new();
         for b in self.blocks.iter().filter(|b| set.contains(&b.id)) {
             let nid = inner.add_named(&b.name, b.kind.clone(), [b.pos[0] + shift[0], b.pos[1] + shift[1]]);
@@ -3660,6 +3746,27 @@ pub struct SimOut {
     pub integrator: String,
     /// the state at the end of a run that finished (WP55: the operating point a held run settles at)
     pub end_state: Option<EndState>,
+    /// a run with Arduino blocks: the board and how well the run kept to real time
+    pub hw_note: Option<String>,
+}
+
+/// A run with Arduino blocks ([`Diagram::simulate_hw`]): the board, real-time pacing, and what the
+/// Model Builder shows while it runs.
+pub struct HwRun<'a> {
+    pub board: &'a mut dyn crate::arduino::Board,
+    /// keep to the wall clock (off in tests with a [`crate::arduino::FakeBoard`]: as fast as it goes)
+    pub real_time: bool,
+    /// the run so far, for the Scopes and the 3-D view while it runs
+    pub live: Option<std::sync::Arc<std::sync::Mutex<Live>>>,
+}
+
+/// A run with Arduino blocks so far ([`HwRun::live`]): its samples and its latest pose.
+#[derive(Clone, Debug, Default)]
+pub struct Live {
+    pub t: Vec<f64>,
+    pub scopes: Vec<ScopeData>,
+    /// the latest qpos (empty without moving parts)
+    pub qpos: Vec<f64>,
 }
 
 /// The PID block's states in a linear model: (integral, derivative filter). No integral when Ki = 0
@@ -4403,6 +4510,15 @@ impl BKind {
             BKind::StateFeedback { k, .. } if k.is_empty() => Err("give at least one gain".into()),
             BKind::Mpc(m) => mpc_design(m, dt).map(|_| ()),
             BKind::StateMpc(m) => smpc_design(m, dt).map(|_| ()),
+            BKind::ArduinoAnalogIn { pin } if !crate::arduino::uno::ANALOG.contains(pin) =>
+                Err(format!("A{pin} is not an analog input of an Uno: use A0 … A5")),
+            BKind::ArduinoDigitalIn { pin } | BKind::ArduinoDigitalOut { pin } if !crate::arduino::uno::DIGITAL.contains(pin) =>
+                Err(format!("pin {pin} cannot be used: use digital pins 2 … 13 (0 and 1 carry the USB serial)")),
+            BKind::ArduinoPwm { pin } if !crate::arduino::uno::PWM.contains(pin) =>
+                Err(format!("pin {pin} has no PWM: use a pin marked ~ (3, 5, 6, 9, 10 or 11 on an Uno)")),
+            BKind::ArduinoEncoder { pin_a, pin_b } if !crate::arduino::uno::INTERRUPT.contains(pin_a)
+                || !crate::arduino::uno::DIGITAL.contains(pin_b) || pin_a == pin_b =>
+                Err("channel A must be pin 2 or 3 (an interrupt pin) and channel B another digital pin".into()),
             k => match block_tf(k) {
                 Some((num, den)) => tf_ss(&num, &den).map(|_| ()),
                 None => Ok(()),
@@ -4472,6 +4588,23 @@ impl Diagram {
                 if self.source_of(&PortRef::new(b.id, &p.name)).is_none() {
                     warnings.push(warn(Some(b.id), format!("{}.{} is not connected (input 0)", b.name, p.name)));
                 }
+            }
+        }
+        // Arduino: a pin used by two blocks, one of them writing it or counting on it
+        let mut used: Vec<(u8, bool, &Block)> = vec![]; // (digital pin, read-only use, block)
+        for b in &sig {
+            let pins: Vec<(u8, bool)> = match b.kind {
+                BKind::ArduinoDigitalIn { pin } => vec![(pin, true)],
+                BKind::ArduinoDigitalOut { pin } | BKind::ArduinoPwm { pin } => vec![(pin, false)],
+                BKind::ArduinoEncoder { pin_a, pin_b } => vec![(pin_a, false), (pin_b, false)],
+                _ => continue,
+            };
+            for (pin, ro) in pins {
+                if let Some((_, _, o)) = used.iter().find(|(p, r, o)| *p == pin && !(*r && ro) && o.id != b.id) {
+                    errors.push(err(Some(b.id), format!("{}: pin D{pin} is also used by {}: give each output and encoder a pin of its own",
+                                                        b.name, o.name)));
+                }
+                used.push((pin, ro, b));
             }
         }
         if !errors.is_empty() {
@@ -4579,6 +4712,23 @@ impl Diagram {
     /// the run early (the result so far is returned, with `stopped_at`), and `progress` is kept at
     /// the done fraction × 1000.
     pub fn simulate_with(&self, model_name: &str, cancel: &AtomicBool, progress: &AtomicU32) -> Result<SimOut, Vec<Issue>> {
+        self.run_inner(model_name, cancel, progress, None)
+    }
+
+    /// A run with Arduino blocks (Connected IO): as [`simulate_with`](Self::simulate_with), but the
+    /// Arduino blocks read and write `hw.board` every sample time Ts ([`ArduinoCfg`]), the run keeps
+    /// to the wall clock, and `hw.live` follows it. Every output is switched off when the run ends.
+    pub fn simulate_hw(&self, model_name: &str, cancel: &AtomicBool, progress: &AtomicU32, hw: &mut HwRun) -> Result<SimOut, Vec<Issue>> {
+        self.run_inner(model_name, cancel, progress, Some(hw))
+    }
+
+    /// Does the model (or a subsystem in it) have an Arduino block?
+    pub fn has_arduino(&self) -> bool {
+        self.blocks.iter().any(|b| b.kind.btype().is_arduino()
+            || matches!(&b.kind, BKind::Subsystem { inner, .. } if inner.has_arduino()))
+    }
+
+    fn run_inner(&self, model_name: &str, cancel: &AtomicBool, progress: &AtomicU32, mut hw: Option<&mut HwRun>) -> Result<SimOut, Vec<Issue>> {
         if self.needs_flatten() {
             // problems inside a subsystem point at the subsystem block
             let (flat, origin) = self.flatten();
@@ -4589,7 +4739,7 @@ impl Diagram {
             if mask.iter().any(|i| i.error) {
                 return Err(mask.into_iter().filter(|i| i.error).collect());
             }
-            return flat.simulate_with(model_name, cancel, progress).map(|mut out| {
+            return flat.run_inner(model_name, cancel, progress, hw).map(|mut out| {
                 for t in out.scopes.iter_mut().flat_map(|sd| sd.traces.iter_mut()) {
                     if let Some(n) = names.get(&t.0) { t.0 = n.clone(); }
                 }
@@ -4625,6 +4775,14 @@ impl Diagram {
         };
         if !sig_errors.is_empty() {
             return Err(sig_errors);
+        }
+        // Arduino blocks talk to a real board: only ▶ Run (simulate_hw) gives them one
+        let io_blocks: Vec<&Block> = self.blocks.iter().filter(|b| b.kind.btype().is_arduino()).collect();
+        if hw.is_none() {
+            if let Some(b) = io_blocks.first() {
+                return Err(vec![err(Some(b.id), format!("{}: an Arduino block reads or writes a real board, so only ▶ Run in the \
+                    Model Builder runs this model (with the board connected)", b.name))]);
+            }
         }
         let model = Model::from_xml(&ph.xml, None).map_err(|e| vec![err(None, format!("MuJoCo could not compile the model: {e}"))])?;
         let mut warnings = sig_warnings;
@@ -4722,8 +4880,96 @@ impl Diagram {
         out.qpos.reserve(n * nq);
         let mut val = vec![0.0; slot.len()];
         let get = |val: &[f64], s: Option<usize>| s.map_or(0.0, |s| val[s]);
+
+        // Arduino Connected IO: the channels (inputs and outputs in block order), the block → channel
+        // maps, every how many steps the board is read and written
+        let mut chans = vec![];
+        let mut hw_in_idx: Vec<Option<usize>> = vec![None; blocks.len()];
+        let mut hw_out: Vec<(usize, crate::arduino::IoKind)> = vec![]; // (block index, kind), in channel order
+        for (k, b) in blocks.iter().enumerate() {
+            use crate::arduino::{IoChan, IoKind};
+            let ch = match b.kind {
+                BKind::ArduinoAnalogIn { pin } => IoChan { kind: IoKind::AnalogIn, pin, pin2: 0 },
+                BKind::ArduinoDigitalIn { pin } => IoChan { kind: IoKind::DigitalIn, pin, pin2: 0 },
+                BKind::ArduinoEncoder { pin_a, pin_b } => IoChan { kind: IoKind::Encoder, pin: pin_a, pin2: pin_b },
+                BKind::ArduinoDigitalOut { pin } => IoChan { kind: IoKind::DigitalOut, pin, pin2: 0 },
+                BKind::ArduinoPwm { pin } => IoChan { kind: IoKind::Pwm, pin, pin2: 0 },
+                _ => continue,
+            };
+            if ch.kind.is_input() {
+                hw_in_idx[k] = Some(chans.iter().filter(|c: &&IoChan| c.kind.is_input()).count());
+            } else {
+                hw_out.push((k, ch.kind));
+            }
+            chans.push(ch);
+        }
+        let io_every = ((self.arduino.ts / dt).round() as usize).max(1);
+        if !chans.is_empty() {
+            let ts = io_every as f64 * dt;
+            if (ts - self.arduino.ts).abs() > 1e-9 + 1e-6 * self.arduino.ts {
+                warnings.push(warn(None, format!("Arduino: the sample time Ts = {} s is not a multiple of the time step h = {} s: \
+                    the board is read and written every {} s", crate::core::fmt(self.arduino.ts), crate::core::fmt(dt), crate::core::fmt(ts))));
+            }
+            if let Some(h) = hw.as_mut() {
+                if let Err(e) = h.board.configure(&chans) {
+                    return Err(vec![err(io_blocks.first().map(|b| b.id), format!("Arduino: {e}"))]);
+                }
+                if let Some(l) = &h.live {
+                    if let Ok(mut l) = l.lock() {
+                        *l = Live { scopes: scopes.iter().map(|(sd, _)| ScopeData {
+                            traces: sd.traces.iter().map(|(a, u, _)| (a.clone(), u.clone(), vec![])).collect(), ..sd.clone() }).collect(),
+                            ..Default::default() };
+                    }
+                }
+            }
+        }
+        let hw_on = !chans.is_empty() && hw.is_some();
+        let mut hw_vals: Vec<f64> = vec![0.0; hw_in_idx.iter().flatten().count()];
+        let wall0 = std::time::Instant::now();
+        let (mut late_max, mut late_n, mut io_n, mut flushed) = (0.0f64, 0usize, 0usize, 0usize);
+        let mut hw_err: Option<String> = None;
+
         for step in 0..n {
             let t = d.time();
+            let io_step = hw_on && step % io_every == 0;
+            if io_step {
+                let h = hw.as_mut().unwrap();
+                if h.real_time {
+                    // keep to the wall clock: wait for t, and note how late the sample is
+                    let now = wall0.elapsed().as_secs_f64();
+                    if now < t {
+                        std::thread::sleep(std::time::Duration::from_secs_f64(t - now));
+                    }
+                    let late = wall0.elapsed().as_secs_f64() - t;
+                    late_max = late_max.max(late);
+                    if late > 0.5 * io_every as f64 * dt {
+                        late_n += 1;
+                    }
+                    if late > 0.5 {
+                        hw_err = Some(format!("the PC fell {late:.2} s behind real time: make the sample time Ts or the time step h longer, \
+                                               or the model smaller"));
+                        out.stopped_at = Some(t);
+                        break;
+                    }
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    out.stopped_at = Some(t);
+                    break;
+                }
+                match h.board.read() {
+                    Ok(v) => {
+                        for (dst, src) in hw_vals.iter_mut().zip(&v) {
+                            *dst = f64::from(*src);
+                        }
+                    }
+                    Err(e) => {
+                        hw_err = Some(e);
+                        out.stopped_at = Some(t);
+                        break;
+                    }
+                }
+                io_n += 1;
+            }
             if step % 256 == 0 {
                 progress.store((step as f64 / n as f64 * 1000.0) as u32, Ordering::Relaxed);
                 if cancel.load(Ordering::Relaxed) {
@@ -4745,6 +4991,13 @@ impl Diagram {
             for (k, b) in blocks.iter().enumerate() {
                 let u: Vec<f64> = inputs[k].iter().map(|s| get(&val, *s)).collect();
                 let u0 = u.first().copied().unwrap_or(0.0);
+                // an Arduino input holds what the board read at the last sample
+                if let Some(i) = hw_in_idx[k] {
+                    if let Some(o) = outs[k] {
+                        val[o] = hw_vals[i];
+                    }
+                    continue;
+                }
                 if let (true, Some(cr)) = (b.kind.btype().is_electrical(), circ.as_mut()) {
                     // a source takes its signal; a sensor or converter gives y = C x + D u
                     cr.set_input(b.id, b.kind.fixed_source().unwrap_or(u0));
@@ -4797,6 +5050,17 @@ impl Diagram {
                 warnings.push(warn(Some(blocks[k].id), unstable_text(t, Some(&blocks[k].name))));
                 break;
             }
+            // the Arduino outputs: written right after the blocks, held by the board until the next sample
+            if io_step && !hw_out.is_empty() {
+                let v: Vec<i16> = hw_out.iter().map(|&(k, kind)| {
+                    crate::arduino::output_value(kind, inputs[k].first().map_or(0.0, |s| get(&val, *s)))
+                }).collect();
+                if let Err(e) = hw.as_mut().unwrap().board.write(&v) {
+                    hw_err = Some(e);
+                    out.stopped_at = Some(t);
+                    break;
+                }
+            }
             {
                 let ctrl = d.ctrl();
                 for &(s, a) in &acts {
@@ -4816,6 +5080,21 @@ impl Diagram {
             for (sd, srcs) in scopes.iter_mut() {
                 for (tr, s) in sd.traces.iter_mut().zip(srcs.iter()) {
                     tr.2.push(get(&val, *s));
+                }
+            }
+            // the run so far, for the Model Builder while it runs
+            if io_step {
+                if let Some(l) = hw.as_ref().and_then(|h| h.live.as_ref()) {
+                    if let Ok(mut l) = l.lock() {
+                        l.t.extend_from_slice(&out.t[flushed..]);
+                        for (ls, (sd, _)) in l.scopes.iter_mut().zip(&scopes) {
+                            for (lt, tr) in ls.traces.iter_mut().zip(&sd.traces) {
+                                lt.2.extend_from_slice(&tr.2[flushed..]);
+                            }
+                        }
+                        l.qpos = d.qpos().to_vec();
+                    }
+                    flushed = out.t.len();
                 }
             }
             // state updates
@@ -4895,6 +5174,34 @@ impl Diagram {
             }
         }
         progress.store(1000, Ordering::Relaxed);
+        if hw_on {
+            let h = hw.as_mut().unwrap();
+            // every output off, however the run ended
+            h.board.stop();
+            if let Some(l) = &h.live {
+                if let Ok(mut l) = l.lock() {
+                    l.t.extend_from_slice(&out.t[flushed..]);
+                    for (ls, (sd, _)) in l.scopes.iter_mut().zip(&scopes) {
+                        for (lt, tr) in ls.traces.iter_mut().zip(&sd.traces) {
+                            lt.2.extend_from_slice(&tr.2[flushed..]);
+                        }
+                    }
+                }
+            }
+            let ts = io_every as f64 * dt;
+            let mut note = format!("{}: {io_n} samples at Ts = {} ms", h.board.describe(), crate::core::fmt(ts * 1e3));
+            if h.real_time && io_n > 0 {
+                note.push_str(&format!(", late by up to {:.1} ms", late_max.max(0.0) * 1e3));
+                if late_n > 0 {
+                    note.push_str(&format!(" ({late_n} samples more than Ts/2 late: make Ts longer for steady timing)"));
+                }
+            }
+            if let Some(e) = &hw_err {
+                warnings.push(err(io_blocks.first().map(|b| b.id), format!("Arduino: {e}; the run was stopped at t = {} s and \
+                    every output switched off", crate::core::fmt(out.stopped_at.unwrap_or(0.0)))));
+            }
+            out.hw_note = Some(note);
+        }
         if out.unstable_at.is_none() && out.stopped_at.is_none() {
             let mut mech = d.qpos().to_vec();
             mech.extend_from_slice(d.qvel());
@@ -5332,6 +5639,10 @@ impl Diagram {
     /// the Model Builder evaluates every physics step), and the initial joint positions and velocities
     /// set in the joint blocks (`nothing` when all are zero).
     pub fn julia_controller(&self, model_name: &str) -> Result<String, String> {
+        if self.has_arduino() {
+            return Err("the model has Arduino blocks: they read and write a real board, so only ▶ Run in the Model Builder \
+                        runs it (not Julia)".into());
+        }
         let pe = self.param_export(model_name);
         let s = if self.needs_flatten() {
             let (flat, names) = self.flat_names();
@@ -10896,7 +11207,8 @@ impl Diagram {
     fn linear_loop_in(&self, model_name: &str, input: Option<u32>, outputs: &[String], op: Option<&EndState>, pure_d: &[u32])
         -> Result<LoopLinear, String> {
         use crate::linalg::Mat;
-        if let Some(b) = self.blocks.iter().find(|b| matches!(b.kind, BKind::Relay { .. } | BKind::Mpc(_) | BKind::StateMpc(_) | BKind::JuliaFcn { .. })) {
+        if let Some(b) = self.blocks.iter().find(|b| matches!(b.kind, BKind::Relay { .. } | BKind::Mpc(_) | BKind::StateMpc(_) | BKind::JuliaFcn { .. })
+                                                     || b.kind.btype().is_arduino()) {
             return Err(format!("{} ({}) has no linear model: only the measured points", b.name, b.btype_label()));
         }
         let (errs, _, _) = self.signal_graph(self.step_h());

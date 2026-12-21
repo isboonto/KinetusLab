@@ -115,6 +115,32 @@ struct Job {
     name: String,
     /// the diagram that is simulated (for the staleness check)
     ran: Diagram,
+    /// a run with Arduino blocks: the run so far (drawn while it runs) and the Scope signals' names
+    /// as the canvas shows them (inside subsystems)
+    live: Option<Arc<std::sync::Mutex<scape::Live>>>,
+    live_names: HashMap<String, String>,
+}
+
+/// ▶ Run of a model with Arduino blocks, on the worker thread: open the board (a pretend one with
+/// MUJOCO_LAB_FAKE_ARDUINO), then run in real time.
+fn run_on_board(d: &Diagram, name: &str, cancel: &AtomicBool, progress: &AtomicU32, live: Arc<std::sync::Mutex<scape::Live>>)
+    -> Result<scape::SimOut, Vec<Issue>> {
+    use crate::arduino::{Board, FakeBoard, SerialBoard};
+    let (mut fake, mut real);
+    let board: &mut dyn Board = if std::env::var_os("MUJOCO_LAB_FAKE_ARDUINO").is_some() {
+        fake = FakeBoard::new(d.arduino.ts.max(d.timestep));
+        &mut fake
+    } else {
+        match SerialBoard::open(&d.arduino.port) {
+            Ok(b) => {
+                real = b;
+                &mut real
+            }
+            Err(e) => return Err(vec![Issue { block: None, msg: format!("Arduino: {e}"), error: true, blocks: vec![], path: vec![] }]),
+        }
+    };
+    let mut hw = scape::HwRun { board, real_time: true, live: Some(live) };
+    d.simulate_hw(name, cancel, progress, &mut hw)
 }
 
 pub struct ScapeTab {
@@ -238,6 +264,14 @@ pub struct ScapeTab {
     scope_export_hook: u32,
     /// a run was handed to Julia Editor and its first samples have not come yet (the Scopes wait empty)
     julia_wait: bool,
+    /// a run with Arduino blocks is drawn as it runs (the Scopes show every sample so far)
+    hw_live: bool,
+    /// the run shown before a run with Arduino blocks started (kept as a previous run when it ends)
+    hw_prev: Option<scape::SimOut>,
+    /// the serial ports found (Model settings ▸ Arduino; read when first shown and on ⟳)
+    arduino_ports: Option<Vec<(String, String)>>,
+    /// ⬆ Upload the sketch to the board: running on a worker thread (its result: the status message)
+    upload: Option<mpsc::Receiver<Result<String, String>>>,
     /// the subsystem shown on the canvas (block ids from the top level down; empty: the model)
     path: Vec<u32>,
     /// the subsystems open in tabs next to the model's tab
@@ -546,6 +580,10 @@ impl ScapeTab {
             scope_bounds: HashMap::new(),
             scope_export_hook: 0,
             julia_wait: false,
+            hw_live: false,
+            hw_prev: None,
+            arduino_ports: None,
+            upload: None,
             path: vec![],
             tabs: vec![],
             views: HashMap::new(),
@@ -1528,6 +1566,104 @@ impl ScapeTab {
             m.apply(inner);
         }
         changed
+    }
+
+    /// Model settings ▸ Arduino: the board's port, the sample time, the sketch to upload.
+    fn arduino_settings_ui(&mut self, ui: &mut Ui) -> bool {
+        let mut changed = false;
+        ui.label(RichText::new("Arduino (Connected IO)").strong());
+        if self.arduino_ports.is_none() {
+            self.arduino_ports = Some(crate::arduino::list_ports());
+        }
+        let ports = self.arduino_ports.clone().unwrap_or_default();
+        let cfg = &mut self.diagram.arduino;
+        ui.horizontal(|ui| {
+            ui.label("Port");
+            let shown = if cfg.port.is_empty() { "Automatic".to_string() } else { cfg.port.clone() };
+            egui::ComboBox::from_id_salt("arduino_port").selected_text(shown).show_ui(ui, |ui| {
+                changed |= ui.selectable_value(&mut cfg.port, String::new(), "Automatic")
+                    .on_hover_text("The first serial port where a board with the KinetusLab IO sketch answers").changed();
+                for (p, dev) in &ports {
+                    let kind = crate::arduino::port_kind(dev);
+                    let text = if kind.is_empty() { p.clone() } else { format!("{p}  ({kind})") };
+                    changed |= ui.selectable_value(&mut cfg.port, p.clone(), text).changed();
+                }
+            }).response.on_hover_text("The board's serial port. Windows names it COM3, COM4 …; the Arduino IDE's Tools ▸ Port \
+                                       shows which one is the board");
+            if ui.small_button("⟳").on_hover_text("Look for serial ports again (after plugging the board in)").clicked() {
+                self.arduino_ports = Some(crate::arduino::list_ports());
+            }
+        });
+        if ports.iter().all(|(_, d)| crate::arduino::port_kind(d) == "Bluetooth") {
+            ui.label(RichText::new("No USB serial port found: plug the board in with its USB cable, then ⟳.").small().color(pal().warn));
+        }
+        ui.horizontal(|ui| {
+            ui.label("Sample time Ts");
+            let mut ms = cfg.ts * 1e3;
+            if ui.add(egui::DragValue::new(&mut ms).speed(1.0).range(scape::ArduinoCfg::MIN_TS * 1e3..=1000.0).suffix(" ms"))
+                .on_hover_text("The pins are read and written every Ts. A sample is a read and a write over USB (about 2 … 4 ms): \
+                                10 ms (100 Hz) suits motors, tanks and ball and beam. A multiple of the time step h.").changed() {
+                cfg.ts = (ms / 1e3).max(scape::ArduinoCfg::MIN_TS);
+                changed = true;
+            }
+        });
+        ui.label(RichText::new("▶ Run reads and writes the board in real time for the stop time (■ Stop ends it sooner); every output \
+                                is switched off when the run ends. Analyses that simulate the model (linear model, design helpers) \
+                                cannot use the board.").small().weak());
+        ui.horizontal(|ui| {
+            ui.label("Board");
+            egui::ComboBox::from_id_salt("arduino_board").selected_text(crate::arduino::board_name(&cfg.board)).show_ui(ui, |ui| {
+                for (name, fqbn) in crate::arduino::BOARDS {
+                    let tip = if fqbn.is_empty() { "The board the Arduino tools recognise on the port (an original Uno, Mega, Nano …)" }
+                              else { "Choose it for a clone the tools do not recognise" };
+                    changed |= ui.selectable_value(&mut cfg.board, fqbn.to_string(), *name).on_hover_text(tip).changed();
+                }
+            }).response.on_hover_text("The board type, for uploading the sketch");
+        });
+        ui.horizontal_wrapped(|ui| {
+            let busy = self.upload.is_some();
+            let running = self.job.is_some();
+            let b = ui.add_enabled(!busy && !running, egui::Button::new(if busy { "⏳ Uploading…" } else { "⬆ Upload the sketch to the board" }))
+                .on_hover_text("Compile the KinetusLab IO sketch and put it on the board with the Arduino IDE's tools (it must be \
+                                installed; the Arduino IDE itself can stay closed). Do it once per board; it takes about 20 s.")
+                .on_disabled_hover_text(if running { "Stop the run first: it is using the board" } else { "Uploading…" });
+            if b.clicked() {
+                let (tx, rx) = mpsc::channel();
+                let (port, board, ctx) = (cfg.port.clone(), cfg.board.clone(), ui.ctx().clone());
+                std::thread::spawn(move || {
+                    let work = std::env::temp_dir().join("KinetusLab");
+                    let _ = tx.send(crate::arduino::upload_sketch(&port, &board, &work));
+                    ctx.request_repaint();
+                });
+                self.upload = Some(rx);
+                self.msg = Some((true, "Uploading the KinetusLab IO sketch to the board… (about 20 s)".into()));
+            }
+            if ui.small_button("⬇ Save the sketch…").on_hover_text("Save the KinetusLab IO sketch, to open it in the Arduino IDE \
+                    and upload it yourself").clicked() {
+                self.msg = Some(super::save_arduino_sketch());
+            }
+        });
+        changed
+    }
+
+    /// ⬆ Upload the sketch: its result, when the worker thread has it.
+    fn poll_upload(&mut self, shared: &mut Shared, ctx: &egui::Context) {
+        let Some(rx) = &self.upload else { return };
+        let res = match rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => Err("the upload stopped unexpectedly".into()),
+        };
+        self.upload = None;
+        let (ok, m) = match res {
+            Ok(m) => (true, m),
+            Err(e) => (false, format!("Upload: {e}")),
+        };
+        shared.status = m.clone();
+        self.msg = Some((ok, m));
     }
 
     /// The model workspace (Model settings): named values every field expression can use, as in the
@@ -2660,14 +2796,30 @@ impl ScapeTab {
         let name = if builder::valid_name(&self.name) { self.name.clone() } else { "model".into() };
         let (cancel, progress) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
         let (tx, rx) = mpsc::channel();
-        let (d, n, c, pr, ctx) = (self.diagram.clone(), name.clone(), cancel.clone(), progress.clone(), ctx.clone());
+        // Arduino blocks: the run reads and writes the board in real time, and is drawn as it runs
+        let hw = self.diagram.has_arduino();
+        let live = hw.then(|| Arc::new(std::sync::Mutex::new(scape::Live::default())));
+        let live_names = if hw && self.diagram.needs_flatten() { self.diagram.flat_names().1 } else { HashMap::new() };
+        if hw {
+            self.hw_prev = self.out.take();
+        }
+        let (d, n, c, pr, ctx, lv) = (self.diagram.clone(), name.clone(), cancel.clone(), progress.clone(), ctx.clone(), live.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(d.simulate_with(&n, &c, &pr));
+            let res = match lv {
+                Some(lv) => run_on_board(&d, &n, &c, &pr, lv),
+                None => d.simulate_with(&n, &c, &pr),
+            };
+            let _ = tx.send(res);
             ctx.request_repaint();
         });
         self.view.stop();
-        self.msg = Some((true, format!("Simulating '{name}'…")));
-        self.job = Some(Job { cancel, progress, rx, t0: Instant::now(), name, ran: normalized(&self.diagram) });
+        self.msg = Some((true, if hw {
+            let port = &self.diagram.arduino.port;
+            format!("Connecting to the Arduino on {}…", if port.is_empty() { "the first port that answers" } else { port })
+        } else {
+            format!("Simulating '{name}'…")
+        }));
+        self.job = Some(Job { cancel, progress, rx, t0: Instant::now(), name, ran: normalized(&self.diagram), live, live_names });
     }
 
     /// ■ Stop: end the running simulation (the result so far is kept) and the 3-D replay.
@@ -2685,6 +2837,26 @@ impl ScapeTab {
 
     fn poll_job(&mut self, shared: &mut Shared, ctx: &egui::Context) {
         let Some(job) = &self.job else { return };
+        // a run with Arduino blocks: draw it so far
+        if let Some(lv) = &job.live {
+            let snap = lv.lock().ok().filter(|l| !l.scopes.is_empty()).map(|l| (l.t.clone(), l.scopes.clone(), l.qpos.clone()));
+            if let Some((t, mut scopes, qpos)) = snap {
+                for tr in scopes.iter_mut().flat_map(|s| s.traces.iter_mut()) {
+                    if let Some(n) = job.live_names.get(&tr.0) {
+                        tr.0 = n.clone();
+                    }
+                }
+                let nq = self.plant.as_ref().map(|p| p.nq()).unwrap_or(0);
+                if nq > 0 && qpos.len() == nq {
+                    self.view.show_qpos(&qpos);
+                }
+                let now = t.last().copied().unwrap_or(0.0);
+                self.out = Some(scape::SimOut { t, scopes, nq, ..Default::default() });
+                self.hw_live = true;
+                self.msg = Some((true, format!("Running '{}' on the Arduino: t = {now:.1} s of {} s. ■ Stop ends it and switches \
+                                                the outputs off", job.name, crate::core::fmt(self.diagram.stop_time))));
+            }
+        }
         let res = match job.rx.try_recv() {
             Ok(r) => r,
             Err(mpsc::TryRecvError::Empty) => {
@@ -2695,6 +2867,12 @@ impl ScapeTab {
         };
         let job = self.job.take().unwrap();
         let (name, t0) = (job.name, job.t0);
+        let was_hw = job.live.is_some();
+        if was_hw {
+            // the live drawing goes: the finished run replaces it (and the run before is kept as before)
+            self.hw_live = false;
+            self.out = self.hw_prev.take();
+        }
         match res {
             Ok(out) => {
                 self.reveal_view = false;
@@ -2727,7 +2905,13 @@ impl ScapeTab {
                                             super::common::fmt_time(simulated), super::common::fmt_time(self.diagram.timestep),
                                             self.diagram.integrator.mjcf()),
                 };
-                self.msg = Some((out.unstable_at.is_none(), shared.status.clone()));
+                if let Some(note) = &out.hw_note {
+                    shared.status = match (out.unstable_at, out.stopped_at) {
+                        (None, None) => format!("Ran {} of '{name}' in real time · {note}", super::common::fmt_time(simulated)),
+                        _ => format!("{} · {note}", shared.status),
+                    };
+                }
+                self.msg = Some((out.unstable_at.is_none() && !out.warnings.iter().any(|w| w.error), shared.status.clone()));
                 if self.scopes_float && !out.scopes.is_empty() {
                     self.show_scopes = true;
                 }
@@ -2752,7 +2936,8 @@ impl ScapeTab {
                 self.runs_done += 1;
                 self.ran = Some(job.ran);
                 // the Scopes draw the run as the 3-D view replays it, in step (1× real time, or ⏩ 10×)
-                self.reveal = Some(Instant::now());
+                // (a run on the Arduino was drawn as it ran: no replay of the Scopes)
+                self.reveal = if was_hw { None } else { Some(Instant::now()) };
                 self.reveal_t0 = 0.0;
                 self.reveal_last = 0.0;
                 if let Some(spec) = self.overlay_hook.take() {
@@ -3947,6 +4132,11 @@ impl ScapeTab {
                 scape::Integrator::ImplicitFast => "implicitfast: first order (error ∝ h), robust with stiff springs and dampers.",
                 scape::Integrator::Rk4 => "RK4: fourth order (error ∝ h⁴), about 4× the cost of a step; signal blocks unchanged.",
             }).small().weak());
+            if self.diagram.has_arduino() {
+                ui.add_space(4.0);
+                ui.separator();
+                changed |= self.arduino_settings_ui(ui);
+            }
             ui.add_space(4.0);
             ui.separator();
             changed |= self.model_params_ui(ui);
@@ -4319,6 +4509,49 @@ impl ScapeTab {
                 BKind::Inductor { l, i0 } => {
                     changed |= n(ui, "Inductance", l, 1e-3, "H");
                     changed |= n(ui, "Initial current", i0, 0.01, "A");
+                }
+                BKind::ArduinoAnalogIn { pin } | BKind::ArduinoDigitalIn { pin } | BKind::ArduinoDigitalOut { pin } | BKind::ArduinoPwm { pin } => {
+                    use crate::arduino::uno;
+                    let pins: &[u8] = match t { BType::AnalogIn => uno::ANALOG, BType::Pwm => uno::PWM, _ => uno::DIGITAL };
+                    let name = |p: u8| arduino_pin(t, p);
+                    ui.label("Pin");
+                    egui::ComboBox::from_id_salt(("arduino_pin", id)).selected_text(name(*pin)).show_ui(ui, |ui| {
+                        for &p in pins {
+                            changed |= ui.selectable_value(pin, p, name(p)).changed();
+                        }
+                    }).response.on_hover_text(match t {
+                        BType::AnalogIn => "The analog input A0 … A5",
+                        BType::Pwm => "The pins with PWM, marked ~ on the board (3, 5, 6, 9, 10, 11 on an Uno)",
+                        _ => "Digital pins 2 … 13 (0 and 1 carry the USB serial)",
+                    });
+                    ui.end_row();
+                    ui.label("");
+                    ui.label(RichText::new(arduino_note(t)).small().weak());
+                    ui.end_row();
+                }
+                BKind::ArduinoEncoder { pin_a, pin_b } => {
+                    use crate::arduino::uno;
+                    ui.label("Channel A");
+                    egui::ComboBox::from_id_salt(("arduino_enc_a", id)).selected_text(format!("D{pin_a}")).show_ui(ui, |ui| {
+                        for &p in uno::INTERRUPT {
+                            changed |= ui.selectable_value(pin_a, p, format!("D{p}")).changed();
+                        }
+                    }).response.on_hover_text("Channel A needs a pin with an interrupt: 2 or 3 on an Uno");
+                    ui.end_row();
+                    ui.label("Channel B");
+                    egui::ComboBox::from_id_salt(("arduino_enc_b", id)).selected_text(format!("D{pin_b}")).show_ui(ui, |ui| {
+                        for &p in uno::DIGITAL.iter().filter(|p| **p != *pin_a) {
+                            changed |= ui.selectable_value(pin_b, p, format!("D{p}")).changed();
+                        }
+                    }).response.on_hover_text("Channel B: any other digital pin. On the other interrupt pin it counts 4 per line, else 2");
+                    ui.end_row();
+                    if *pin_b == *pin_a {
+                        *pin_b = if *pin_a == 2 { 3 } else { 2 };
+                        changed = true;
+                    }
+                    ui.label("");
+                    ui.label(RichText::new(arduino_note(t)).small().weak());
+                    ui.end_row();
                 }
                 BKind::EmConverter { k } => {
                     changed |= n(ui, "Constant K", k, 0.005, "V·s/rad");
@@ -4870,6 +5103,9 @@ impl ScapeTab {
                 ui.label(RichText::new("● live from Julia").strong().color(pal().ok));
                 ui.ctx().request_repaint();
             }
+            if self.hw_live {
+                ui.label(RichText::new("● live from the Arduino").strong().color(pal().ok));
+            }
             // right-aligned when there is room, else on the next line (the docked Scopes are narrow)
             right_group(ui, 470.0, |ui| self.scopes_runs_group(ui));
         });
@@ -5398,10 +5634,10 @@ impl ScapeTab {
             ui.label(RichText::new("The model has no Scope: add one from Sinks and connect signals to it.").weak());
             return;
         }
-        if self.ran.as_ref() != Some(&normalized(&self.diagram)) {
+        if !self.hw_live && self.ran.as_ref() != Some(&normalized(&self.diagram)) {
             ui.label(RichText::new("The model changed since this run — ▶ Run again to update the plots.").small().color(pal().warn));
         }
-        let live = self.julia.is_some();
+        let live = self.julia.is_some() || self.hw_live;
         if upto.is_some() {
             ui.ctx().request_repaint();
         }
@@ -6859,6 +7095,7 @@ impl ScapeTab {
             self.run(ui.ctx());
         }
         self.poll_job(shared, &ui.ctx().clone());
+        self.poll_upload(shared, &ui.ctx().clone());
 
         egui::Panel::top("scape_menubar").show(ui, |ui| self.menu_bar(ui, shared));
         // the programs KinetusLab opens, each with its icon (as Julia Editor's toolbar)
@@ -7064,6 +7301,7 @@ fn lib_band(lib: &str) -> (Color32, &'static str, Option<usize>) {
         "MuJoCo" => (pal().mj, "physical", Some(0)),
         "Control" => (control_colour(), "signals", Some(1)),
         "Electrical" => (elec_colour(), "circuits", None),
+        "Arduino" => (arduino_colour(), "a real board", None),
         _ => (sub_colour(), "", None),
     }
 }
@@ -7318,6 +7556,8 @@ fn lib_colour(t: BType) -> Color32 {
         sub_colour()
     } else if t.is_electrical() {
         elec_colour()
+    } else if t.is_arduino() {
+        arduino_colour()
     } else if t.is_physical() {
         pal().mj
     } else {
@@ -8014,6 +8254,43 @@ fn control_colour() -> Color32 {
     }
 }
 
+/// The Arduino blocks' colour: magenta, apart from every other library's hue (green, blue, orange,
+/// purple); near-black in the colour-blind theme, whose palette has no hue left that is distinct there.
+fn arduino_colour() -> Color32 {
+    if super::theme::current() == super::theme::Theme::ColourBlind {
+        Color32::from_rgb(60, 60, 60)
+    } else if pal().dark {
+        Color32::from_rgb(240, 110, 180)
+    } else {
+        Color32::from_rgb(200, 30, 120)
+    }
+}
+
+/// An Arduino block's pin as the board marks it: A0, D2, ~9.
+fn arduino_pin(t: BType, pin: u8) -> String {
+    match t {
+        BType::AnalogIn => format!("A{pin}"),
+        BType::Pwm => format!("~{pin}"),
+        _ => format!("D{pin}"),
+    }
+}
+
+/// What an Arduino block gives or takes, under its pin.
+fn arduino_note(t: BType) -> &'static str {
+    match t {
+        BType::AnalogIn => "y = analogRead: 0 … 1023 for 0 … 5 V (volts = y·5/1023, a Gain of 5/1023). Read every sample time Ts \
+                            (Model settings, with the port).",
+        BType::DigitalIn => "y = digitalRead: 1 when the pin is HIGH, else 0. A push button needs a pull-down resistor (10 kΩ to GND). \
+                             Read every sample time Ts (Model settings).",
+        BType::DigitalOut => "HIGH (5 V) when u ≥ 0.5, else LOW. At most 20 mA per pin: an LED needs a resistor, a motor or relay a \
+                              driver. Written every sample time Ts; off when the run ends.",
+        BType::Pwm => "Duty = u rounded and limited to 0 … 255 (255: always on), about 490 Hz (980 Hz on 5 and 6). Drive a motor \
+                       through a driver board (e.g. L298N), never straight from the pin. Off when the run ends.",
+        _ => "y = counts: 4 per encoder line with both channels on interrupt pins (2 and 3), else 2. Angle [rad] = \
+              counts·2π/(4·lines per turn). It starts at 0 when the run starts.",
+    }
+}
+
 /// The Subsystems' colour (purple; the Okabe–Ito reddish purple in the colour-blind theme).
 fn elec_colour() -> Color32 {
     if super::theme::current() == super::theme::Theme::ColourBlind {
@@ -8156,6 +8433,18 @@ fn glyph(p: &egui::Painter, k: &BKind, r: Rect, z: f32, flip: bool) {
                 p.add(EShape::line(pts, st));
             }
         }
+        // Arduino: the pin, and what it carries
+        BKind::ArduinoAnalogIn { pin } => txt(&format!("A{pin}\n0…1023"), 11.0),
+        BKind::ArduinoDigitalIn { pin } => txt(&format!("D{pin}\n0 / 1"), 11.0),
+        BKind::ArduinoDigitalOut { pin } => txt(&format!("D{pin}\nLOW/HIGH"), 11.0),
+        BKind::ArduinoPwm { pin } => {
+            p.text(c - vec2(0.0, 3.0 * z), Align2::CENTER_BOTTOM, format!("~{pin}"), fs(11.0), ink);
+            // two pulses of a PWM wave
+            let (h, v, y) = (w * 0.3, 4.0 * z.max(0.5), c.y + 8.0 * z);
+            let xy = [(0.0, 1.0), (0.0, -1.0), (0.3, -1.0), (0.3, 1.0), (1.0, 1.0), (1.0, -1.0), (1.3, -1.0), (1.3, 1.0), (2.0, 1.0)];
+            p.add(EShape::line(xy.iter().map(|(x, yy)| pos2(c.x + (x - 1.0) * h, y + yy * v)).collect(), Stroke::new(1.2, ink)));
+        }
+        BKind::ArduinoEncoder { pin_a, pin_b } => txt(&format!("Encoder\nD{pin_a} D{pin_b}"), 10.5),
         BKind::VoltageSource { .. } | BKind::CurrentSource { .. } | BKind::VoltageSensor | BKind::CurrentSensor | BKind::EmConverter { .. } => {
             let rad = 9.0 * z.max(0.5);
             p.circle_stroke(c, rad, st);

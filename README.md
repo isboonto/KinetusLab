@@ -434,6 +434,49 @@ Start Page: sections on the left (New model: blank and templates · Control basi
 control (MPC) · Mechanisms (MuJoCo) · Virtual controls lab) and a card per model with a drawing of it, a *MuJoCo* or *Control only* tag and what
 it shows (all of it on hover); a click opens the model.
 
+**Arduino (Connected IO)** (Arduino library, magenta; as Simulink's Arduino support package in Connected IO mode). The
+model runs on the PC while its Arduino blocks read and write a real board over USB:
+- **Analog Input** gives `analogRead`, 0 … 1023 for 0 … 5 V on A0 … A5.
+- **Digital Input** gives 0 or 1.
+- **Encoder** gives the counts of a quadrature encoder, with channel A on pin 2 or 3. It counts 4 per line, or 2 when
+  channel B is not on the other interrupt pin, and starts at 0 with the run.
+- **Digital Output** sets its pin HIGH when the input is ≥ 0.5.
+- **PWM** sets a duty 0 … 255 on a ~ pin; the input is rounded and limited.
+
+Units are raw counts, as in Simulink: a Gain turns them into volts or radians (5/1023, 2π/(4·lines)).
+
+To set it up:
+1. Put the **KinetusLab IO** sketch on the board once: *Model settings ▸ ⬆ Upload the sketch to the board*.
+   - It compiles and uploads with the `arduino-cli` that comes with Arduino IDE 2; the IDE itself can stay closed.
+   - It finds the port and the board type itself when they are left on *Automatic*. Choose the **Board** for a clone
+     that the tools don't recognise.
+   - It then checks that the sketch answers. Errors say what to do: install the board's package in the Boards
+     Manager, close the Serial Monitor, or try the old bootloader for a Nano.
+   - Without the IDE, *Help ▸ Arduino sketch…* or *⬇ Save the sketch…* saves the file to upload by hand. The sketch
+     is `arduino/KinetusLabIO/KinetusLabIO.ino`, compiled into the app.
+2. Close the IDE's Serial Monitor.
+3. In Model settings, choose the **port** (*Automatic*: the first USB serial port where the sketch answers;
+   Bluetooth ports are skipped) and the **sample time Ts** (default 10 ms, at least 5 ms).
+
+How a run works:
+- ▶ Run then runs **in real time** for the stop time. Every Ts it reads the board's inputs, runs the blocks and
+  writes the outputs, which the board holds until the next sample. Between samples the time step h steps the
+  mechanics and the other blocks as usual.
+- The Scopes and the 3-D view follow the run as it goes ("● live from the Arduino"). The status line then says how
+  late the samples were.
+- **Safety:** every output is switched off when a run ends, is stopped, or the board stops answering (the run then
+  ends with the cable message). The sketch switches its outputs off by itself after 250 ms without a frame (a
+  crashed PC, an unplugged cable).
+- Pins are checked before a run: a PWM on a pin without PWM, or an output or encoder pin that another block also
+  uses, is an error.
+
+Arduino blocks need the board, so a model with them runs only from ▶ Run. Analyses that simulate the model (linear
+model, design helpers) and the Julia export say so instead.
+
+The protocol, framed with a checksum, is in `src/arduino.rs`. A pretend board with a DC motor on it (`FakeBoard`;
+the hook `MUJOCO_LAB_FAKE_ARDUINO=1`) runs the tests and screenshots without hardware. The sketch compiles for the
+Uno (4.2 kB), Nano, Mega 2560 and UNO R4 WiFi/Minima.
+
 **Electrical circuits** (Electrical library, as Simscape Electrical). Resistor, Capacitor, Inductor, Electrical
 Reference (ground), Voltage and Current Source (*Value from*: its input, a signal, as Simscape's Controlled
 sources; or a constant, a battery, with no input port and the value beside its symbol), Voltage and Current Sensor (the
@@ -1148,6 +1191,7 @@ installation is never touched. *Julia ▸ Settings* in the IDE can still point b
 | `src/lti.rs` | The linear model with several inputs and outputs: G(s) per entry, G(0), PBH test, transmission zeros, RGA, `c2d` (ZOH, Tustin), step |
 | `src/gui/block_help.rs` | Block help: a reference page per block (description, equation, ports, parameters, MuJoCo element, Simulink/Simscape match, models that use it) and its window |
 | `src/link.rs` | The link server: Julia drives the app over TCP |
+| `src/arduino.rs`, `arduino/KinetusLabIO/` | Arduino Connected IO: the serial protocol, the COM port, the pretend board for tests; the board's sketch |
 | `src/gui/` | `mod.rs` (window, menus, link), `common.rs` (shared widgets), `theme.rs`, `view3d.rs`, `tex.rs` (LaTeX), `jl_syntax.rs` (Julia editor), one `tab_*.rs` per page or window (`tab_scape.rs` KinetusLab, `tab_julia.rs` the Julia page; Builder and Editor are immediate viewports), `ide.rs` Julia Editor |
 | `src/bin/julia_editor.rs` | The IDE's executable |
 | `assets/julia_ide_server.jl`, `assets/ide_examples/` | The IDE's Julia side and its examples (compiled into the IDE) |
@@ -1188,6 +1232,15 @@ cargo test --release
 matrices, step responses, parameter identification, Bode gain and phase, cart-pole and Furuta-pendulum stability,
 the cart-pole transfer function, closed-loop PID, custom XML and error reporting. Unit tests cover the matrix
 log/exp, polynomial roots, `ss2tf` and the TeX parser (every built-in equation must parse).
+`tests/arduino.rs` runs Arduino models on the pretend board. It checks:
+- a PWM-driven motor's encoder angle against the motor's exact response, within one count;
+- one read and one write per sample, and the outputs switched off at the end;
+- the pin checks, and that analyses and the Julia export refuse such models;
+- a board that stops answering mid-run;
+- Arduino blocks inside a subsystem, the live buffer and the file round trip;
+- real-time pacing, and rounding Ts to a multiple of h.
+
+The unit tests in `src/arduino.rs` cover the framing (noise, false starts and bad checksums) and the output limits.
 `tests/scape_julia.rs` runs fifteen Builder models (PID, MPC, LQR, relay and lead-lag loops, examples and labs, the
 rotary pendulum and the ball and beam) in KinetusLab.jl with the generated controller and checks that the motion and
 every Scope signal equal KinetusLab's own run (skipped without Julia). The tests in `tests/scape.rs` check the

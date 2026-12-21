@@ -35,6 +35,7 @@ pub fn app_folder(base: &std::path::Path, migrate: bool) -> std::path::PathBuf {
     new
 }
 
+pub mod arduino;
 pub mod circuit;
 pub mod closed;
 pub mod pty;
