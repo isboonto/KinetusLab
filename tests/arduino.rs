@@ -169,3 +169,39 @@ fn sample_time_and_real_time() {
     assert_eq!(b.writes.len(), 301usize.div_ceil(13));
     assert!(out.hw_note.unwrap().contains("late by up to"));
 }
+
+/// The New model window's Arduino examples run on the pretend board and do what their cards say: the LED
+/// blinks at 1 Hz; the PI holds the motor (τ = 0.1 s, 30 rad/s at full duty) at 15 rad/s within about
+/// 0.5 s, about 5 % overshoot, the duty near 128.
+#[test]
+fn the_arduino_examples_do_what_their_cards_say() {
+    let mut b = FakeBoard::new(0.01);
+    let out = run_fake(&scape::arduino_blink_knob(), &mut b);
+    assert!(out.warnings.iter().all(|w| !w.error), "{:?}", out.warnings);
+    let on: Vec<i16> = b.writes.iter().map(|w| w[0]).collect();
+    assert_eq!(on.len(), 2001);
+    let edges = on.windows(2).filter(|w| w[0] != w[1]).count();
+    assert!((39..=41).contains(&edges), "{edges} LED changes in 20 s");
+    assert!(b.stopped);
+
+    let mut b = FakeBoard::new(0.01);
+    let out = run_fake(&scape::arduino_motor_speed(), &mut b);
+    assert!(out.warnings.iter().all(|w| !w.error), "{:?}", out.warnings);
+    let sc = out.scopes.iter().find(|s| s.name == "Scope").unwrap();
+    let w = &sc.traces[1].2;
+    let at = |t: f64| w[out.t.iter().position(|&x| x >= t - 1e-9).unwrap()];
+    let peak = w.iter().cloned().fold(f64::MIN, f64::max);
+    let duty = out.scopes.iter().find(|s| s.name == "Duty").unwrap().traces[0].2.last().copied().unwrap();
+    let (fin, _) = b.motor();
+    let late: Vec<f64> = out.t.iter().zip(w).filter(|(t, _)| **t >= 2.0).map(|(_, v)| *v).collect();
+    let mean = late.iter().sum::<f64>() / late.len() as f64;
+    let (lo, hi) = late.iter().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+    eprintln!("speed at 0.75 s {:.2}, 1.0 s {:.2}; peak {peak:.2}; after 2 s mean {mean:.3} in {lo:.2} … {hi:.2}; duty {duty:.1}; motor {fin:.2}",
+              at(0.75), at(1.0));
+    assert!(at(1.0) > 14.0, "slow");
+    assert!((mean - 15.0).abs() < 0.1 && (fin - 15.0).abs() < 0.2, "off: {mean}, motor {fin}");
+    // the card: overshoot about 5 %, the reading jitters by about ±0.6 rad/s (one count in 10 ms is 1.6 rad/s)
+    assert!(peak < 15.0 * 1.08, "overshoot: peak {peak}");
+    assert!(hi - lo < 1.6, "jitter {lo} … {hi}");
+    assert!((duty - 127.5).abs() < 8.0, "duty {duty}");
+}

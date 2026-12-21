@@ -470,6 +470,13 @@ How a run works:
 - Pins are checked before a run: a PWM on a pin without PWM, or an output or encoder pin that another block also
   uses, is an error.
 
+Two examples are in *New ▸ New model or example ▸ Arduino (Connected IO)*:
+- **Blink an LED and read a knob**: the board's LED on D13 blinks at 1 Hz, and A0 is shown in volts. It needs only
+  the board (and a potentiometer on A0, if you have one).
+- **DC motor speed control (PI, encoder)**: a PI controller drives the PWM on ~9 and holds the speed at 15 rad/s,
+  measured with an encoder on D2/D3 through a filtered derivative. It needs a motor driver; its card gives the
+  wiring and how to set ToRad and the gains for your motor.
+
 Arduino blocks need the board, so a model with them runs only from ▶ Run. Analyses that simulate the model (linear
 model, design helpers) and the Julia export say so instead.
 
@@ -1239,6 +1246,8 @@ log/exp, polynomial roots, `ss2tf` and the TeX parser (every built-in equation m
 - a board that stops answering mid-run;
 - Arduino blocks inside a subsystem, the live buffer and the file round trip;
 - real-time pacing, and rounding Ts to a multiple of h.
+- the two Arduino examples do what their cards say (the LED blinks at 1 Hz; the motor reaches 15 rad/s with about
+  5 % overshoot and a duty near 128).
 
 The unit tests in `src/arduino.rs` cover the framing (noise, false starts and bad checksums) and the output limits.
 `tests/scape_julia.rs` runs fifteen Builder models (PID, MPC, LQR, relay and lead-lag loops, examples and labs, the

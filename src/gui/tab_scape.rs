@@ -7688,7 +7688,7 @@ fn default_ylabel(s: &scape::ScopeData, g: &[usize], st: &scape::ScopeStyle) -> 
 
 /// The New model / Examples window's sections: (name, what is in it). 0 holds the blank model and the
 /// templates; the others are the sections of [`scape::gallery`].
-const GALLERY_SECTIONS: [(&str, &str); 8] = [
+const GALLERY_SECTIONS: [(&str, &str); 9] = [
     ("New model", "Start from a blank canvas or a template, and build your own model"),
     ("Control basics", "Signal blocks only, no MuJoCo: the plant is a transfer function"),
     ("Process control", "Two tanks: the water levels move in MuJoCo, the controller holds the level"),
@@ -7696,7 +7696,7 @@ const GALLERY_SECTIONS: [(&str, &str); 8] = [
     ("Electrical circuits", "RC, RLC and a DC motor built from its circuit, with the Electrical library"),
     ("Closed mechanisms (linkages)", "Loops of joints in MuJoCo: a four-bar linkage and a slider-crank with a crank speed loop"),
     ("Mechanisms (MuJoCo)", "Worked mechanisms with their controllers: pendulum, cart-pole, crane, quarter car…"),
-    ("Virtual controls lab", "The course's lab models, in order: each has a task card with what to change and what to expect"),
+    ("Virtual controls lab", "The course's lab models, in order: each has a task card with what to change and what to expect"),    ("Arduino (Connected IO)", "Real hardware: the model runs on the PC and reads and writes an Arduino's pins in real time (needs a board)"),
 ];
 
 /// What a model without a lab card shows (the worked mechanisms and the templates).
@@ -7750,8 +7750,8 @@ fn uses_mujoco(d: &Diagram) -> bool {
     })
 }
 
-/// One card of the New model / Examples window: a drawing of the model ([`gallery_icon`]), a tag (MuJoCo or
-/// control only), the name and the first lines of what it shows (all of it on hover).
+/// One card of the New model / Examples window: a drawing of the model ([`gallery_icon`]), a tag (MuJoCo,
+/// Arduino or control only), the name and the first lines of what it shows (all of it on hover).
 fn gallery_card(ui: &mut Ui, title: &str, text: &str, d: Option<&Diagram>, mujoco: Option<bool>) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(250.0, 214.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -7768,7 +7768,8 @@ fn gallery_card(ui: &mut Ui, title: &str, text: &str, d: Option<&Diagram>, mujoc
         }
     }
     if let Some(mj) = mujoco {
-        let (tag, col) = if mj { ("MuJoCo", pal().mj) } else { ("Control only", control_colour()) };
+        let (tag, col) = if d.is_some_and(|d| d.has_arduino()) { ("Arduino", arduino_colour()) }
+                         else if mj { ("MuJoCo", pal().mj) } else { ("Control only", control_colour()) };
         let g = p.layout_no_wrap(tag.into(), FontId::proportional(11.0), Color32::WHITE);
         let r = Rect::from_min_size(pic.min + vec2(5.0, 5.0), g.size() + vec2(10.0, 4.0));
         p.rect_filled(r, 3.0, col);
@@ -7872,7 +7873,32 @@ fn gallery_icon(p: &egui::Painter, r: Rect, name: &str) {
     let runs = pal().runs;
     let n = name.to_lowercase();
     let has = |k: &str| n.contains(k);
-    if has("quadrotor") || has("drone") {
+    if has("arduino") {
+        // a PC and the board joined by a USB cable; the board's pin header, its LED or a motor
+        let board = arduino_colour();
+        boxed(0.05, 0.25, 0.55, 0.7, pal().muted);
+        boxed(0.1, 0.3, 0.5, 0.62, pal().canvas);
+        label(0.3, 0.46, "PC", pal().heading, 11.0);
+        line(&[(0.55, 0.47), (0.95, 0.47)], st(2.4, ink));
+        label(0.75, 0.38, "USB", pal().muted, 9.0);
+        boxed(0.95, 0.2, 1.55, 0.8, board);
+        for k in 0..8 {
+            let x = 1.0 + 0.07 * k as f32;
+            boxed(x, 0.24, x + 0.04, 0.3, Color32::WHITE);
+        }
+        label(1.25, 0.55, "Arduino", Color32::WHITE, 10.0);
+        if has("motor") {
+            line(&[(1.55, 0.6), (1.7, 0.6)], st(1.8, ink));
+            ball(1.82, 0.6, 0.13, pal().mj);
+            label(1.82, 0.6, "M", Color32::WHITE, 11.0);
+        } else {
+            line(&[(1.55, 0.35), (1.7, 0.35)], st(1.8, ink));
+            p.circle_filled(m(1.78, 0.35), 0.07 * h, pal().warn);
+            line(&[(1.55, 0.65), (1.72, 0.65)], st(1.8, ink));
+            p.circle(m(1.8, 0.65), 0.08 * h, pal().canvas, st(1.5, ink));
+            line(&[(1.8, 0.65), (1.85, 0.59)], st(1.5, ink));
+        }
+    } else if has("quadrotor") || has("drone") {
         let red = Color32::from_rgb(217, 38, 31);
         if has("quadrotor") {
             // a three-quarter view from the front and above: the X frame, four spinning propellers (red

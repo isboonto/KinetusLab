@@ -2198,6 +2198,9 @@ fn block_contents_scale_with_its_size() {
 #[test]
 fn gallery_models_do_what_their_cards_say() {
     for (sec, name, d) in scape::gallery() {
+        if d.has_arduino() {
+            continue; // they need a board: tests/arduino.rs runs them on the pretend one
+        }
         let out = run(&d);
         assert!(out.unstable_at.is_none(), "{sec} / {name}: unstable at {:?}", out.unstable_at);
     }

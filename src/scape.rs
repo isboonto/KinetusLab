@@ -10294,6 +10294,75 @@ pub fn same_structure(a: &Diagram, b: &Diagram) -> bool {
         })
 }
 
+// =====================================================================================
+// Arduino (Connected IO): the model runs on the PC and reads and writes a real board's pins (▶ Run only;
+// tests/arduino.rs runs them on the pretend board)
+// =====================================================================================
+
+/// The board's own LED blinks at 1 Hz (Digital Output D13) while A0 is read and shown in volts.
+pub fn arduino_blink_knob() -> Diagram {
+    let mut d = Diagram { stop_time: 20.0, timestep: 0.001, ..Default::default() };
+    d.arduino.ts = 0.01;
+    let blink = d.add_named("Blink", BKind::SigGen { wave: Wave::Square, amp: 0.5, freq: 1.0, bias: 0.5 }, [40.0, 60.0]);
+    let led = d.add_named("LED_D13", BKind::ArduinoDigitalOut { pin: 13 }, [240.0, 60.0]);
+    let knob = d.add_named("Knob_A0", BKind::ArduinoAnalogIn { pin: 0 }, [40.0, 200.0]);
+    let volts = d.add_named("ToVolts", BKind::Gain { k: 5.0 / 1023.0 }, [240.0, 200.0]);
+    let sc = d.add_named("Scope", BKind::Scope { n: 2 }, [440.0, 120.0]);
+    d.wire(blink, "y", led, "u");
+    d.wire(blink, "y", sc, "in1");
+    d.wire(knob, "y", volts, "u");
+    d.wire(volts, "y", sc, "in2");
+    d.card = card("Talk to a real Arduino: blink the board's LED and read a voltage on A0, every Ts = 10 ms, in real time.",
+                  "The Blink frequency (try 5 Hz); Ts in Model settings ▸ Arduino (try 100 ms and watch the steps). \
+                   Turn the knob: a potentiometer with its ends on 5V and GND and its middle pin on A0.",
+                  "The LED marked L on the board, and the Scope: the LED signal (0 or 1) and the A0 voltage [V].",
+                  "Needs a board with the KinetusLab IO sketch (Model settings ▸ ⬆ Upload the sketch to the board). \
+                   The LED is on for 0.5 s and off for 0.5 s. A0 reads 0 … 1023 for 0 … 5 V, so ToVolts = 5/1023; \
+                   with nothing on A0 the reading drifts (a floating pin). ■ Stop ends the run; the LED goes off.");
+    d
+}
+
+/// The speed of a DC motor with an encoder held by a PI controller that drives its PWM duty.
+pub fn arduino_motor_speed() -> Diagram {
+    let mut d = Diagram { stop_time: 4.0, timestep: 0.001, ..Default::default() };
+    d.arduino.ts = 0.01;
+    let r = d.add_named("Setpoint", BKind::Step { t0: 0.5, y0: 0.0, y1: 15.0 }, [40.0, 60.0]);
+    let e = d.add_named("Error", BKind::Sum { signs: "+-".into() }, [180.0, 60.0]);
+    let c = d.add_named("PI", BKind::Pid { kp: 8.5, ki: 85.0, kd: 0.0, n: 100.0, lo: 0.0, hi: 255.0 }, [300.0, 60.0]);
+    let pwm = d.add_named("Motor_PWM", BKind::ArduinoPwm { pin: 9 }, [480.0, 60.0]);
+    let sd = d.add_named("Duty", BKind::Scope { n: 1 }, [660.0, 50.0]);
+    // the feedback path, drawn right to left as in a textbook loop: encoder, angle, filtered speed
+    let enc = d.add_named("Encoder", BKind::ArduinoEncoder { pin_a: 2, pin_b: 3 }, [480.0, 200.0]);
+    let rad = d.add_named("ToRad", BKind::Gain { k: 2.0 * std::f64::consts::PI / 400.0 }, [330.0, 200.0]);
+    // s/(0.02 s + 1)²: a derivative with a filter
+    let w = d.add_named("Speed", BKind::TransferFcn { num: vec![2500.0, 0.0], den: vec![1.0, 100.0, 2500.0] }, [180.0, 200.0]);
+    for id in [enc, rad, w] {
+        d.block_mut(id).unwrap().flip = true;
+    }
+    let sc = d.add_named("Scope", BKind::Scope { n: 2 }, [660.0, 300.0]);
+    d.wire(r, "y", e, "in1");
+    d.wire(e, "y", c, "u");
+    d.wire(c, "y", pwm, "u");
+    d.wire(c, "y", sd, "in1");
+    d.wire(enc, "y", rad, "u");
+    d.wire(rad, "y", w, "u");
+    d.wire(w, "y", e, "in2");
+    d.wire(r, "y", sc, "in1");
+    d.wire(w, "y", sc, "in2");
+    d.card = card("Close a loop through real hardware: a PI controller holds a DC motor's speed at 15 rad/s, reading \
+                   its encoder and writing its PWM duty every Ts = 10 ms.",
+                  "ToRad = 2π/(counts per turn): 400 is a 100-line encoder counted ×4; set yours. Kp and Ki of PI \
+                   (Ki/Kp = 1/τ of the motor cancels its pole), and the Setpoint.",
+                  "The Scope: the setpoint and the speed [rad/s] (the encoder angle through a filtered derivative, \
+                   2500 s/(s² + 100 s + 2500) = s/(0.02 s + 1)²). Duty: the PWM duty, 0 … 255.",
+                  "Wiring: a motor driver (L298N, TB6612 or similar, its direction inputs fixed) with its PWM input on \
+                   ~9 and its own motor supply, never the motor on a pin; encoder A on D2, B on D3. For a motor with \
+                   τ = 0.1 s and 30 rad/s at full duty the speed reaches 15 rad/s in about 0.5 s, overshoots about 5 %, and the \
+                   duty settles near 128. The speed jitters by about ±0.6 rad/s: one encoder count in Ts = 10 ms is \
+                   1.6 rad/s. If yours oscillates, halve Kp and Ki; if it is slow, double them.");
+    d
+}
+
 pub fn gallery() -> Vec<(&'static str, &'static str, Diagram)> {
     let mut v: Vec<(&'static str, &'static str, Diagram)> = vec![
         ("Control basics", "First-order system: the time constant", basic_first_order()),
@@ -10310,6 +10379,8 @@ pub fn gallery() -> Vec<(&'static str, &'static str, Diagram)> {
         ("Electrical circuits", "DC motor: armature circuit and rotor", elec_dc_motor(false)),
         ("Electrical circuits", "DC motor speed control (PI on the voltage)", elec_dc_motor(true)),
     ];
+    v.extend([("Arduino (Connected IO)", "Arduino: blink an LED and read a knob", arduino_blink_knob()),
+              ("Arduino (Connected IO)", "Arduino: DC motor speed control (PI, encoder)", arduino_motor_speed())]);
     v.extend([("Closed mechanisms (linkages)", "Four-bar linkage: crank and rocker", four_bar()),
               ("Closed mechanisms (linkages)", "Slider-crank: rotation to stroke", slider_crank())]);
     v.extend(examples().into_iter().map(|(n, d)| ("Mechanisms (MuJoCo)", n, d)));
