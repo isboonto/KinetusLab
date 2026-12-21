@@ -96,6 +96,35 @@ pub fn ports(b: &Block) -> Vec<(crate::scape::Port, P)> {
     }).collect()
 }
 
+/// The port of block `id` a wire from `from` connects to when it is dropped on the block's body
+/// at `at` (as in Simulink): the nearest port that can take it (an output's wire an input, an
+/// input's wire an output, a frame a frame, a terminal a terminal), of the inputs only a free one.
+/// The error says why there is none.
+pub fn port_for_drop(d: &Diagram, from: &PortRef, id: u32, at: P) -> Result<PortRef, String> {
+    let b = d.block(id).ok_or("no such block")?;
+    let fk = d.port(from).ok_or("no such port")?.kind;
+    let want = match fk {
+        PortKind::Out => PortKind::In,
+        PortKind::In => PortKind::Out,
+        k => k,
+    };
+    let fits: Vec<(crate::scape::Port, P)> = ports(b).into_iter().filter(|(p, _)| p.kind == want).collect();
+    if fits.is_empty() {
+        let what = match want {
+            PortKind::In => "no input",
+            PortKind::Out => "no output",
+            PortKind::Frame => "no frame port",
+            PortKind::Elec => "no electrical terminal",
+        };
+        return Err(format!("{} has {what} for this wire", b.name));
+    }
+    let taken = |p: &crate::scape::Port| p.kind == PortKind::In && d.wires.iter().any(|w| w.b.block == id && w.b.port == p.name);
+    let dist = |q: P| (q[0] - at[0]).hypot(q[1] - at[1]);
+    fits.iter().filter(|(p, _)| !taken(p)).min_by(|a, b| dist(a.1).total_cmp(&dist(b.1)))
+        .map(|(p, _)| PortRef::new(id, &p.name))
+        .ok_or_else(|| format!("every input of {} is connected: drop the wire on an input to replace its wire", b.name))
+}
+
 /// A port's position and whether it is on the block's right edge.
 pub fn port_pos(d: &Diagram, r: &PortRef) -> Option<(P, bool)> {
     let b = d.block(r.block)?;
@@ -113,7 +142,7 @@ fn auto_forward(d: &Diagram, i: usize) -> Option<f32> {
     let (p2, r2) = port_pos(d, &w.b)?;
     let (d1, d2) = (if r1 { 1.0 } else { -1.0 }, if r2 { 1.0 } else { -1.0 });
     let (a1, b1) = (p1[0] + d1 * LEAD, p2[0] + d2 * LEAD);
-    let forward = (d1 > 0.0 && d2 < 0.0 && a1 <= b1) || (d1 < 0.0 && d2 > 0.0 && a1 >= b1);
+    let forward = (d1 > 0.0 && d2 < 0.0 && p1[0] + 8.0 <= p2[0]) || (d1 < 0.0 && d2 > 0.0 && p1[0] - 8.0 >= p2[0]);
     forward.then_some((a1 + b1) / 2.0)
 }
 
@@ -150,7 +179,9 @@ pub fn basic(d: &Diagram, lane: usize) -> Option<Vec<P>> {
     if let Some(x) = w.x {
         return Some(vec![p1, [x, p1[1]], [x, p2[1]], p2]);
     }
-    let forward = (d1 > 0.0 && d2 < 0.0 && a1[0] <= b1[0]) || (d1 < 0.0 && d2 > 0.0 && a1[0] >= b1[0]);
+    // forward when the far port is ahead of this one, even if their stubs overlap (ports close
+    // together): going round below both blocks would double back beside itself
+    let forward = (d1 > 0.0 && d2 < 0.0 && p1[0] + 8.0 <= p2[0]) || (d1 < 0.0 && d2 > 0.0 && p1[0] - 8.0 >= p2[0]);
     Some(if forward {
         // several wires from one output share one vertical trunk (Simulink style, with a dot)
         let mx = auto_branch_x(d, &w.a).unwrap_or((a1[0] + b1[0]) / 2.0);
@@ -308,10 +339,18 @@ fn clear(pts: &[P], obs: &[R], ends: (Option<R>, Option<R>), frames: &[Seg]) -> 
 /// on the lines along the obstacles' edges (+ `GAP`). Only the obstacles near the two ends are
 /// used. None when there is no such path.
 fn search(s: P, d1: f32, g: P, d2: f32, obs: &[R], frames: &[Seg], gap: f32) -> Option<Vec<P>> {
+    // near the ends first (quick); a long wire (a return into the plant after Arrange) may need
+    // to go round blocks further away
+    search_within(s, d1, g, d2, obs, frames, gap, 260.0).or_else(|| search_within(s, d1, g, d2, obs, frames, gap, 1200.0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_within(s: P, d1: f32, g: P, d2: f32, obs: &[R], frames: &[Seg], gap: f32, reach: f32) -> Option<Vec<P>> {
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
     const BEND: f32 = 40.0;
-    const REACH: f32 = 260.0;
+    #[allow(non_snake_case)]
+    let REACH = reach;
     let bx = (s[0].min(g[0]) - REACH, s[0].max(g[0]) + REACH);
     let by = (s[1].min(g[1]) - REACH, s[1].max(g[1]) + REACH);
     let near: Vec<R> = obs.iter().filter(|o| o.max[0] > bx.0 && o.min[0] < bx.1 && o.max[1] > by.0 && o.min[1] < by.1)
@@ -475,6 +514,15 @@ pub fn routes(d: &Diagram) -> Vec<Option<Vec<P>>> {
             reroute(pts, i, &frames);
         }
     }
+    // a wire drawn bend by bend (N9) keeps the user's bends, but its last leg into the port is
+    // made by the program: where that leg would pass a block (or enter the port from behind its
+    // block), it goes around, as an automatic wire does
+    for i in (0..n).filter(|&i| !d.wires[i].pts.is_empty()) {
+        if let Some(pts) = rs[i].as_mut() {
+            let fr: &[Seg] = if frame(i) { &[] } else { &frames };
+            repair_tail(pts, &d.wires[i].pts, side(&d.wires[i].b), ends(i).1, &obs, fr);
+        }
+    }
     // wires of different sources do not run on each other
     let off = 8.0;
     let lead = 10.0;
@@ -513,7 +561,7 @@ pub fn routes(d: &Diagram) -> Vec<Option<Vec<P>>> {
     // neighbouring segments keep their direction and nothing is in the way
     let frames: Vec<Seg> = (0..n).filter(|&i| frame(i)).filter_map(|i| rs[i].as_ref())
         .flat_map(|pts| pts.windows(2).map(|s| (s[0], s[1])).collect::<Vec<_>>()).collect();
-    let mut vplaced: Vec<(PortRef, f32, f32, f32)> = vec![];
+    let mut vplaced: Vec<(usize, f32, f32, f32)> = vec![];
     // every segment drawn so far, to choose the side that crosses the fewest of them
     let mut segs: Vec<(PortRef, P, P)> = vec![];
     let crossings = |segs: &[(PortRef, P, P)], src: &PortRef, pts: &[P], ks: std::ops::RangeInclusive<usize>| -> usize {
@@ -530,7 +578,7 @@ pub fn routes(d: &Diagram) -> Vec<Option<Vec<P>>> {
                     continue;
                 }
                 let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
-                let clash = |x: f32| vplaced.iter().any(|(s, px, p0, p1)| *s != src && (px - x).abs() <= 3.0
+                let clash = |x: f32| vplaced.iter().any(|(j, px, p0, p1)| !same_net(d, *j, i) && (px - x).abs() <= 3.0
                                                          && y1.min(*p1) - y0.max(*p0) > 10.0);
                 if !clash(a[0]) {
                     continue;
@@ -566,13 +614,42 @@ pub fn routes(d: &Diagram) -> Vec<Option<Vec<P>>> {
         }
         for s in pts.windows(2) {
             if vertical(s[0], s[1]) {
-                vplaced.push((src.clone(), s[0][0], s[0][1].min(s[1][1]), s[0][1].max(s[1][1])));
+                vplaced.push((i, s[0][0], s[0][1].min(s[1][1]), s[0][1].max(s[1][1])));
             }
             segs.push((src.clone(), s[0], s[1]));
         }
         rs[i] = Some(pts);
     }
     rs
+}
+
+/// The leg of a hand-drawn route `pts` from its last user bend (one of `bends`) into the end port
+/// (facing `d2`; its block `end`): searched again around the obstacles when it is not clear.
+fn repair_tail(pts: &mut Vec<P>, bends: &[P], d2: f32, end: Option<R>, obs: &[R], frames: &[Seg]) {
+    let near = |a: P, b: P| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+    let n = pts.len();
+    let Some(k) = (0..n.saturating_sub(1)).rev().find(|&k| bends.iter().any(|b| near(*b, pts[k]))) else { return };
+    if clear(&pts[k..], obs, (None, end), frames) {
+        return;
+    }
+    let (s, p2) = (pts[k], pts[n - 1]);
+    for gap in [FRAME_GAP, 5.0] {
+        for lead in [LEAD, LEAD + 8.0, LEAD + 16.0] {
+            let g = [p2[0] + d2 * lead, p2[1]];
+            // leave the bend towards the port's side, or straight at it
+            let d1 = if (g[0] - s[0]).abs() < 0.5 { -d2 } else { (g[0] - s[0]).signum() };
+            if let Some(mid) = search(s, d1, g, d2, obs, frames, gap) {
+                let mut v: Vec<P> = pts[..k].to_vec();
+                v.push(s);
+                v.extend(mid);
+                v.push(p2);
+                v.dedup_by(|a, b| near(*a, *b));
+                simplify(&mut v);
+                *pts = v;
+                return;
+            }
+        }
+    }
 }
 
 /// A cheap fingerprint of what the routes depend on (block ids, kinds' ports, positions, flips,
@@ -644,7 +721,7 @@ pub fn problems(d: &Diagram) -> Vec<String> {
     // F259: wires of different sources do not share a vertical track (more than 10 long)
     let auto = |i: usize| d.wires[i].x.is_none() && d.wires[i].y.is_none();
     for i in (0..rs.len()).filter(|&i| auto(i)) {
-        for j in (i + 1..rs.len()).filter(|&j| auto(j) && d.wires[j].a != d.wires[i].a) {
+        for j in (i + 1..rs.len()).filter(|&j| auto(j) && !same_net(d, i, j)) {
             let (Some(pi), Some(pj)) = (&rs[i], &rs[j]) else { continue };
             let shared = pi.windows(2).any(|s| pj.windows(2).any(|t| vertical(s[0], s[1]) && vertical(t[0], t[1])
                 && (s[0][0] - t[0][0]).abs() <= 3.0
@@ -669,6 +746,17 @@ pub fn problems(d: &Diagram) -> Vec<String> {
         }
     }
     v
+}
+
+/// Wires `i` and `j` carry the same thing: one output, or frame (or electrical) wires that
+/// meet at a port, which are one physical node, drawn like a branch.
+fn same_net(d: &Diagram, i: usize, j: usize) -> bool {
+    let (a, b) = (&d.wires[i], &d.wires[j]);
+    if a.a == b.a {
+        return true;
+    }
+    let physical = |w: &crate::scape::Wire| d.port(&w.a).is_some_and(|p| matches!(p.kind, PortKind::Frame | PortKind::Elec));
+    physical(a) && physical(b) && (a.b == b.b || a.a == b.b || a.b == b.a)
 }
 
 /// A horizontal and a vertical segment cross inside both (not at an end).

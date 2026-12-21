@@ -552,10 +552,15 @@ Drag blocks onto the canvas (or click them), drag from port to port to connect: 
 squares) make frames coincide, and a joint moves its follower frame F relative to its base frame B about or along
 an axis of B; **signal** connections (triangles) run from an output to an input. A joint's *Actuation* adds a
 torque/force input and its *Sensing* angle/rate outputs, so a whole closed loop is drawn on the canvas.
+A wire dropped on a block's body (not exactly on a port) connects to that block's nearest port that fits, of the
+inputs a free one, as in Simulink; when there is none, the status bar says why.
 
 **Wires can be moved**: drag a wire segment to shift it (the middle vertical segment sideways, a horizontal segment
 up or down, snapped to the grid); a moved route is saved in the file, double-click a wire to reset it, and ⊞
-Arrange resets all.
+Arrange resets all. A wire drawn click by click keeps your bends; its last leg into the port goes around the blocks
+in the way. **⊞ Arrange** lays the diagram out in bands: the mechanism from the World frame, then the circuits, then
+the signal blocks in layers along the signal flow (sources left, Scopes right, feedback wires back below), with
+room for every name.
 
 Click a block to edit it (angles in degrees, signals in SI units); click the background for gravity, stop time and
 time step.

@@ -1410,6 +1410,7 @@ impl ScapeTab {
             }
             MenuAct::Arrange => {
                 self.cur_mut().auto_layout();
+                self.dirty = true;
                 self.fit_pending = true;
             }
             MenuAct::Fit => self.fit_pending = true,
@@ -6075,10 +6076,11 @@ impl ScapeTab {
             self.drag = if let Some(d) = copy {
                 shared.status = "Copy: drop it where it goes (Ctrl+drag or a right drag copies, as in Simulink)".into();
                 Some(d)
+            } else if let Some(pr) = self.hit_port(rect, origin) {
+                // a port wins over the resize handle at the corner
+                Some(Drag::Wire { from: pr, at: None })
             } else if let Some(id) = self.hit_resize(rect, origin) {
                 Some(Drag::Resize { id })
-            } else if let Some(pr) = self.hit_port(rect, origin) {
-                Some(Drag::Wire { from: pr, at: None })
             } else if let Some(i) = ui.input(|i| i.modifiers.command).then(|| self.hit_block(rect, origin).is_none())
                 .filter(|b| *b).and_then(|_| self.hit_wire(rect, origin)) {
                 // Ctrl+drag on a line: a branch from its source, as in Simulink (N9)
@@ -6554,6 +6556,14 @@ impl ScapeTab {
                 return false;
             }
             self.cur_mut().connect_to_wire(from.clone(), i, bends)
+        } else if let Some(id) = self.hit_block(rect, p) {
+            // dropped on a block's body: its nearest port that fits, as in Simulink
+            let c = self.to_canvas(rect, p);
+            match wire_route::port_for_drop(self.cur(), from, id, [c.x, c.y]) {
+                Ok(to) if to != *from => self.cur_mut().connect_via(from.clone(), to, bends),
+                Ok(_) => return false,
+                Err(e) => Err(e),
+            }
         } else {
             return false;
         };
@@ -6613,6 +6623,7 @@ impl ScapeTab {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     if ui.small_button("⊞ Arrange").on_hover_text("Lay the blocks out automatically").clicked() {
                         self.cur_mut().auto_layout();
+                        self.dirty = true;
                         self.fit_pending = true;
                     }
                     if ui.small_button("⤢ Fit").on_hover_text("Show the whole diagram  ·  Space (Space+F: the selection)").clicked() {

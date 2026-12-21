@@ -3491,3 +3491,125 @@ fn linearize_from_a_dc_supply_and_not_at_rest() {
     assert_eq!(p["operating_point"], "not_equilibrium");
     assert!(p["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("not an equilibrium (|q̈| = 3.4")), "{}", p["notes"]);
 }
+
+/// Arrange (`Diagram::auto_layout`) on every lab, template, example and gallery model (and the
+/// subsystems inside them): no two blocks (with their names) overlap, and the automatic wires pass no
+/// block, no name and no frame wire (`wire_route::problems`).
+#[test]
+fn arrange_gives_a_clean_drawing() {
+    use kinetuslab::gui::wire_route;
+    fn walk(name: &str, d: &Diagram, out: &mut Vec<String>, n: &mut usize) {
+        let mut d = d.clone();
+        d.auto_layout();
+        *n += 1;
+        let area = |b: &scape::Block| {
+            let (r, l) = (wire_route::block_rect(b), wire_route::label_rect(b));
+            wire_route::R { min: [r.min[0].min(l.min[0]), r.min[1]], max: [r.max[0].max(l.max[0]), l.max[1]] }
+        };
+        for (i, a) in d.blocks.iter().enumerate() {
+            for b in &d.blocks[i + 1..] {
+                let (ra, rb) = (area(a), area(b));
+                if ra.min[0] < rb.max[0] && rb.min[0] < ra.max[0] && ra.min[1] < rb.max[1] && rb.min[1] < ra.max[1] {
+                    out.push(format!("{name}: {} overlaps {}", a.name, b.name));
+                }
+            }
+        }
+        for p in wire_route::problems(&d) {
+            out.push(format!("{name}: {p}"));
+        }
+        for b in &d.blocks {
+            if let BKind::Subsystem { inner, .. } = &b.kind {
+                walk(&format!("{name} / {}", b.name), inner, out, n);
+            }
+        }
+    }
+    let mut bad = vec![];
+    let mut n = 0;
+    let all: Vec<(String, Diagram)> = scape::labs().into_iter().chain(scape::templates()).chain(scape::examples())
+        .map(|(n, d)| (n.to_string(), d))
+        .chain(scape::gallery().into_iter().map(|(n, _, d)| (n.to_string(), d))).collect();
+    for (name, d) in &all {
+        walk(name, d, &mut bad, &mut n);
+    }
+    for b in &bad {
+        eprintln!("{b}");
+    }
+    assert!(bad.is_empty(), "{} problems after Arrange in {n} diagrams", bad.len());
+}
+
+/// The user's example (2026-12-21): a feedback wire drawn bend by bend, one bend to the right of
+/// TF1 level with Sum1's − input, then a click on that input. The last leg into the port is the
+/// program's: it must go around Gain1 and Sum1, not straight through them into Sum1 from behind.
+#[test]
+fn a_drawn_feedback_wire_goes_around_the_blocks() {
+    use kinetuslab::gui::wire_route;
+    let mut d = Diagram::new();
+    let st = d.add_named("Step1", BKind::Step { t0: 1.0, y0: 0.0, y1: 1.0 }, [40.0, 240.0]);
+    let s = d.add_named("Sum1", BKind::Sum { signs: "+-".into() }, [340.0, 200.0]);
+    let g = d.add_named("Gain1", BKind::Gain { k: 1.0 }, [560.0, 190.0]);
+    let tf = d.add_named("TF1", BKind::TransferFcn { num: vec![1.0], den: vec![1.0, 1.0] }, [840.0, 260.0]);
+    let sc = d.add_named("Scope1", BKind::Scope { n: 1 }, [960.0, 60.0]);
+    d.connect(PortRef::new(st, "y"), PortRef::new(s, "in1")).unwrap();
+    d.connect(PortRef::new(s, "y"), PortRef::new(g, "u")).unwrap();
+    d.connect(PortRef::new(g, "y"), PortRef::new(tf, "u")).unwrap();
+    d.connect(PortRef::new(tf, "y"), PortRef::new(sc, "in1")).unwrap();
+    let minus = wire_route::port_pos(&d, &PortRef::new(s, "in2")).unwrap().0;
+    let out = wire_route::port_pos(&d, &PortRef::new(tf, "y")).unwrap().0;
+    let bend = [out[0] + 80.0, minus[1]];
+    d.connect_via(PortRef::new(tf, "y"), PortRef::new(s, "in2"), vec![bend]).unwrap();
+    let i = d.wires.iter().position(|w| w.b.port == "in2").unwrap();
+    let r = wire_route::routes(&d)[i].clone().unwrap();
+    assert!(r.contains(&bend), "the user's bend stays: {r:?}");
+    for (k, seg) in r.windows(2).enumerate() {
+        for b in &d.blocks {
+            let own = (k + 2 == r.len() && b.id == s) || (k == 0 && b.id == tf);
+            let rect = wire_route::block_rect(b).expand(if own { -0.5 } else { 2.0 });
+            assert!(!rect.hit(seg[0], seg[1]), "segment {k} {seg:?} passes {}: {r:?}", b.name);
+        }
+    }
+    // it enters the − input from the left, as the port faces
+    let n = r.len();
+    assert!(r[n - 2][0] < r[n - 1][0], "{r:?}");
+}
+
+/// A wire dropped on a block's body connects to the nearest port that fits, as in Simulink; of a
+/// Sum's inputs only a free one; a block with no such port says so.
+#[test]
+fn a_wire_dropped_on_a_block_finds_its_port() {
+    use kinetuslab::gui::wire_route::{self, port_for_drop};
+    let mut d = Diagram::new();
+    let a = d.add_named("A", BKind::Constant { v: 1.0 }, [0.0, 0.0]);
+    let b = d.add_named("B", BKind::Constant { v: 2.0 }, [0.0, 120.0]);
+    let s = d.add_named("S", BKind::Sum { signs: "+-".into() }, [300.0, 50.0]);
+    let sc = d.add_named("Scope", BKind::Scope { n: 1 }, [500.0, 50.0]);
+    let r = wire_route::block_rect(d.block(s).unwrap());
+    let low = [r.max[0] - 2.0, r.max[1] - 2.0];
+    // near the lower input: in2
+    assert_eq!(port_for_drop(&d, &PortRef::new(a, "y"), s, low).unwrap().port, "in2");
+    d.connect(PortRef::new(a, "y"), PortRef::new(s, "in2")).unwrap();
+    // in2 is taken: the free in1, even near in2
+    assert_eq!(port_for_drop(&d, &PortRef::new(b, "y"), s, low).unwrap().port, "in1");
+    d.connect(PortRef::new(b, "y"), PortRef::new(s, "in1")).unwrap();
+    let e = port_for_drop(&d, &PortRef::new(a, "y"), s, low).unwrap_err();
+    assert!(e.contains("every input of S is connected"), "{e}");
+    // from an input, onto a block: its output
+    assert_eq!(port_for_drop(&d, &PortRef::new(sc, "in1"), s, low).unwrap().port, "y");
+    // a Scope has no output for an input's wire
+    let e = port_for_drop(&d, &PortRef::new(s, "in1"), sc, [510.0, 60.0]).unwrap_err();
+    assert!(e.contains("Scope has no output"), "{e}");
+}
+
+/// Two ports close together (the far input ahead of the output, their 14 px stubs overlapping): the
+/// wire goes straight across and up, not round below both blocks and back up beside itself.
+#[test]
+fn close_ports_ahead_get_a_forward_wire() {
+    use kinetuslab::gui::wire_route;
+    let mut d = Diagram::new();
+    let tf = d.add_named("TF1", BKind::TransferFcn { num: vec![1.0], den: vec![1.0, 1.0] }, [840.0, 260.0]);
+    let sc = d.add_named("Scope1", BKind::Scope { n: 1 }, [960.0, 60.0]);
+    d.connect(PortRef::new(tf, "y"), PortRef::new(sc, "in1")).unwrap();
+    let r = wire_route::routes(&d)[0].clone().unwrap();
+    let (p1, p2) = (r[0], r[r.len() - 1]);
+    assert!(r.iter().all(|q| q[1] <= p1[1].max(p2[1]) + 0.01), "goes below its ends: {r:?}");
+    assert!(r.windows(2).all(|s| s[0][0] <= s[1][0] + 0.01), "doubles back: {r:?}");
+}

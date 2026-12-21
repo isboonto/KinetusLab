@@ -7225,52 +7225,201 @@ pub fn save_file(path: &std::path::Path, name: &str, d: &Diagram) -> std::io::Re
 // =====================================================================================
 
 impl Diagram {
-    /// Arrange the blocks: the mechanism left to right from the World frame (one column per
-    /// connection step), the signal blocks in a row below it.
+    /// Arrange the blocks, in bands from the top: the mechanism left to right from the World frame
+    /// (one column per frame connection; a mechanism with no World starts at a Connection Port or
+    /// its first block), then the circuits the same way from their sources, then the signal blocks
+    /// in layers along the signal flow (sources left, Scopes right; feedback wires run back). Each
+    /// column is as wide as its widest block or name; rows keep room for the names, and the blocks
+    /// of a layer are ordered by where their wires come from, so fewer wires cross.
     pub fn auto_layout(&mut self) {
         for w in self.wires.iter_mut() {
-            (w.x, w.y) = (None, None);
+            w.reset_route();
         }
-        let mut col: HashMap<u32, usize> = HashMap::new();
-        let mut q = VecDeque::new();
-        for b in self.blocks.iter().filter(|b| b.kind == BKind::World) {
-            col.insert(b.id, 0);
-            q.push_back(b.id);
+        let n = self.blocks.len();
+        let idx: HashMap<u32, usize> = self.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+        let kind_of = |w: &Wire| self.port(&w.a).map(|p| p.kind);
+        let mut frame_adj = vec![vec![]; n];
+        let mut elec_adj = vec![vec![]; n];
+        let mut sig: Vec<(usize, usize)> = vec![];
+        for w in &self.wires {
+            let (Some(&a), Some(&b)) = (idx.get(&w.a.block), idx.get(&w.b.block)) else { continue };
+            match kind_of(w) {
+                Some(PortKind::Frame) => { frame_adj[a].push(b); frame_adj[b].push(a); }
+                Some(PortKind::Elec) => { elec_adj[a].push(b); elec_adj[b].push(a); }
+                Some(_) if a != b => sig.push((a, b)),
+                _ => {}
+            }
         }
-        while let Some(id) = q.pop_front() {
-            let c = col[&id];
-            for w in &self.wires {
-                let other = if w.a.block == id { w.b.block } else if w.b.block == id { w.a.block } else { continue };
-                if col.contains_key(&other) {
+        // a band: connected groups over `adj`, each laid out in columns by its distance from a root
+        let mut placed = vec![false; n];
+        let mut bands: Vec<Vec<Vec<usize>>> = vec![]; // band → columns → blocks
+        let band_of = |adj: &Vec<Vec<usize>>, root_first: &dyn Fn(usize) -> u8, placed: &mut Vec<bool>| {
+            let mut roots: Vec<usize> = (0..n).filter(|&i| !placed[i] && !adj[i].is_empty()).collect();
+            roots.sort_by_key(|&i| (root_first(i), i));
+            let mut out = vec![];
+            for r in roots {
+                if placed[r] {
                     continue;
                 }
-                let both_frames = self.port(&w.a).is_some_and(|p| p.kind == PortKind::Frame);
-                if both_frames {
-                    col.insert(other, c + 1);
-                    q.push_back(other);
+                let mut cols: Vec<Vec<usize>> = vec![vec![r]];
+                placed[r] = true;
+                let mut q = VecDeque::from([(r, 0usize)]);
+                while let Some((i, c)) = q.pop_front() {
+                    for &j in &adj[i] {
+                        if !placed[j] {
+                            placed[j] = true;
+                            if cols.len() <= c + 1 {
+                                cols.push(vec![]);
+                            }
+                            cols[c + 1].push(j);
+                            q.push_back((j, c + 1));
+                        }
+                    }
+                }
+                out.push(cols);
+            }
+            out
+        };
+        let kinds: Vec<&BKind> = self.blocks.iter().map(|b| &b.kind).collect();
+        let mech_root = |i: usize| match kinds[i] { BKind::World => 0, BKind::ConnPort { .. } => 1, _ => 2 };
+        for g in band_of(&frame_adj, &mech_root, &mut placed) {
+            bands.push(g);
+        }
+        let elec_root = |i: usize| match kinds[i] {
+            BKind::VoltageSource { .. } | BKind::CurrentSource { .. } => 0,
+            BKind::ConnPort { .. } => 1,
+            BKind::ElecRef => 3,
+            _ => 2,
+        };
+        for g in band_of(&elec_adj, &elec_root, &mut placed) {
+            bands.push(g);
+        }
+        // the signal blocks: layers by the longest path from a source, with the feedback wires
+        // (those closing a loop, found depth first) left out
+        let rest: Vec<usize> = (0..n).filter(|&i| !placed[i]).collect();
+        let mut out_adj = vec![vec![]; n];
+        for &(a, b) in &sig {
+            if !placed[a] && !placed[b] {
+                out_adj[a].push(b);
+            }
+        }
+        let mut state = vec![0u8; n]; // 0 new, 1 on the path, 2 done
+        let mut back: std::collections::HashSet<(usize, usize)> = Default::default();
+        let mut has_in = vec![false; n];
+        for &(a, b) in &sig {
+            if !placed[a] && !placed[b] {
+                has_in[b] = true;
+            }
+        }
+        let starts: Vec<usize> = rest.iter().copied().filter(|&i| !has_in[i]).chain(rest.iter().copied()).collect();
+        for s in starts {
+            if state[s] != 0 {
+                continue;
+            }
+            let mut stack = vec![(s, 0usize)];
+            state[s] = 1;
+            while let Some(&mut (i, ref mut k)) = stack.last_mut() {
+                if *k < out_adj[i].len() {
+                    let j = out_adj[i][*k];
+                    *k += 1;
+                    match state[j] {
+                        0 => { state[j] = 1; stack.push((j, 0)); }
+                        1 => { back.insert((i, j)); }
+                        _ => {}
+                    }
+                } else {
+                    state[i] = 2;
+                    stack.pop();
                 }
             }
         }
-        let mut rows: HashMap<usize, f32> = HashMap::new();
-        let mut max_y: f32 = 60.0;
-        let ids: Vec<u32> = self.blocks.iter().map(|b| b.id).collect();
-        for id in &ids {
-            if let Some(&c) = col.get(id) {
-                let b = self.block_mut(*id).unwrap();
-                let y = rows.entry(c).or_insert(60.0);
-                b.pos = [40.0 + c as f32 * 150.0, *y];
-                *y += b.height() + 40.0;
-                max_y = max_y.max(*y);
+        let mut layer = vec![0usize; n];
+        let mut indeg = vec![0usize; n];
+        for &i in &rest {
+            for &j in &out_adj[i] {
+                if !back.contains(&(i, j)) {
+                    indeg[j] += 1;
+                }
             }
         }
-        let mut x = 40.0;
-        for id in &ids {
-            if col.contains_key(id) {
-                continue;
+        let mut q: VecDeque<usize> = rest.iter().copied().filter(|&i| indeg[i] == 0).collect();
+        while let Some(i) = q.pop_front() {
+            for &j in &out_adj[i] {
+                if back.contains(&(i, j)) {
+                    continue;
+                }
+                layer[j] = layer[j].max(layer[i] + 1);
+                indeg[j] -= 1;
+                if indeg[j] == 0 {
+                    q.push_back(j);
+                }
             }
-            let b = self.block_mut(*id).unwrap();
-            b.pos = [x, max_y + 30.0];
-            x += 140.0;
+        }
+        if !rest.is_empty() {
+            let nl = rest.iter().map(|&i| layer[i]).max().unwrap_or(0) + 1;
+            let mut cols: Vec<Vec<usize>> = vec![vec![]; nl];
+            for &i in &rest {
+                cols[layer[i]].push(i);
+            }
+            // order each layer by the mean row of the blocks its wires come from (then go to)
+            let preds: Vec<Vec<usize>> = (0..n).map(|j| sig.iter().filter(|&&(a, b)| b == j && a != j && !placed[a]).map(|&(a, _)| a).collect()).collect();
+            let succs: Vec<Vec<usize>> = (0..n).map(|i| sig.iter().filter(|&&(a, b)| a == i && b != i && !placed[b]).map(|&(_, b)| b).collect()).collect();
+            for sweep in 0..4 {
+                let mut row = vec![0.0f32; n];
+                for c in &cols {
+                    for (r, &i) in c.iter().enumerate() {
+                        row[i] = r as f32;
+                    }
+                }
+                let down = sweep % 2 == 0;
+                let order: Vec<usize> = if down { (1..nl).collect() } else { (0..nl.saturating_sub(1)).rev().collect() };
+                for l in order {
+                    let key = |i: usize| {
+                        let nb = if down { &preds[i] } else { &succs[i] };
+                        if nb.is_empty() { row[i] } else { nb.iter().map(|&j| row[j]).sum::<f32>() / nb.len() as f32 }
+                    };
+                    let mut c = cols[l].clone();
+                    c.sort_by(|&a, &b| key(a).total_cmp(&key(b)).then(row[a].total_cmp(&row[b])));
+                    cols[l] = c;
+                    for (r, &i) in cols[l].iter().enumerate() {
+                        row[i] = r as f32;
+                    }
+                }
+            }
+            bands.push(cols);
+        }
+        // place the bands one under the other
+        let label_w = |b: &Block| b.name.chars().count() as f32 * 6.6 + 6.0;
+        let label_h = |b: &Block| if matches!(b.kind, BKind::Gain { .. }) { 34.0 } else { 20.0 };
+        let snap = |v: f32| (v / 10.0).round() * 10.0;
+        // a masked subsystem draws its port names outside, beside its ports (left, right)
+        let outside = |b: &Block| -> (f32, f32) {
+            if !matches!(&b.kind, BKind::Subsystem { mask: Some(_), .. }) {
+                return (0.0, 0.0);
+            }
+            let w = |right: bool| b.kind.ports().iter().filter(|p| p.right != (right == b.flip))
+                .map(|p| p.name.chars().count() as f32 * 5.4 + 9.0).fold(0.0f32, f32::max);
+            (w(false), w(true))
+        };
+        let mut top = 40.0f32;
+        for cols in &bands {
+            let mut x = 40.0f32;
+            let mut bottom = top;
+            for c in cols {
+                let (ol, or) = c.iter().map(|&i| outside(&self.blocks[i])).fold((0.0f32, 0.0f32), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+                x += ol;
+                let w = c.iter().map(|&i| self.blocks[i].width().max(label_w(&self.blocks[i]))).fold(0.0f32, f32::max);
+                let mut y = top;
+                for &i in c {
+                    let b = &mut self.blocks[i];
+                    let bw = b.width();
+                    b.pos = [snap(x + (w - bw) / 2.0), snap(y)];
+                    y += b.height() + label_h(b) + 30.0;
+                }
+                bottom = bottom.max(y);
+                x += w + or + 90.0;
+            }
+            top = bottom + 40.0;
         }
     }
 }
