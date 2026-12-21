@@ -2,19 +2,30 @@
     "updates":  [
                     {
                         "part":  "KinetusLab",
-                        "version":  "1.0.0-beta.2",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.2/KinetusLab-1.0.0-beta.2.kinetusupdate",
-                        "sha256":  "a27ba5d7e5f6fbc9980692c8f10151bea482adfd18be8c4f4ce0f464256d87c5",
-                        "size":  8255030,
+                        "version":  "1.0.0-beta.3",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.3/KinetusLab-1.0.0-beta.3.kinetusupdate",
+                        "sha256":  "5212772097fcc6def03228d03a93577e1442c2b01b5c75a84a6e29f8098e9a4e",
+                        "size":  8252561,
                         "requires":  {
                                          "KinetusLab.jl":  "\u003e=1.0.0-beta.1"
                                      },
-                        "notes":  "Wiring fixes: clean Arrange, drawn wires go around blocks, drop a wire on a block to connect"
+                        "notes":  "Help \u003e Sponsor KinetusLab in every window"
+                    },
+                    {
+                        "part":  "Julia Editor",
+                        "version":  "1.0.0-beta.3",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.3/Julia-Editor-1.0.0-beta.3.kinetusupdate",
+                        "sha256":  "519d9ca142dc257c174ffb160e32de85732af538cba3971519b359d23efba2ee",
+                        "size":  4087118,
+                        "requires":  {
+                                         "KinetusLab.jl":  "\u003e=1.0.0-beta.1"
+                                     },
+                        "notes":  "Help \u003e Sponsor KinetusLab in every window"
                     }
                 ],
     "setup":  {
-                  "version":  "1.0.0-beta.2",
-                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.2/KinetusLab-1.0.0-beta.2-Setup.exe",
+                  "version":  "1.0.0-beta.3",
+                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.3/KinetusLab-1.0.0-beta.3-Setup.exe",
                   "notes":  "the full setup (a new Julia or MuJoCo needs it)"
               }
 }
