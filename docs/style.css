@@ -33,12 +33,14 @@ section { margin: 0 auto 56px; }
 @media (max-width: 560px) { .features { grid-template-columns: 1fr; } }
 .features article { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
 .features p { margin: 0; color: var(--muted); font-size: 0.97rem; }
-.gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 22px; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 22px; }
 figcaption { color: var(--muted); font-size: 0.92rem; margin-top: 8px; }
-.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 32px; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 32px; }
 ol { padding-left: 1.2em; }
 .parts { width: 100%; border-collapse: collapse; font-size: 0.97rem; }
 .parts th, .parts td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .parts th { color: var(--muted); font-weight: 600; }
 footer { border-top: 1px solid var(--line); padding: 20px 0 36px; color: var(--muted); font-size: 0.9rem; }
 @media (max-width: 600px) { h1 { font-size: 1.9rem; } }
+.parts td { overflow-wrap: anywhere; }
+@media (max-width: 600px) { .parts th, .parts td { padding: 6px 4px; font-size: 0.9rem; } }

@@ -10,6 +10,8 @@ package drive the same models from Julia.
   (Windows 10/11 x64; the setup includes Julia, so nothing else needs installing)
 * **Releases:** <https://github.com/isboonto/KinetusLab/releases>
 * **Julia package:** <https://github.com/isboonto/KinetusLab.jl>
+* **Support:** KinetusLab is free; if it helps your course, you can support it through
+  [GitHub Sponsors](https://github.com/sponsors/isboonto).
 * **Licence:** code MIT, teaching material CC BY 4.0 (see `LICENSE` and `LICENSE-docs.md`). Author: Sudchai Boonto.
 
 KinetusLab is not part of the MuJoCo project; it is powered by the MuJoCo physics engine (Apache 2.0).
