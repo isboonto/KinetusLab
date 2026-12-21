@@ -100,7 +100,9 @@ and are updated one at a time without the setup: an update file (`<part>-<versio
 powershell -ExecutionPolicy Bypass -File installer\build_updates.ps1 -Notes "What changed"
 ```
 
-It writes `dist\updates\` with the three files (`-Parts` picks some), `updates.json` (each file's version, size and
+It writes `dist\updates\` with the three files (`-Parts` picks some; for two parts call it with `-Command`, as
+`powershell -Command "& '.\installer\build_updates.ps1' -Parts 'KinetusLab','Julia Editor'"`, since `-File` passes them
+as one name; first move the files of an earlier release out of `dist\updates\`, or `updates.json` lists them too), `updates.json` (each file's version, size and
 SHA-256, and the full setup) and a copy of the setup. Put that folder on the update source, an https address or a
 shared lab folder, and write its address in `installer\update_source.txt` before building the setup (students can also
 type it in the Updates window). The public releases use the website as the update source
