@@ -436,14 +436,29 @@ it shows (all of it on hover); a click opens the model.
 
 **Arduino (Connected IO)** (Arduino library, magenta; as Simulink's Arduino support package in Connected IO mode). The
 model runs on the PC while its Arduino blocks read and write a real board over USB:
-- **Analog Input** gives `analogRead`, 0 … 1023 for 0 … 5 V on A0 … A5.
+- **Analog Input** gives `analogRead`, 0 … 1023 for 0 … 5 V on A0 … A5 (A0 … A15 on a Mega 2560).
 - **Digital Input** gives 0 or 1.
-- **Encoder** gives the counts of a quadrature encoder, with channel A on pin 2 or 3. It counts 4 per line, or 2 when
-  channel B is not on the other interrupt pin, and starts at 0 with the run.
+- **Encoder** gives the counts of a quadrature encoder, with channel A on an interrupt pin (2 or 3; also
+  18 … 21 on a Mega). It counts 4 per line, or 2 when channel B is not on an interrupt pin, and starts at 0 with the run.
+- **IMU** gives one axis of an MPU6050 motion sensor on SDA and SCL: an acceleration [m/s²] or an angular rate [rad/s].
 - **Digital Output** sets its pin HIGH when the input is ≥ 0.5.
 - **PWM** sets a duty 0 … 255 on a ~ pin; the input is rounded and limited.
+- **Motor Driver** drives a DC motor both ways through a driver with two inputs (DRV8833, as on the MinSeg). Its input
+  is the motor voltage [V], limited to ± the supply voltage.
 
-Units are raw counts, as in Simulink: a Gain turns them into volts or radians (5/1023, 2π/(4·lines)).
+The pins, PWM and encoder blocks use raw counts, as in Simulink: a Gain turns them into volts or radians (5/1023,
+2π/(4·lines)). The pins offered are the Uno's, or the Mega's when *Model settings ▸ Arduino ▸ Board* is the Mega 2560.
+
+**MinSeg kits with a Mega 2560** (pins from the maker's pinout sheets). On a real MinSegMega V4 the
+connection, the motion sensor and the motor test work; balancing does not yet (below), and the M2V5 is not tried:
+
+| Kit | Motor 1 (A, B) | Encoder 1 (A, B) | Motion sensor |
+|---|---|---|---|
+| MinSegMega (V3 sheet, which the V4 page links to) | 44, 45 | 19, 18 | SDA, SCL |
+| MinSegShield M2V5 | 7, 6 | 2, 3 | SDA, SCL |
+
+The encoder of motor 2 (D11/D12 on the M2V5) cannot be counted yet: its pins have no external interrupt. Start with the
+kit's *test the motor, encoder and IMU* example, which shows whether the counts rise with a positive voltage.
 
 **⚡ Build & run** (toolbar, shown for a model with Arduino blocks) does it all in one press: it checks the board, builds
 and uploads the KinetusLab IO sketch if the board does not have it (this replaces the sketch on the board), then runs the
@@ -476,11 +491,12 @@ How a run works:
   late the samples were.
 - **Safety:** every output is switched off when a run ends, is stopped, or the board stops answering (the run then
   ends with the cable message). The sketch switches its outputs off by itself after 250 ms without a frame (a
-  crashed PC, an unplugged cable).
+  crashed PC, an unplugged cable). With a sample time Ts longer than that the PC keeps in touch between the samples,
+  so the outputs hold.
 - Pins are checked before a run: a PWM on a pin without PWM, or an output or encoder pin that another block also
   uses, is an error.
 
-Four examples are in *New ▸ New model or example ▸ Arduino (Connected IO)*:
+Nine examples are in *New ▸ New model or example ▸ Arduino (Connected IO)*:
 - **Blink an LED and read a knob**: the board's LED on D13 blinks at 1 Hz, and A0 is shown in volts. It needs only
   the board (and a potentiometer on A0, if you have one).
 - **Dim an LED with a knob (PWM)**: a potentiometer on A0 sets the brightness of an LED on ~9 (with a 220 Ω resistor).
@@ -489,6 +505,14 @@ Four examples are in *New ▸ New model or example ▸ Arduino (Connected IO)*:
 - **DC motor speed control (PI, encoder)**: a PI controller drives the PWM on ~9 and holds the speed at 15 rad/s,
   measured with an encoder on D2/D3 through a filtered derivative. It needs a motor driver; its card gives the
   wiring and how to set ToRad and the gains for your motor.
+- **MinSegMega** and **MinSeg M2V5: test the motor, encoder and IMU**: ±2 V on motor 1, the counts, and the sensor's six signals.
+- **MinSegMega: wheel speed control (PI)**: holds 5 rad/s with the motor voltage; measure the counts per turn first.
+- **MinSegMega: balance, simulated** (experimental): state feedback on the wheel's angle and speed, the tilt and the tilt rate, on a
+  MuJoCo model of the robot with its 6 AA batteries (estimated values; put yours in Model settings).
+- **MinSegMega: balance the real robot** (experimental: a real robot fell within about 1 s in the first tries): the same gains on the board, with the tilt from the gyro and the accelerometer.
+  Set `counts`, `bias`, `dir` and `lean` in Model settings first, as its card says: `lean` is the tilt at which the robot
+  balances, which is not 0 when the batteries sit behind the board, and 0.1 rad of error makes it fall. It stops when the robot falls or rolls
+  25 rad. The gains hold up the simulated robot of `tests/arduino.rs`, not yet a real one: keep your hands around it.
 
 Arduino blocks need the board, so a model with them runs only from ▶ Run. Analyses that simulate the model (linear
 model, design helpers) and the Julia export say so instead.
@@ -496,7 +520,8 @@ model, design helpers) and the Julia export say so instead.
 The protocol, framed with a checksum, is in `src/arduino.rs`. A pretend board with a DC motor on it (`FakeBoard`;
 the hook `MUJOCO_LAB_FAKE_ARDUINO=1`) runs the tests and screenshots without hardware; `MUJOCO_LAB_BOARD_STATE=nosketch`
 (none, missing, busy, trouble, noide, old, ready) shows a board state. The sketch compiles for the
-Uno (4.2 kB), Nano, Mega 2560 and UNO R4 WiFi/Minima.
+Uno (7.3 kB), Mega 2560 (9.2 kB) and UNO R4 WiFi. Protocol 2 (motors and the motion sensor): a board with an older
+sketch needs the new one, which ⚡ Build & run uploads.
 
 **Electrical circuits** (Electrical library, as Simscape Electrical). Resistor, Capacitor, Inductor, Electrical
 Reference (ground), Voltage and Current Source (*Value from*: its input, a signal, as Simscape's Controlled
@@ -592,9 +617,15 @@ the replay, and live during an Arduino run); **To File** writes its input to a C
 unsaved model; Simulink's writes a MAT-file); **To Workspace** puts its input into Julia Editor's workspace after
 each run as `simout.time` and `simout.data` (as Simulink's timeseries `.Time`, `.Data`): KinetusLab writes
 `<model>_workspace.jl` and a CSV file per variable in the Julia scripts folder, and Julia Editor runs it (it is started
-if needed; when it is busy, run the script yourself). Two blocks cannot write the same file or variable, a To Workspace
-name must be a Julia variable name, and sinks stay out of the analyses and the Julia export, as the Scope does.
-`tests/sinks.rs` checks them (and the generated script was run in Julia).
+if needed; when it is busy, the variables follow as soon as it is free). In a model with a Julia Function block, which
+runs in Julia, the Displays follow the run and the files and variables are written when it ends (at most about 2000
+samples). Two blocks cannot write the same file or variable (`out`, `Out.csv` and `./out.csv` are one file; `Y` and `y`
+are two variables), and a To Workspace name must be a Julia variable name: one that hides a Julia function, such as
+`length`, gives a warning. Sinks stay out of the analyses, as the Scope does.
+`tests/sinks.rs` checks them, and runs the generated script in Julia.
+
+**Stop Simulation** ends the run when |u| is above its limit (0: any input that is not zero, as Simulink's); on an
+Arduino run every output is switched off. A model with a Julia Function block runs in Julia, which leaves it out.
 
 **Design helpers:** the State Feedback block shows on the canvas which signal is wired to each x input (the gains
 follow that order), and its *⚙ Design K (LQR)…* panel linearises the model (exactly, as the Linearisation page,
@@ -1271,7 +1302,8 @@ log/exp, polynomial roots, `ss2tf` and the TeX parser (every built-in equation m
 - Arduino blocks inside a subsystem, the live buffer and the file round trip;
 - real-time pacing, and rounding Ts to a multiple of h.
 - the two Arduino examples do what their cards say (the LED blinks at 1 Hz; the motor reaches 15 rad/s with about
-  5 % overshoot and a duty near 128).
+  5 % overshoot and a duty near 128);
+- the motor block's volts both ways, the motion sensor's units, the Mega's pins and the MinSeg examples.
 
 The unit tests in `src/arduino.rs` cover the framing (noise, false starts and bad checksums) and the output limits.
 `tests/scape_julia.rs` runs fifteen Builder models (PID, MPC, LQR, relay and lead-lag loops, examples and labs, the

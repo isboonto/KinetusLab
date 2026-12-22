@@ -321,6 +321,12 @@ pub enum BKind {
     /// To Workspace (as Simulink's): after each run, its input is in Julia Editor's workspace as
     /// `var.time` and `var.data` (see [`workspace_script`])
     ToWorkspace { var: String },
+    /// Stop Simulation (as Simulink's, with a limit): ends the run when |u| > `limit` (0: any non-zero
+    /// input). On an Arduino run every output is switched off
+    StopSim {
+        #[serde(default, skip_serializing_if = "is_zero")]
+        limit: f64,
+    },
     // --- electrical (Dyad gaps 1–2; see [`crate::circuit`]): terminals p, n wired acausally ---
     /// resistance r [Ω]
     Resistor { r: f64 },
@@ -365,6 +371,11 @@ pub enum BKind {
     ArduinoPwm { pin: u8 },
     /// Encoder: the counts of a quadrature encoder on pins `pin_a` (an interrupt pin) and `pin_b`
     ArduinoEncoder { pin_a: u8, pin_b: u8 },
+    /// Motor Driver: a DC motor on an H-bridge with two PWM inputs (DRV8833, as on the MinSeg): the input
+    /// is the motor voltage [V], limited to ± the `supply` voltage; positive drives pin A high
+    ArduinoMotor { pin_a: u8, pin_b: u8, supply: f64 },
+    /// IMU: one axis of a motion sensor (MPU6050) on SDA and SCL, in m/s² or rad/s
+    ArduinoImu { signal: crate::arduino::ImuSignal },
     // --- subsystems ---
     /// a group of blocks shown as one block; its ports are the Inport, Outport and Connection Port
     /// blocks inside it (top to bottom). Simulation expands it in place ([`Diagram::flatten`]).
@@ -451,9 +462,9 @@ pub struct StateMpcSpec {
 pub enum BType {
     World, Transform, Solid, Revolute, Prismatic, Spherical, Free, SpringDamper, Force, Sensor,
     Constant, Step, Sine, Ramp, SigGen, Gain, Sum, Pid, Integrator, TransferFcn, Saturation, Scope,
-    Relay, LeadLag, StateFeedback, Mpc, StateMpc, JuliaFcn, Display, ToFile, ToWorkspace,
+    Relay, LeadLag, StateFeedback, Mpc, StateMpc, JuliaFcn, Display, ToFile, ToWorkspace, StopSim,
     Resistor, Capacitor, Inductor, VoltageSource, CurrentSource, ElecRef, VoltageSensor, CurrentSensor, EmConverter,
-    AnalogIn, DigitalIn, DigitalOut, Pwm, Encoder,
+    AnalogIn, DigitalIn, DigitalOut, Pwm, Encoder, MotorDriver, Imu,
     Subsystem, Inport, Outport, ConnPort,
 }
 
@@ -466,12 +477,12 @@ pub const LIBRARY: &[(&str, &[BType])] = &[
     ("Sources", &[BType::Constant, BType::Step, BType::Sine, BType::Ramp, BType::SigGen]),
     ("Math", &[BType::Sum, BType::Gain, BType::Integrator, BType::TransferFcn, BType::Saturation]),
     ("Controllers", &[BType::Pid, BType::LeadLag, BType::StateFeedback, BType::Mpc, BType::StateMpc, BType::Relay, BType::JuliaFcn]),
-    ("Sinks", &[BType::Scope, BType::Display, BType::ToFile, BType::ToWorkspace]),
+    ("Sinks", &[BType::Scope, BType::Display, BType::ToFile, BType::ToWorkspace, BType::StopSim]),
     ("Electrical Elements", &[BType::Resistor, BType::Capacitor, BType::Inductor, BType::ElecRef]),
     ("Electrical Sources", &[BType::VoltageSource, BType::CurrentSource]),
     ("Electrical Sensors", &[BType::VoltageSensor, BType::CurrentSensor]),
     ("Electromechanical", &[BType::EmConverter]),
-    ("Arduino I/O", &[BType::AnalogIn, BType::DigitalIn, BType::Encoder, BType::DigitalOut, BType::Pwm]),
+    ("Arduino I/O", &[BType::AnalogIn, BType::DigitalIn, BType::Encoder, BType::Imu, BType::DigitalOut, BType::Pwm, BType::MotorDriver]),
     ("Subsystems", &[BType::Subsystem, BType::Inport, BType::Outport, BType::ConnPort]),
 ];
 
@@ -533,6 +544,7 @@ impl BType {
             BType::Display => "Display",
             BType::ToFile => "To File",
             BType::ToWorkspace => "To Workspace",
+            BType::StopSim => "Stop Simulation",
             BType::Resistor => "Resistor",
             BType::Capacitor => "Capacitor",
             BType::Inductor => "Inductor",
@@ -547,6 +559,8 @@ impl BType {
             BType::DigitalOut => "Digital Output",
             BType::Pwm => "PWM",
             BType::Encoder => "Encoder",
+            BType::MotorDriver => "Motor Driver",
+            BType::Imu => "IMU (MPU6050)",
             BType::Subsystem => "Subsystem",
             BType::Inport => "Inport",
             BType::Outport => "Outport",
@@ -586,6 +600,7 @@ impl BType {
             BType::Display => "Display",
             BType::ToFile => "ToFile",
             BType::ToWorkspace => "ToWorkspace",
+            BType::StopSim => "Stop",
             BType::Resistor => "R",
             BType::Capacitor => "C",
             BType::Inductor => "L",
@@ -600,6 +615,8 @@ impl BType {
             BType::DigitalOut => "DigitalOut",
             BType::Pwm => "PWM",
             BType::Encoder => "Encoder",
+            BType::MotorDriver => "MotorDriver",
+            BType::Imu => "IMU",
             BType::Subsystem => "Subsystem",
             BType::Inport => "In",
             BType::Outport => "Out",
@@ -642,6 +659,7 @@ impl BType {
             BType::Scope => "Plots its inputs after ▶ Run.",
             BType::Display => "Shows its input's value on the block: the last value of a run, and live while a model runs on an Arduino.",
             BType::ToFile => "Writes its input to a CSV file (columns t and the signal) after each run, as Simulink's To File (which writes a MAT-file).",
+            BType::StopSim => "Ends the run when the size of its input is above a limit, as Simulink's Stop Simulation; on an Arduino run every output is switched off.",
             BType::ToWorkspace => "Puts its input into Julia Editor's workspace after each run, as Simulink's To Workspace: var.time and var.data.",
             BType::Resistor => "An ideal resistor: v = R·i (v = v(p) − v(n), i from p through it to n).",
             BType::Capacitor => "An ideal capacitor: i = C·dv/dt, starting at its initial voltage.",
@@ -658,7 +676,9 @@ impl BType {
             BType::DigitalOut => "Arduino: sets a digital pin HIGH when its input is ≥ 0.5, else LOW (as Simulink's Arduino Digital Output).",
             BType::Pwm => "Arduino: PWM on a ~ pin, duty 0 … 255 from its input (rounded and limited; as Simulink's Arduino PWM). \
                            Drive a motor through a driver board, never straight from the pin.",
-            BType::Encoder => "Arduino: counts a quadrature encoder on two pins (channel A on pin 2 or 3), 4 counts per line (as Simulink's Arduino Encoder).",
+            BType::Encoder => "Arduino: counts a quadrature encoder on two pins (channel A on an interrupt pin), 4 counts per line (as Simulink's Arduino Encoder).",
+            BType::MotorDriver => "Arduino: drives a DC motor both ways through an H-bridge with two inputs (DRV8833, as on the MinSeg). The input is the motor voltage [V].",
+            BType::Imu => "Arduino: one axis of an MPU6050 motion sensor (on SDA and SCL): acceleration [m/s²] or angular rate [rad/s].",
             BType::Subsystem => "A group of blocks shown as one block. Double-click it to open it in a tab; its Inport, Outport and Connection Port blocks are its ports. Make one from a selection with ⧉ Group (Ctrl+G).",
             BType::Inport => "Inside a subsystem: a signal coming in. It appears as an input port on the subsystem block.",
             BType::Outport => "Inside a subsystem: a signal going out. It appears as an output port on the subsystem block.",
@@ -669,14 +689,15 @@ impl BType {
         matches!(self, BType::World | BType::Transform | BType::Solid | BType::Revolute | BType::Prismatic
             | BType::Spherical | BType::Free | BType::SpringDamper | BType::Force | BType::Sensor | BType::ConnPort)
     }
-    /// A sink: it takes signals and gives none (Scope, Display, To File, To Workspace). Sinks are not
+    /// A sink: it takes signals and gives none (Scope, Display, To File, To Workspace, Stop Simulation). Sinks are not
     /// part of the controller: the analyses and the Julia export leave them out.
     pub fn is_sink(self) -> bool {
-        matches!(self, BType::Scope | BType::Display | BType::ToFile | BType::ToWorkspace)
+        matches!(self, BType::Scope | BType::Display | BType::ToFile | BType::ToWorkspace | BType::StopSim)
     }
     /// A block of the Arduino library: it reads or writes a real board's pin.
     pub fn is_arduino(self) -> bool {
-        matches!(self, BType::AnalogIn | BType::DigitalIn | BType::DigitalOut | BType::Pwm | BType::Encoder)
+        matches!(self, BType::AnalogIn | BType::DigitalIn | BType::DigitalOut | BType::Pwm | BType::Encoder
+            | BType::MotorDriver | BType::Imu)
     }
     /// A block of the Electrical library (its terminals join into circuit nodes).
     pub fn is_electrical(self) -> bool {
@@ -721,6 +742,7 @@ impl BType {
             BType::Display => BKind::Display { digits: 4 },
             BType::ToFile => BKind::ToFile { file: "untitled.csv".into() },
             BType::ToWorkspace => BKind::ToWorkspace { var: "simout".into() },
+            BType::StopSim => BKind::StopSim { limit: 0.0 },
             BType::Resistor => BKind::Resistor { r: 1000.0 },
             BType::Capacitor => BKind::Capacitor { c: 1e-3, v0: 0.0 },
             BType::Inductor => BKind::Inductor { l: 0.01, i0: 0.0 },
@@ -735,6 +757,8 @@ impl BType {
             BType::DigitalOut => BKind::ArduinoDigitalOut { pin: 13 },
             BType::Pwm => BKind::ArduinoPwm { pin: 9 },
             BType::Encoder => BKind::ArduinoEncoder { pin_a: 2, pin_b: 3 },
+            BType::MotorDriver => BKind::ArduinoMotor { pin_a: 5, pin_b: 6, supply: 5.0 },
+            BType::Imu => BKind::ArduinoImu { signal: Default::default() },
             BType::Subsystem => {
                 // like Simulink's: In1 → Out1
                 let mut inner = Diagram::default();
@@ -784,6 +808,7 @@ impl BKind {
             BKind::Display { .. } => BType::Display,
             BKind::ToFile { .. } => BType::ToFile,
             BKind::ToWorkspace { .. } => BType::ToWorkspace,
+            BKind::StopSim { .. } => BType::StopSim,
             BKind::Resistor { .. } => BType::Resistor,
             BKind::Capacitor { .. } => BType::Capacitor,
             BKind::Inductor { .. } => BType::Inductor,
@@ -798,6 +823,8 @@ impl BKind {
             BKind::ArduinoDigitalOut { .. } => BType::DigitalOut,
             BKind::ArduinoPwm { .. } => BType::Pwm,
             BKind::ArduinoEncoder { .. } => BType::Encoder,
+            BKind::ArduinoMotor { .. } => BType::MotorDriver,
+            BKind::ArduinoImu { .. } => BType::Imu,
             BKind::Subsystem { .. } => BType::Subsystem,
             BKind::Inport => BType::Inport,
             BKind::Outport => BType::Outport,
@@ -924,7 +951,7 @@ impl BKind {
                     v.push(port(&format!("in{}", i + 1), In, false, ""));
                 }
             }
-            BKind::Display { .. } | BKind::ToFile { .. } | BKind::ToWorkspace { .. } => v.push(port("u", In, false, "")),
+            BKind::Display { .. } | BKind::ToFile { .. } | BKind::ToWorkspace { .. } | BKind::StopSim { .. } => v.push(port("u", In, false, "")),
             BKind::Resistor { .. } | BKind::Capacitor { .. } | BKind::Inductor { .. } => {
                 v.push(port("p", Elec, false, ""));
                 v.push(port("n", Elec, true, ""));
@@ -954,8 +981,9 @@ impl BKind {
                 v.push(port("w", In, false, "rad/s"));
                 v.push(port("t", Out, true, "N·m"));
             }
-            BKind::ArduinoAnalogIn { .. } | BKind::ArduinoDigitalIn { .. } | BKind::ArduinoEncoder { .. } => v.push(port("y", Out, true, "")),
-            BKind::ArduinoDigitalOut { .. } | BKind::ArduinoPwm { .. } => v.push(port("u", In, false, "")),
+            BKind::ArduinoAnalogIn { .. } | BKind::ArduinoDigitalIn { .. } | BKind::ArduinoEncoder { .. }
+            | BKind::ArduinoImu { .. } => v.push(port("y", Out, true, "")),
+            BKind::ArduinoDigitalOut { .. } | BKind::ArduinoPwm { .. } | BKind::ArduinoMotor { .. } => v.push(port("u", In, false, "")),
             BKind::Subsystem { inner, .. } => {
                 for b in inner.port_blocks() {
                     v.push(match b.kind {
@@ -1377,7 +1405,7 @@ impl ArduinoCfg {
         *self == ArduinoCfg::default()
     }
     /// The shortest sample time the Arduino blocks take [s]: a sample is a read and a write over USB
-    /// at 115200 baud, about 2 … 4 ms.
+    /// at 115200 baud, about 2 … 4 ms (reading seven inputs of a MinSegMega takes 6 ms, up to 8.6 ms).
     pub const MIN_TS: f64 = 0.005;
 }
 
@@ -2336,6 +2364,7 @@ pub fn mask_fields(kind: &BKind) -> Vec<FieldInfo> {
             v.extend((0..den.len()).map(|i| f(&format!("den[{i}]"), &format!("Denominator coefficient {}", i + 1), "")));
             v
         }
+        BKind::StopSim { .. } => vec![f("limit", "Limit", "")],
         BKind::Saturation { .. } => vec![f("lo", "Lower limit", ""), f("hi", "Upper limit", "")],
         BKind::Relay { .. } => vec![f("on", "Switch-on point", ""), f("off", "Switch-off point", ""), f("y_on", "Output when on", ""),
                                     f("y_off", "Output when off", "")],
@@ -2344,6 +2373,7 @@ pub fn mask_fields(kind: &BKind) -> Vec<FieldInfo> {
         BKind::Capacitor { .. } => vec![f("c", "Capacitance", "F"), f("v0", "Initial voltage", "V")],
         BKind::Inductor { .. } => vec![f("l", "Inductance", "H"), f("i0", "Initial current", "A")],
         BKind::EmConverter { .. } => vec![f("k", "Constant K", "V·s/rad")],
+        BKind::ArduinoMotor { .. } => vec![f("supply", "Supply voltage", "V")],
         BKind::StateFeedback { k, .. } => {
             let mut v = vec![f("nbar", "Reference gain N", "")];
             v.extend((0..k.len()).map(|i| f(&format!("k[{i}]"), &format!("Gain k{}", i + 1), "")));
@@ -3771,8 +3801,10 @@ pub struct SimOut {
     pub scopes: Vec<ScopeData>,
     pub warnings: Vec<Issue>,
     pub xml: String,
-    /// the run was stopped (■ Stop) at this time
+    /// the run was stopped (■ Stop, or a Stop Simulation block) at this time
     pub stopped_at: Option<f64>,
+    /// the Stop Simulation block that ended the run, and why: "Fallen: |u| went above 0.6"
+    pub stopped_by: Option<String>,
     /// the simulation blew up (non-finite state or block signal, or MuJoCo reset it) after this time
     pub unstable_at: Option<f64>,
     /// MuJoCo ignored a non-finite or huge control at this time (mjWARN_BADCTRL); unstable_at too
@@ -3824,9 +3856,11 @@ pub fn fmt_digits(v: f64, digits: u8) -> String {
     if v == 0.0 {
         return "0".into();
     }
-    let e = v.abs().log10().floor() as i32;
+    // the exponent after rounding: 9.9996 with 4 digits is 10.00, not 10.000
+    let sci = format!("{:.*e}", (d - 1) as usize, v);
+    let e: i32 = sci.rsplit('e').next().and_then(|x| x.parse().ok()).unwrap_or(0);
     if !(-4..9).contains(&e) {
-        return format!("{:.*e}", (d - 1) as usize, v);
+        return sci;
     }
     format!("{:.*}", (d - 1 - e).max(0) as usize, v)
 }
@@ -3835,7 +3869,7 @@ pub fn fmt_digits(v: f64, digits: u8) -> String {
 pub fn julia_var_ok(v: &str) -> Result<(), String> {
     const KEYWORDS: &[&str] = &["begin", "while", "if", "for", "try", "return", "break", "continue", "function", "macro",
         "quote", "let", "local", "global", "const", "do", "struct", "module", "baremodule", "using", "import", "export",
-        "end", "else", "elseif", "catch", "finally", "true", "false", "abstract", "mutable", "primitive", "type"];
+        "end", "else", "elseif", "catch", "finally", "true", "false"];
     let ok = v.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !ok {
@@ -3844,17 +3878,44 @@ pub fn julia_var_ok(v: &str) -> Result<(), String> {
     if KEYWORDS.contains(&v) {
         return Err(format!("'{v}' is a Julia keyword: choose another variable name"));
     }
+    // Julia cannot read a name of underscores only; the others are the modules everything comes from
+    if v.chars().all(|c| c == '_') || ["Base", "Core", "Main"].contains(&v) {
+        return Err(format!("'{v}' has a special meaning in Julia: choose another variable name"));
+    }
     Ok(())
 }
 
-/// Where a To File block's `file` goes: as given when absolute, else in `dir`; ".csv" is added to a
-/// name without an extension.
+/// Does `v` hide a Julia function students use? The variable still works (the script says `Base.…`), but
+/// `length(x)` no longer does after it.
+pub fn julia_hides(v: &str) -> bool {
+    ["abs", "all", "any", "atan", "collect", "cos", "diff", "display", "eachline", "exp", "extrema", "filter", "findfirst", "first",
+     "include", "last", "length", "lines", "log", "map", "max", "maximum", "min", "minimum", "ones", "parse", "pi", "plot",
+     "print", "println", "push", "range", "read", "round", "sin", "size", "split", "sqrt", "step", "sum", "tan", "zeros",
+     "Float64", "Int", "String", "Vector", "Matrix"].contains(&v)
+}
+
+/// Where a To File block's `file` goes: as given when absolute, else in `dir`. ".csv" is added to a name
+/// without an extension; the "5" of "run1.5" is not one (an extension starts with a letter).
 pub fn sink_file_path(file: &str, dir: &std::path::Path) -> std::path::PathBuf {
-    let mut p = std::path::PathBuf::from(file.trim());
-    if p.extension().is_none() {
-        p.set_extension("csv");
-    }
+    let f = file.trim().trim_end_matches('.');
+    let has_ext = std::path::Path::new(f).extension().and_then(|e| e.to_str())
+        .is_some_and(|e| e.starts_with(|c: char| c.is_ascii_alphabetic()) && e.chars().all(|c| c.is_ascii_alphanumeric()));
+    let p = std::path::PathBuf::from(if has_ext { f.to_string() } else { format!("{f}.csv") });
     if p.is_absolute() { p } else { dir.join(p) }
+}
+
+/// The same text for every way to write one file: "out", "Out.csv", "./out.csv", "a/../out.csv".
+fn file_key(p: &std::path::Path) -> String {
+    use std::path::Component as C;
+    let mut v: Vec<String> = vec![];
+    for c in p.components() {
+        match c {
+            C::CurDir => {}
+            C::ParentDir if v.last().is_some_and(|l| l != "..") => { v.pop(); }
+            c => v.push(c.as_os_str().to_string_lossy().to_lowercase()),
+        }
+    }
+    v.join("/")
 }
 
 /// The CSV text of one sink: a header `t,<signal>` and one row per time.
@@ -3870,8 +3931,15 @@ fn sink_csv(t: &[f64], sk: &SinkData) -> String {
 /// After a run: write each To File block's signal to its CSV file (a relative name in `dir`). One
 /// line per block for the status bar: "untitled.csv: 2001 rows" or what went wrong.
 pub fn write_sink_files(out: &SimOut, dir: &std::path::Path) -> Vec<(bool, String)> {
+    let mut written: Vec<(String, &str)> = vec![];
     out.sinks.iter().filter(|s| s.kind == Some(BType::ToFile)).map(|sk| {
         let p = sink_file_path(&sk.target, dir);
+        // a full path can name the file another block writes by its short name
+        let key = file_key(&p);
+        if let Some((_, o)) = written.iter().find(|(k, _)| *k == key) {
+            return (false, format!("{} was not written: {o} writes the same file, {}", sk.name, p.display()));
+        }
+        written.push((key, &sk.name));
         match std::fs::write(&p, sink_csv(&out.t, sk)) {
             Ok(()) => (true, format!("{} wrote {} ({} rows)", sk.name, p.display(), sk.values.len())),
             Err(e) => (false, format!("{} could not write {}: {e}", sk.name, p.display())),
@@ -3889,13 +3957,18 @@ pub fn workspace_script(out: &SimOut, dir: &std::path::Path, model: &str) -> Res
     }
     let mut jl = format!("# KinetusLab: the To Workspace blocks of '{model}', written after its run.\n\
                           # Each variable has .time [s] and .data (as Simulink's timeseries .Time and .Data).\n");
+    let mut files: Vec<String> = vec![];
     for sk in &ws {
-        let csv = dir.join(format!("{model}_{}.csv", sk.target));
+        // Y and y are two variables, but one file name on Windows: the second gets a number
+        let low = sk.target.to_lowercase();
+        let n = files.iter().filter(|f| **f == low).count();
+        files.push(low);
+        let csv = dir.join(if n == 0 { format!("{model}_{}.csv", sk.target) } else { format!("{model}_{}.{}.csv", sk.target, n + 1) });
         std::fs::write(&csv, sink_csv(&out.t, sk)).map_err(|e| format!("could not write {}: {e}", csv.display()))?;
         let unit = if sk.unit.is_empty() { String::new() } else { format!(" [{}]", sk.unit) };
-        jl.push_str(&format!("{v} = let rows = [parse.(Float64, split(l, ',')) for l in Iterators.drop(eachline(raw\"{f}\"), 1)]\n    \
-                              (time = first.(rows), data = last.(rows), signal = \"{sig}{unit}\")\nend\n\
-                              println(\"{v}: \", {sig:?}, \"{unit}, \", length({v}.time), \" samples, t = \", first({v}.time), \" … \", last({v}.time), \" s\")\n",
+        jl.push_str(&format!("{v} = let rows = [Base.parse.(Base.Float64, Base.split(l, ',')) for l in Base.Iterators.drop(Base.eachline(raw\"{f}\"), 1)]\n    \
+                              (time = Base.first.(rows), data = Base.last.(rows), signal = \"{sig}{unit}\")\nend\n\
+                              Base.println(\"{v}: \", {sig:?}, \"{unit}, \", Base.length({v}.time), \" samples, t = \", Base.first({v}.time), \" … \", Base.last({v}.time), \" s\")\n",
                              v = sk.target, f = csv.display(), sig = sk.signal));
     }
     let path = dir.join(format!("{model}_workspace.jl"));
@@ -3916,6 +3989,8 @@ pub struct HwRun<'a> {
 /// A run with Arduino blocks so far ([`HwRun::live`]): its samples and its latest pose.
 #[derive(Clone, Debug, Default)]
 pub struct Live {
+    /// the board is set up and the run has begun
+    pub started: bool,
     pub t: Vec<f64>,
     pub scopes: Vec<ScopeData>,
     /// each Display, To File and To Workspace block with its latest value only (`path`: the block in the
@@ -4666,19 +4741,51 @@ impl BKind {
             BKind::StateFeedback { k, .. } if k.is_empty() => Err("give at least one gain".into()),
             BKind::Mpc(m) => mpc_design(m, dt).map(|_| ()),
             BKind::StateMpc(m) => smpc_design(m, dt).map(|_| ()),
-            BKind::ArduinoAnalogIn { pin } if !crate::arduino::uno::ANALOG.contains(pin) =>
-                Err(format!("A{pin} is not an analog input of an Uno: use A0 … A5")),
-            BKind::ArduinoDigitalIn { pin } | BKind::ArduinoDigitalOut { pin } if !crate::arduino::uno::DIGITAL.contains(pin) =>
-                Err(format!("pin {pin} cannot be used: use digital pins 2 … 13 (0 and 1 carry the USB serial)")),
-            BKind::ArduinoPwm { pin } if !crate::arduino::uno::PWM.contains(pin) =>
-                Err(format!("pin {pin} has no PWM: use a pin marked ~ (3, 5, 6, 9, 10 or 11 on an Uno)")),
-            BKind::ArduinoEncoder { pin_a, pin_b } if !crate::arduino::uno::INTERRUPT.contains(pin_a)
-                || !crate::arduino::uno::DIGITAL.contains(pin_b) || pin_a == pin_b =>
-                Err("channel A must be pin 2 or 3 (an interrupt pin) and channel B another digital pin".into()),
             k => match block_tf(k) {
                 Some((num, den)) => tf_ss(&num, &den).map(|_| ()),
                 None => Ok(()),
             },
+        }
+    }
+}
+
+impl BKind {
+    /// Problems with an Arduino block's pins on the board chosen in Model settings.
+    pub fn check_pins(&self, p: &crate::arduino::Pins) -> Result<(), String> {
+        use crate::arduino::{pin_list, MEGA};
+        // a pin that only the Mega has: say where to choose it
+        let mega = |on_mega: bool| if on_mega && p != &MEGA {
+            ". A Mega 2560 (MinSeg) can: choose it as the Board in Model settings ▸ Arduino"
+        } else { "" };
+        let digital = |pin: u8| if p.digital.contains(&pin) { Ok(()) } else {
+            Err(format!("pin {pin} cannot be used on {}: use digital pins 2 … {} (0 and 1 carry the USB serial){}", p.name,
+                        p.digital.last().unwrap(), mega(MEGA.digital.contains(&pin))))
+        };
+        let pwm = |pin: u8| if p.pwm.contains(&pin) { Ok(()) } else {
+            Err(format!("pin {pin} has no PWM on {}: use a pin marked ~ ({}){}", p.name, pin_list(p.pwm), mega(MEGA.pwm.contains(&pin))))
+        };
+        match *self {
+            BKind::ArduinoAnalogIn { pin } if !p.analog.contains(&pin) =>
+                Err(format!("A{pin} is not an analog input of {}: use A0 … A{}{}", p.name, p.analog.last().unwrap(), mega(MEGA.analog.contains(&pin)))),
+            BKind::ArduinoDigitalIn { pin } | BKind::ArduinoDigitalOut { pin } => digital(pin),
+            BKind::ArduinoPwm { pin } => pwm(pin),
+            BKind::ArduinoEncoder { pin_a, pin_b } => {
+                if !p.interrupt.contains(&pin_a) {
+                    return Err(format!("channel A must be an interrupt pin ({} on {}){}", pin_list(p.interrupt), p.name,
+                                       mega(MEGA.interrupt.contains(&pin_a))));
+                }
+                digital(pin_b)?;
+                if pin_a == pin_b { Err("channels A and B must be two different pins".into()) } else { Ok(()) }
+            }
+            BKind::ArduinoMotor { pin_a, pin_b, supply } => {
+                pwm(pin_a)?;
+                pwm(pin_b)?;
+                if pin_a == pin_b {
+                    return Err("inputs A and B must be two different pins".into());
+                }
+                if supply.is_finite() && supply > 0.0 { Ok(()) } else { Err("the supply voltage must be more than 0 V".into()) }
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -4728,7 +4835,7 @@ impl Diagram {
         };
         let dt_model = dt;
         for b in &sig {
-            if let Err(e) = b.kind.check_signal(dt_model) {
+            if let Err(e) = b.kind.check_signal(dt_model).and_then(|_| b.kind.check_pins(crate::arduino::pins(&self.arduino.board))) {
                 errors.push(err(Some(b.id), format!("{}: {e}", b.name)));
             }
             let mpc_ts = match &b.kind { BKind::Mpc(m) => Some(m.ts), BKind::StateMpc(m) => Some(m.ts), _ => None };
@@ -4752,7 +4859,7 @@ impl Diagram {
             let pins: Vec<(u8, bool)> = match b.kind {
                 BKind::ArduinoDigitalIn { pin } => vec![(pin, true)],
                 BKind::ArduinoDigitalOut { pin } | BKind::ArduinoPwm { pin } => vec![(pin, false)],
-                BKind::ArduinoEncoder { pin_a, pin_b } => vec![(pin_a, false), (pin_b, false)],
+                BKind::ArduinoEncoder { pin_a, pin_b } | BKind::ArduinoMotor { pin_a, pin_b, .. } => vec![(pin_a, false), (pin_b, false)],
                 _ => continue,
             };
             for (pin, ro) in pins {
@@ -4763,6 +4870,18 @@ impl Diagram {
                 used.push((pin, ro, b));
             }
         }
+        // the motion sensor's two wires carry nothing else
+        if let Some(imu) = sig.iter().find(|b| matches!(b.kind, BKind::ArduinoImu { .. })) {
+            let p = crate::arduino::pins(&self.arduino.board);
+            for (pin, _, b) in used.iter().filter(|u| p.i2c.contains(&u.0)) {
+                errors.push(err(Some(b.id), format!("{}: pin D{pin} is SDA or SCL, used by {}: use another pin", b.name, imu.name)));
+            }
+            for b in &sig {
+                if let BKind::ArduinoAnalogIn { pin } = b.kind && p.i2c_analog.contains(&pin) {
+                    errors.push(err(Some(b.id), format!("{}: A{pin} is SDA or SCL, used by {}: use another pin", b.name, imu.name)));
+                }
+            }
+        }
         // Display, To File, To Workspace: a name each, and something to show or write
         let mut targets: Vec<(String, &Block)> = vec![];
         for b in self.blocks.iter() {
@@ -4770,6 +4889,9 @@ impl Diagram {
                 BKind::ToWorkspace { var } => {
                     if let Err(e) = julia_var_ok(var) {
                         errors.push(err(Some(b.id), format!("{}: {e}", b.name)));
+                    } else if julia_hides(var) {
+                        warnings.push(warn(Some(b.id), format!("{}: the variable '{var}' hides Julia's own {var} in Julia Editor: \
+                                                                another name is safer, e.g. {var}_out", b.name)));
                     }
                     format!("var {var}")
                 }
@@ -4777,14 +4899,24 @@ impl Diagram {
                     if file.trim().is_empty() {
                         errors.push(err(Some(b.id), format!("{}: give the file a name, e.g. out.csv", b.name)));
                     }
-                    format!("file {}", file.trim().to_lowercase())
+                    format!("file {}", file_key(&sink_file_path(file, std::path::Path::new(""))))
+                }
+                BKind::StopSim { limit } => {
+                    if !limit.is_finite() || *limit < 0.0 {
+                        errors.push(err(Some(b.id), format!("{}: the limit must be 0 or more (it is compared with the size of u)", b.name)));
+                    }
+                    if let Some(j) = self.blocks.iter().find(|b| matches!(b.kind, BKind::JuliaFcn { .. })) {
+                        warnings.push(warn(Some(b.id), format!("{} does not act in this model: with the Julia Function {} it runs in \
+                                                                Julia, which leaves Stop Simulation blocks out", b.name, j.name)));
+                    }
+                    String::new()
                 }
                 BKind::Display { .. } => String::new(),
                 _ => continue,
             };
             if self.source_of(&PortRef::new(b.id, "u")).is_none() {
                 warnings.push(warn(Some(b.id), format!("{}.u is not connected: it has nothing to {}", b.name,
-                    match b.kind { BKind::Display { .. } => "show", _ => "write" })));
+                    match b.kind { BKind::Display { .. } => "show", BKind::StopSim { .. } => "watch", _ => "write" })));
             }
             if !target.is_empty() {
                 if let Some((_, o)) = targets.iter().find(|(t, _)| *t == target) {
@@ -5050,19 +5182,13 @@ impl Diagram {
             scopes.push((sd, srcs));
         }
         // Display, To File and To Workspace
-        let mut sinks: Vec<(SinkData, Option<usize>)> = vec![];
-        for b in &self.blocks {
-            let (target, digits) = match &b.kind {
-                BKind::Display { digits } => (String::new(), *digits),
-                BKind::ToFile { file } => (file.clone(), 0),
-                BKind::ToWorkspace { var } => (var.clone(), 0),
-                _ => continue,
-            };
-            let Some(r) = self.source_of(&PortRef::new(b.id, "u")) else { continue };
-            let unit = self.port(r).map(|p| p.unit).unwrap_or("").to_string();
-            sinks.push((SinkData { block: b.id, path: vec![b.id], name: b.name.clone(), kind: Some(b.kind.btype()), target, digits,
-                                   signal: self.signal_name(r), unit, values: vec![] }, slot.get(r).copied()));
-        }
+        let mut sinks: Vec<(SinkData, Option<usize>)> = self.sink_sources().into_iter().map(|(sk, r)| (sk, slot.get(&r).copied())).collect();
+
+        // Stop Simulation blocks: name, input, limit
+        let stops: Vec<(String, Option<usize>, f64)> = self.blocks.iter().filter_map(|b| match b.kind {
+            BKind::StopSim { limit } => self.source_of(&PortRef::new(b.id, "u")).map(|r| (b.name.clone(), slot.get(r).copied(), limit)),
+            _ => None,
+        }).collect();
 
         // initial state
         let mut d = Data::new(&model);
@@ -5090,7 +5216,9 @@ impl Diagram {
         // maps, every how many steps the board is read and written
         let mut chans = vec![];
         let mut hw_in_idx: Vec<Option<usize>> = vec![None; blocks.len()];
-        let mut hw_out: Vec<(usize, crate::arduino::IoKind)> = vec![]; // (block index, kind), in channel order
+        // (block index, kind, block input → value sent), in channel order; board reading → block output
+        let mut hw_out: Vec<(usize, crate::arduino::IoKind, f64)> = vec![];
+        let mut hw_scale: Vec<f64> = vec![];
         for (k, b) in blocks.iter().enumerate() {
             use crate::arduino::{IoChan, IoKind};
             let ch = match b.kind {
@@ -5099,12 +5227,15 @@ impl Diagram {
                 BKind::ArduinoEncoder { pin_a, pin_b } => IoChan { kind: IoKind::Encoder, pin: pin_a, pin2: pin_b },
                 BKind::ArduinoDigitalOut { pin } => IoChan { kind: IoKind::DigitalOut, pin, pin2: 0 },
                 BKind::ArduinoPwm { pin } => IoChan { kind: IoKind::Pwm, pin, pin2: 0 },
+                BKind::ArduinoMotor { pin_a, pin_b, .. } => IoChan { kind: IoKind::Motor, pin: pin_a, pin2: pin_b },
+                BKind::ArduinoImu { signal } => IoChan { kind: IoKind::Imu, pin: signal as u8, pin2: 0 },
                 _ => continue,
             };
             if ch.kind.is_input() {
-                hw_in_idx[k] = Some(chans.iter().filter(|c: &&IoChan| c.kind.is_input()).count());
+                hw_in_idx[k] = Some(hw_scale.len());
+                hw_scale.push(if let BKind::ArduinoImu { signal } = b.kind { signal.scale() } else { 1.0 });
             } else {
-                hw_out.push((k, ch.kind));
+                hw_out.push((k, ch.kind, if let BKind::ArduinoMotor { supply, .. } = b.kind { 255.0 / supply } else { 1.0 }));
             }
             chans.push(ch);
         }
@@ -5121,7 +5252,7 @@ impl Diagram {
                 }
                 if let Some(l) = &h.live {
                     if let Ok(mut l) = l.lock() {
-                        *l = Live { scopes: scopes.iter().map(|(sd, _)| ScopeData {
+                        *l = Live { started: true, scopes: scopes.iter().map(|(sd, _)| ScopeData {
                             traces: sd.traces.iter().map(|(a, u, _)| (a.clone(), u.clone(), vec![])).collect(), ..sd.clone() }).collect(),
                             ..Default::default() };
                     }
@@ -5141,9 +5272,27 @@ impl Diagram {
                 let h = hw.as_mut().unwrap();
                 if h.real_time {
                     // keep to the wall clock: wait for t, and note how late the sample is
-                    let now = wall0.elapsed().as_secs_f64();
-                    if now < t {
-                        std::thread::sleep(std::time::Duration::from_secs_f64(t - now));
+                    // (in short sleeps: with a long Ts the board must still hear from the PC, or its
+                    // watchdog switches the outputs off; ■ Stop acts at once)
+                    let part = f64::from(crate::arduino::WATCHDOG_MS) / 2500.0;
+                    let mut kept = wall0.elapsed().as_secs_f64();
+                    loop {
+                        let now = wall0.elapsed().as_secs_f64();
+                        if now >= t || cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if now - kept >= part {
+                            kept = now;
+                            if let Err(e) = h.board.keep_alive() {
+                                hw_err = Some(e);
+                                break;
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs_f64((t - now).min(part / 4.0)));
+                    }
+                    if hw_err.is_some() {
+                        out.stopped_at = Some(t);
+                        break;
                     }
                     let late = wall0.elapsed().as_secs_f64() - t;
                     late_max = late_max.max(late);
@@ -5163,8 +5312,8 @@ impl Diagram {
                 }
                 match h.board.read() {
                     Ok(v) => {
-                        for (dst, src) in hw_vals.iter_mut().zip(&v) {
-                            *dst = f64::from(*src);
+                        for ((dst, src), k) in hw_vals.iter_mut().zip(&v).zip(&hw_scale) {
+                            *dst = f64::from(*src) * k;
                         }
                     }
                     Err(e) => {
@@ -5255,10 +5404,16 @@ impl Diagram {
                 warnings.push(warn(Some(blocks[k].id), unstable_text(t, Some(&blocks[k].name))));
                 break;
             }
+            // a Stop Simulation block ends the run before anything more is written to a board
+            if let Some((name, _, limit)) = stops.iter().map(|(n, s, l)| (n, get(&val, *s), *l)).find(|(_, u, l)| u.abs() > *l) {
+                out.stopped_at = Some(t);
+                out.stopped_by = Some(format!("{name}: |u| went above {}", crate::core::fmt(limit)));
+                break;
+            }
             // the Arduino outputs: written right after the blocks, held by the board until the next sample
             if io_step && !hw_out.is_empty() {
-                let v: Vec<i16> = hw_out.iter().map(|&(k, kind)| {
-                    crate::arduino::output_value(kind, inputs[k].first().map_or(0.0, |s| get(&val, *s)))
+                let v: Vec<i16> = hw_out.iter().map(|&(k, kind, gain)| {
+                    crate::arduino::output_value(kind, gain * inputs[k].first().map_or(0.0, |s| get(&val, *s)))
                 }).collect();
                 if let Err(e) = hw.as_mut().unwrap().board.write(&v) {
                     hw_err = Some(e);
@@ -6235,9 +6390,15 @@ impl Diagram {
             s += &format!("    s0[{k}] = {e}\n");
         }
         // the signals the Scopes show, reported to KinetusLab while Julia runs (its Scopes follow)
-        let probes = self.scope_signals();
+        // (and the Displays, To File and To Workspace blocks)
+        let mut probes = self.scope_signals();
+        for (sk, r) in self.sink_sources() {
+            if !probes.iter().any(|(n, _)| *n == sk.signal) {
+                probes.push((sk.signal, r));
+            }
+        }
         let quoted: Vec<String> = probes.iter().map(|(n, _)| format!("\"{}\"", names.get(n).unwrap_or(n))).collect();
-        s += &format!("    probes = [{}]    # what the Scopes show\n", quoted.join(", "));
+        s += &format!("    probes = [{}]    # what the Scopes and the other sinks show\n", quoted.join(", "));
         s += "    f = function (t, y, s, pr)\n";
         if !sensed.is_empty() {
             s += "        # measured: the plant outputs the blocks use\n";
@@ -6248,7 +6409,7 @@ impl Diagram {
             s += &outs;
         }
         if !probes.is_empty() {
-            s += "        # the Scope signals\n";
+            s += "        # the Scope and sink signals\n";
             for (k, (_, r)) in probes.iter().enumerate() {
                 s += &format!("        pr[{}] = {}\n", k + 1, var[r]);
             }
@@ -6968,6 +7129,37 @@ impl Diagram {
             }).collect();
             let reference = srcs.iter().map(|r| self.is_reference(r)).collect();
             ScopeData { block: b.id, name: b.name.clone(), traces, reference }
+        }).collect()
+    }
+
+    /// This level's wired Display, To File and To Workspace blocks, without values, and their sources.
+    fn sink_sources(&self) -> Vec<(SinkData, PortRef)> {
+        self.blocks.iter().filter_map(|b| {
+            let (target, digits) = match &b.kind {
+                BKind::Display { digits } => (String::new(), *digits),
+                BKind::ToFile { file } => (file.clone(), 0),
+                BKind::ToWorkspace { var } => (var.clone(), 0),
+                _ => return None,
+            };
+            let r = self.source_of(&PortRef::new(b.id, "u"))?;
+            let unit = self.port(r).map(|p| p.unit).unwrap_or("").to_string();
+            Some((SinkData { block: b.id, path: vec![b.id], name: b.name.clone(), kind: Some(b.kind.btype()), target, digits,
+                             signal: self.signal_name(r), unit, values: vec![] }, r.clone()))
+        }).collect()
+    }
+
+    /// The whole model's wired sinks without values, with their paths and signal names on the canvas (a
+    /// run in Julia fills them, as [`empty_scopes`](Self::empty_scopes)).
+    pub fn empty_sinks(&self) -> Vec<SinkData> {
+        if !self.needs_flatten() {
+            return self.sink_sources().into_iter().map(|(sk, _)| sk).collect();
+        }
+        let (flat, origin) = self.flatten();
+        let names = self.flat_names().1;
+        flat.sink_sources().into_iter().map(|(mut sk, _)| {
+            if let Some(p) = origin.get(&sk.block) { sk.path = p.clone(); }
+            if let Some(n) = names.get(&sk.signal) { sk.signal = n.clone(); }
+            sk
         }).collect()
     }
 
@@ -10638,6 +10830,307 @@ pub fn arduino_motor_speed() -> Diagram {
     d
 }
 
+/// The MinSeg kits with an Arduino Mega 2560 (pins from the maker's pinout sheets).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MinSeg {
+    /// MinSegMega: motor 1 on D44 and D45, its encoder on D19 and D18
+    Mega,
+    /// MinSegShield M2V5 on a Mega: motor 1 on D7 and D6, its encoder on D2 and D3
+    M2V5,
+}
+
+impl MinSeg {
+    pub fn motor(self) -> BKind {
+        let (pin_a, pin_b) = match self { MinSeg::Mega => (44, 45), MinSeg::M2V5 => (7, 6) };
+        BKind::ArduinoMotor { pin_a, pin_b, supply: 4.9 }
+    }
+    pub fn encoder(self) -> BKind {
+        let (pin_a, pin_b) = match self { MinSeg::Mega => (19, 18), MinSeg::M2V5 => (2, 3) };
+        BKind::ArduinoEncoder { pin_a, pin_b }
+    }
+}
+
+/// First test of a MinSeg: ±2 V on motor 1, its encoder's counts, and every axis of the motion sensor.
+pub fn minseg_test(kit: MinSeg) -> Diagram {
+    use crate::arduino::ImuSignal;
+    let mut d = Diagram { stop_time: 20.0, timestep: 0.001, ..Default::default() };
+    d.arduino.ts = 0.01;
+    d.arduino.board = crate::arduino::MEGA_FQBN.into();
+    let v = d.add_named("Volts", BKind::SigGen { wave: Wave::Square, amp: 2.0, freq: 0.25, bias: 0.0 }, [40.0, 60.0]);
+    let m = d.add_named("Motor1", kit.motor(), [240.0, 60.0]);
+    let e = d.add_named("Encoder1", kit.encoder(), [40.0, 180.0]);
+    let n = d.add_named("Counts", BKind::Display { digits: 6 }, [240.0, 180.0]);
+    let sm = d.add_named("Motor", BKind::Scope { n: 2 }, [440.0, 110.0]);
+    d.wire(v, "y", m, "u");
+    d.wire(v, "y", sm, "in1");
+    d.wire(e, "y", n, "u");
+    d.wire(e, "y", sm, "in2");
+    let sa = d.add_named("Accelerations", BKind::Scope { n: 3 }, [240.0, 370.0]);
+    let sg = d.add_named("Rates", BKind::Scope { n: 3 }, [640.0, 370.0]);
+    for (i, sig) in ImuSignal::ALL.into_iter().enumerate() {
+        let (col, row) = (i / 3, i % 3);
+        let name = format!("{}{}", if sig.is_gyro() { "Gyro_" } else { "Acc_" }, ["x", "y", "z"][row]);
+        let b = d.add_named(&name, BKind::ArduinoImu { signal: sig }, [40.0 + 400.0 * col as f32, 300.0 + 80.0 * row as f32]);
+        d.wire(b, "y", if col == 0 { sa } else { sg }, &format!("in{}", row + 1));
+    }
+    let speed = match kit {
+        MinSeg::Mega => "Then open the MinSegMega speed control example.",
+        MinSeg::M2V5 => "Only motor 1 is used here: motor 2 is on D10 and D9, and its encoder (D11, D12) cannot be counted, since \
+                         those pins have no interrupt.",
+    };
+    d.card = card("Check a MinSeg before you control it: ±2 V on motor 1, the encoder's counts, and the motion sensor's six signals.",
+                  "The amplitude and frequency of Volts. For the counts of one turn, set the amplitude to 0, press ▶ Run and turn \
+                   the wheel once by hand: the Display Counts shows them.",
+                  "Motor: the voltage [V] and the counts. Accelerations [m/s²]: about 9.8 on the axis that points up. Rates [rad/s]: \
+                   tilt the MinSeg by hand, and the axis that moves is the tilt axis.",
+                  &format!("Lay the MinSeg down with its wheels free: they turn as soon as you press ▶ Run. Switch its motor driver on. \
+                   The counts must rise while the voltage is positive; if they fall, swap A and B in Encoder1, or a speed loop \
+                   will run away. The pins are from the maker's sheet; Motor1's supply is 4.9 V on USB (set yours on a battery). {speed}"));
+    d
+}
+
+/// The wheel speed of a MinSegMega held by a PI controller in volts.
+pub fn minseg_speed() -> Diagram {
+    let mut d = Diagram { stop_time: 6.0, timestep: 0.001, ..Default::default() };
+    d.arduino.ts = 0.01;
+    d.arduino.board = crate::arduino::MEGA_FQBN.into();
+    let r = d.add_named("Setpoint", BKind::Step { t0: 0.5, y0: 0.0, y1: 5.0 }, [40.0, 60.0]);
+    let e = d.add_named("Error", BKind::Sum { signs: "+-".into() }, [180.0, 60.0]);
+    let c = d.add_named("PI", BKind::Pid { kp: 0.3, ki: 3.0, kd: 0.0, n: 100.0, lo: -4.9, hi: 4.9 }, [300.0, 60.0]);
+    let m = d.add_named("Motor1", MinSeg::Mega.motor(), [480.0, 60.0]);
+    let sv = d.add_named("Voltage", BKind::Scope { n: 1 }, [660.0, 50.0]);
+    let enc = d.add_named("Encoder1", MinSeg::Mega.encoder(), [480.0, 200.0]);
+    let rad = d.add_named("ToRad", BKind::Gain { k: 2.0 * std::f64::consts::PI / 720.0 }, [330.0, 200.0]);
+    let w = d.add_named("Speed", BKind::TransferFcn { num: vec![2500.0, 0.0], den: vec![1.0, 100.0, 2500.0] }, [180.0, 200.0]);
+    for id in [enc, rad, w] {
+        d.block_mut(id).unwrap().flip = true;
+    }
+    let sc = d.add_named("Scope", BKind::Scope { n: 2 }, [660.0, 300.0]);
+    d.wire(r, "y", e, "in1");
+    d.wire(e, "y", c, "u");
+    d.wire(c, "y", m, "u");
+    d.wire(c, "y", sv, "in1");
+    d.wire(enc, "y", rad, "u");
+    d.wire(rad, "y", w, "u");
+    d.wire(w, "y", e, "in2");
+    d.wire(r, "y", sc, "in1");
+    d.wire(w, "y", sc, "in2");
+    d.card = card("Hold a MinSegMega's wheel at 5 rad/s with a PI controller whose output is the motor voltage.",
+                  "ToRad = 2π/(counts per turn): 720 is a starting value; measure yours with the MinSeg test example. Kp and Ki \
+                   of PI, and the Setpoint (a negative one turns the wheel the other way).",
+                  "Scope: the setpoint and the speed [rad/s]. Voltage: the PI's output [V], at most ±4.9 V.",
+                  "Run the MinSeg test example first: the counts must rise with a positive voltage, or this loop runs away (press \
+                   ■ Stop). Keep the wheels off the table. The gains are starting values for a motor with 2 rad/s per volt and \
+                   τ = 0.1 s: Ki/Kp = 1/τ cancels its pole. Read your motor's gain and τ from a voltage step, then choose Kp and Ki. \
+                   If the speed oscillates, halve both.");
+    d
+}
+
+/// The state feedback of both MinSeg balancing examples, u = −K·x in volts with x = (wheel angle [rad],
+/// wheel speed [rad/s], both relative to the body, tilt [rad], tilt rate [rad/s]). Found by a search on a
+/// model of the whole loop (Ts = 10 ms, 5 to 9 ms delay, the sensor's and the speed's filters, friction,
+/// ±4.9 V, taps, a lean 0.02 rad wrong) for 18 robots, for little motor voltage and not only for standing.
+/// The tilt rate's gain is bounded by the delay: the body answers the motor at once with a rate of about
+/// 0.17/Kb per volt, so a gain near Kb/0.17 = 2.8 shakes at about 28 Hz.
+/// Experimental: a real MinSegMega V4 fell within about 1 s with them, probably (not confirmed) because the
+/// inertia of the motor's rotor at the wheel is far larger than the model's.
+pub const MINSEG_K: [f64; 4] = [-0.34, -1.0, -105.0, -1.6];
+/// The wheel's speed from its angle in both examples: s·50²/(s + 50)². The gains need it: a wheel speed
+/// without this filter makes the motor's loop unstable (its gain is above Kb).
+const MINSEG_SPEED: ([f64; 2], [f64; 3]) = ([2500.0, 0.0], [1.0, 100.0, 2500.0]);
+/// The nominal MinSegMega of the balancing examples (estimates, not measured): wheel radius [m], mass of the
+/// wheels, mass of the body without the batteries [kg], its centre of mass above the axle [m], its inertia
+/// about it [kg·m²].
+pub const MINSEG_BODY: [f64; 5] = [0.021, 0.036, 0.2, 0.08, 0.0007];
+/// Its 6 AA batteries in their holder (estimates): mass [kg], height above the axle [m], and the size of the
+/// pack [m] (thickness, width, height).
+pub const MINSEG_BATTERY: (f64, f64, [f64; 3]) = (0.16, 0.09, [0.03, 0.047, 0.058]);
+/// Its motor (a LEGO NXT motor's published values): torque constant [N·m/A], back-EMF constant [V·s/rad],
+/// resistance [Ω].
+pub const MINSEG_MOTOR: [f64; 3] = [0.317, 0.468, 6.69];
+
+fn model_param(name: &str, prompt: &str, unit: &str, value: f64) -> MaskParam {
+    MaskParam { name: name.into(), prompt: prompt.into(), unit: unit.into(), value, targets: vec![], expr: String::new() }
+}
+
+/// A MinSegMega balanced in simulation. A wheel that rolls without slipping is the same as a cart at the
+/// axle pushed by T/r, with the wheel's inertia J/r² added to its mass, while the body gets −T.
+pub fn minseg_balance_sim() -> Diagram {
+    let [r, mw, m, l, i] = MINSEG_BODY;
+    let (bat_m, bat_h, bat_size) = MINSEG_BATTERY;
+    let [kt, kb, res] = MINSEG_MOTOR;
+    // the motor with this feedback has a pole at about 800 rad/s: 1 ms would be too coarse
+    let mut d = Diagram { stop_time: 10.0, timestep: 0.0005, ..Default::default() };
+    d.params = vec![model_param("radius", "Wheel radius", "m", r), model_param("mass", "Mass of the body, without wheels and batteries", "kg", m),
+                    model_param("height", "Its balance point above the axle, without batteries", "m", l),
+                    model_param("battery", "Mass of the 6 AA batteries and their holder", "kg", bat_m),
+                    model_param("batheight", "Middle of the batteries above the axle", "m", bat_h)];
+    fn ex(d: &mut Diagram, id: u32, field: &str, e: &str) {
+        d.block_mut(id).unwrap().exprs.insert(field.into(), e.into());
+    }
+    // the robot
+    let w = d.add(BKind::World, [30.0, 60.0]);
+    let ax = d.add_named("Axle", tr([0.0, 0.0, r]), [170.0, 60.0]);
+    let roll = d.add_named("Rolling", BKind::Prismatic(JointSpec { actuated: true, sense_v: true, ..JointSpec::new(Axis::X) }), [320.0, 60.0]);
+    let body = d.add_named("Tilt", BKind::Revolute(JointSpec { q0: 3.0, actuated: true, sense_v: true, ..JointSpec::new(Axis::Y) }), [470.0, 110.0]);
+    let bc = d.add_named("BalancePoint", tr([0.0, 0.0, l]), [620.0, 60.0]);
+    let board = d.add_named("Board", solid(Shape::Box, [0.012, 0.08, 0.13], m, Inertia::Custom([i, i, i]), [0.75, 0.1, 0.2]), [770.0, 60.0]);
+    let push = d.add_named("PushForce", BKind::Force { dir: Axis::X, body: false, torque: false }, [770.0, 180.0]);
+    d.wire(w, "F", ax, "B");
+    d.wire(ax, "F", roll, "B");
+    d.wire(roll, "F", body, "B");
+    d.wire(body, "F", bc, "B");
+    d.wire(bc, "F", board, "R");
+    d.wire(bc, "F", push, "F");
+    ex(&mut d, ax, "Translation z", "radius");
+    ex(&mut d, bc, "Translation z", "height");
+    ex(&mut d, board, "Mass", "mass");
+    let at = &mut Places { pos: [170.0, -60.0], k: 0 };
+    // both wheels as one point mass with their turning inertia (a disc's: half its mass more)
+    for (n, y, mass) in [("WheelLeft", 0.035, 1.5 * mw), ("WheelRight", -0.035, 0.0)] {
+        part(&mut d, at, roll, n, [0.0, y, 0.0], Axis::X, 90.0, solid(Shape::Cylinder, [r, 0.016, 0.0], mass, Inertia::PointMass, BLACK));
+    }
+    part(&mut d, at, body, "MotorBody", [0.0, 0.0, 0.03], Axis::Z, 0.0, solid(Shape::Box, [0.03, 0.045, 0.05], 0.0, Inertia::PointMass, SILVER));
+    // the batteries, centred over the axle, so that the robot balances upright
+    let bat = part(&mut d, at, body, "Batteries", [0.0, 0.0, bat_h], Axis::Z, 0.0, solid(Shape::Box, bat_size, bat_m, Inertia::FromShape, GREY));
+    let bat_at = d.by_name("BatteriesAt").expect("the batteries' frame").id;
+    ex(&mut d, bat, "Mass", "battery");
+    ex(&mut d, bat_at, "Translation z", "batheight");
+    // the encoder's angle and speed: the wheel's relative to the body
+    let g = |d: &mut Diagram, n: &str, k: f64, p: [f32; 2]| d.add_named(n, BKind::Gain { k }, p);
+    let s2 = |d: &mut Diagram, n: &str, p: [f32; 2]| d.add_named(n, BKind::Sum { signs: "+-".into() }, p);
+    let (gp, gv) = (g(&mut d, "TurnsP", 1.0 / r, [620.0, 260.0]), g(&mut d, "TurnsV", 1.0 / r, [620.0, 340.0]));
+    let (ep, ev) = (s2(&mut d, "WheelAngle", [760.0, 260.0]), s2(&mut d, "WheelSpeed", [760.0, 340.0]));
+    ex(&mut d, gp, "Gain k", "1/radius");
+    ex(&mut d, gv, "Gain k", "1/radius");
+    d.wire(roll, "p", gp, "u");
+    d.wire(roll, "v", gv, "u");
+    d.wire(gp, "y", ep, "in1");
+    d.wire(body, "q", ep, "in2");
+    d.wire(gv, "y", ev, "in1");
+    d.wire(body, "w", ev, "in2");
+    // the motor: T = Kt/R·(V − Kb·ω), at most the USB's 4.9 V
+    let lim = d.add_named("Supply", BKind::Saturation { lo: -4.9, hi: 4.9 }, [30.0, 260.0]);
+    let emf = g(&mut d, "BackEMF", kb, [170.0, 340.0]);
+    let net = s2(&mut d, "NetVoltage", [170.0, 260.0]);
+    let tq = g(&mut d, "Torque", kt / res, [300.0, 260.0]);
+    let (fw, re) = (g(&mut d, "RollForce", 1.0 / r, [430.0, 220.0]), g(&mut d, "Reaction", -1.0, [430.0, 300.0]));
+    ex(&mut d, fw, "Gain k", "1/radius");
+    d.wire(lim, "y", net, "in1");
+    d.wire(ev, "y", emf, "u");
+    d.wire(emf, "y", net, "in2");
+    d.wire(net, "y", tq, "u");
+    d.wire(tq, "y", fw, "u");
+    d.wire(tq, "y", re, "u");
+    d.wire(fw, "y", roll, "f");
+    d.wire(re, "y", body, "t");
+    // the controller, the target and a tap
+    let goal = d.add_named("Target", BKind::Step { t0: 2.0, y0: 0.0, y1: 5.0 }, [30.0, 480.0]);
+    let lqr = d.add_named("Balance", BKind::StateFeedback { k: MINSEG_K.to_vec(), nbar: MINSEG_K[0] }, [200.0, 480.0]);
+    let spd = d.add_named("SpeedFilter", BKind::TransferFcn { num: MINSEG_SPEED.0.to_vec(), den: MINSEG_SPEED.1.to_vec() }, [400.0, 640.0]);
+    d.block_mut(spd).unwrap().flip = true;
+    let on = d.add_named("PushOn", BKind::Step { t0: 6.0, y0: 0.0, y1: 0.3 }, [30.0, 600.0]);
+    let off = d.add_named("PushOff", BKind::Step { t0: 6.05, y0: 0.0, y1: 0.3 }, [30.0, 680.0]);
+    let tap = s2(&mut d, "Tap", [200.0, 620.0]);
+    let fallen = d.add_named("Fallen", BKind::StopSim { limit: 0.6 }, [620.0, 480.0]);
+    let st = d.add_named("TiltAngle", BKind::Scope { n: 1 }, [620.0, 560.0]);
+    let sw = d.add_named("Wheel", BKind::Scope { n: 2 }, [620.0, 640.0]);
+    let sv = d.add_named("Voltage", BKind::Scope { n: 1 }, [620.0, 720.0]);
+    d.wire(goal, "y", lqr, "r");
+    d.wire(ep, "y", lqr, "x1");
+    d.wire(ep, "y", spd, "u");
+    d.wire(spd, "y", lqr, "x2");
+    d.wire(body, "q", lqr, "x3");
+    d.wire(body, "w", lqr, "x4");
+    d.wire(lqr, "y", lim, "u");
+    d.wire(lqr, "y", sv, "in1");
+    d.wire(on, "y", tap, "in1");
+    d.wire(off, "y", tap, "in2");
+    d.wire(tap, "y", push, "f");
+    d.wire(body, "q", fallen, "u");
+    d.wire(body, "q", st, "in1");
+    d.wire(goal, "y", sw, "in1");
+    d.wire(ep, "y", sw, "in2");
+    unit(&mut d, ep, "rad");
+    unit(&mut d, ev, "rad/s");
+    unit(&mut d, spd, "rad/s");
+    unit(&mut d, lqr, "V");
+    hardware(&mut d, &["Target", "Balance", "SpeedFilter", "PushOn", "PushOff", "Tap", "Fallen", "TiltAngle", "Wheel", "Voltage"], "MinSeg", "MinSeg\n(MuJoCo)",
+             "A MinSegMega: its motor, its wheels rolling without slip, and its body tilting about the axle.",
+             &[("Supply.u", "Volts"), ("PushForce.f", "Push"), ("WheelAngle.y", "WheelAngle"),
+               ("Tilt.q", "TiltAngle"), ("Tilt.w", "TiltRate")], [400.0, 500.0]);
+    d.card = card("⚠ Experimental: these gains do not balance the real robot yet. Balance a simulated MinSegMega with state feedback on four signals.",
+                  "The robot's sizes and masses in Model settings (measure yours; battery = 0 takes the batteries out), the gains of Balance, or the target.",
+                  "Voltage [V], TiltAngle [rad] and Wheel: the target and the wheel's angle [rad]. To roll forward the robot first \
+                   rolls back a little, so that it leans forward.",
+                  "From 3° the robot stands up, rolls 5 rad (about 10 cm) after t = 2 s, and recovers from a 0.3 N tap at t = 6 s. The numbers of \
+                   the robot are estimates and the motor's are a LEGO NXT motor's. Friction, delay and sensor noise are left out: a \
+                   real robot fell with these gains.");
+    d
+}
+
+/// The real MinSegMega balanced on its wheels: the encoder and the motion sensor in, motor 1 out.
+pub fn minseg_balance() -> Diagram {
+    use crate::arduino::ImuSignal;
+    let mut d = Diagram { stop_time: 20.0, timestep: 0.001, ..Default::default() };
+    d.arduino.ts = 0.01;
+    d.arduino.board = crate::arduino::MEGA_FQBN.into();
+    d.params = vec![model_param("dir", "Direction: 1, or -1 if the wheels turn away from the lean", "", 1.0),
+                    model_param("counts", "Encoder counts per wheel turn", "", 720.0),
+                    model_param("bias", "Gyro x reading at rest", "rad/s", -0.053),
+                    model_param("lean", "TiltAngle where the robot balances (batteries behind the board: not 0)", "rad", 0.0)];
+    let acc = d.add_named("Acc_z", BKind::ArduinoImu { signal: ImuSignal::AccZ }, [40.0, 60.0]);
+    let gyro = d.add_named("Gyro_x", BKind::ArduinoImu { signal: ImuSignal::GyroX }, [40.0, 180.0]);
+    let off = d.add_named("GyroBias", BKind::Constant { v: -0.053 }, [40.0, 260.0]);
+    let enc = d.add_named("Encoder1", MinSeg::Mega.encoder(), [40.0, 380.0]);
+    let lean = d.add_named("Lean", BKind::Gain { k: 1.0 / 9.81 }, [190.0, 60.0]);
+    let point = d.add_named("BalanceLean", BKind::Constant { v: 0.0 }, [40.0, -40.0]);
+    let from = d.add_named("FromBalance", BKind::Sum { signs: "+-".into() }, [320.0, 65.0]);
+    let zero = d.add_named("NoBias", BKind::Sum { signs: "+-".into() }, [190.0, 190.0]);
+    let rate = d.add_named("TiltRate", BKind::Gain { k: 1.0 }, [310.0, 180.0]);
+    let both = d.add_named("Combine", BKind::Sum { signs: "++".into() }, [450.0, 90.0]);
+    let tilt = d.add_named("Tilt", BKind::TransferFcn { num: vec![1.0], den: vec![1.0, 1.0] }, [540.0, 80.0]);
+    let quick = d.add_named("QuickLean", BKind::TransferFcn { num: vec![1.0], den: vec![0.1, 1.0] }, [410.0, -40.0]);
+    let fallen = d.add_named("Fallen", BKind::StopSim { limit: 0.6 }, [540.0, -40.0]);
+    let ang = d.add_named("WheelAngle", BKind::Gain { k: 2.0 * std::f64::consts::PI / 720.0 }, [190.0, 380.0]);
+    let spd = d.add_named("WheelSpeed", BKind::TransferFcn { num: MINSEG_SPEED.0.to_vec(), den: MINSEG_SPEED.1.to_vec() }, [430.0, 300.0]);
+    let far = d.add_named("TooFar", BKind::StopSim { limit: 25.0 }, [430.0, 460.0]);
+    let goal = d.add_named("Target", BKind::Constant { v: 0.0 }, [540.0, 180.0]);
+    let fb = d.add_named("Balance", BKind::StateFeedback { k: MINSEG_K.to_vec(), nbar: MINSEG_K[0] }, [720.0, 200.0]);
+    let mot = d.add_named("Motor1", MinSeg::Mega.motor(), [900.0, 200.0]);
+    let st = d.add_named("TiltAngle", BKind::Scope { n: 2 }, [900.0, 60.0]);
+    let sw = d.add_named("Wheel", BKind::Scope { n: 2 }, [900.0, 420.0]);
+    let sv = d.add_named("Voltage", BKind::Scope { n: 1 }, [900.0, 310.0]);
+    for (id, field, e) in [(off, "Value", "bias"), (point, "Value", "lean"), (lean, "Gain k", "dir/9.81"), (rate, "Gain k", "dir"), (ang, "Gain k", "2*pi/counts")] {
+        d.block_mut(id).unwrap().exprs.insert(field.into(), e.into());
+    }
+    for (a, p, b, q) in [(acc, "y", lean, "u"), (gyro, "y", zero, "in1"), (off, "y", zero, "in2"), (zero, "y", rate, "u"),
+                         (lean, "y", from, "in1"), (point, "y", from, "in2"), (from, "y", both, "in1"), (rate, "y", both, "in2"), (both, "y", tilt, "u"),
+                         (from, "y", quick, "u"), (quick, "y", fallen, "u"), (enc, "y", ang, "u"), (ang, "y", spd, "u"), (ang, "y", far, "u"),
+                         (goal, "y", fb, "r"), (ang, "y", fb, "x1"), (spd, "y", fb, "x2"), (tilt, "y", fb, "x3"), (rate, "y", fb, "x4"),
+                         (fb, "y", mot, "u"), (fb, "y", sv, "in1"), (tilt, "y", st, "in1"), (quick, "y", st, "in2"),
+                         (goal, "y", sw, "in1"), (ang, "y", sw, "in2")] {
+        d.wire(a, p, b, q);
+    }
+    for (id, u) in [(ang, "rad"), (spd, "rad/s"), (tilt, "rad"), (quick, "rad"), (rate, "rad/s"), (fb, "V")] {
+        unit(&mut d, id, u);
+    }
+    d.card = card("⚠ Experimental: a real MinSegMega fell within about 1 s in the first tries. Balance it with state feedback. Tilt combines the gyro (quick, but it drifts) with the accelerometer (noisy, but \
+                   it does not drift): (a/g + ω)/(s + 1).",
+                  "Model settings: counts and bias from the MinSeg test example (bias: Gyro_x at rest), then dir and lean from the steps below. Later the gains of Balance.",
+                  "TiltAngle [rad]: the lean from the balance point, near 0 while it stands. Wheel: its angle [rad]. Voltage [V], at most ±4.9 V on the motor.",
+                  "1. Motor driver switched off, press ▶ Run and tip the robot quickly a little: both curves of TiltAngle must move the same \
+                   way; if not, set the gain of TiltRate to -dir. 2. Driver on, find dir: hold the robot in the air, leaning about 20° to one \
+                   side, and press ▶ Run. The wheels spin up and stop after about 4 turns (TooFar). They must turn as if to drive towards the \
+                   side it leans to; if not, set dir to -1. 3. Driver off, find lean: press ▶ Run, hold the robot where it balances by itself, \
+                   and add what TiltAngle shows to lean (a lean 0.1 rad wrong makes it fall). 4. Driver on: put it on the floor at its \
+                   balance point (within 3°), press ▶ Run and let go gently after a second. The run stops with the motor off when it falls \
+                   (Fallen) or rolls 25 rad (TooFar). If it shakes quickly, the motor probably gets more than 4.9 V from the batteries: raise the supply of Motor1 to 6, 7.5 or 9 V \
+                   until it is calm (too high, and it falls); if it always rolls the same \
+                   way, correct lean or bias. The gains hold up the simulated robot only: expect the real one to fall, and keep your hands around it.");
+    d
+}
+
 pub fn gallery() -> Vec<(&'static str, &'static str, Diagram)> {
     let mut v: Vec<(&'static str, &'static str, Diagram)> = vec![
         ("Control basics", "First-order system: the time constant", basic_first_order()),
@@ -10657,7 +11150,12 @@ pub fn gallery() -> Vec<(&'static str, &'static str, Diagram)> {
     v.extend([("Arduino (Connected IO)", "Arduino: blink an LED and read a knob", arduino_blink_knob()),
               ("Arduino (Connected IO)", "Arduino: dim an LED with a knob (PWM)", arduino_dim_led()),
               ("Arduino (Connected IO)", "Arduino: RC circuit, model against measurement", arduino_rc_circuit()),
-              ("Arduino (Connected IO)", "Arduino: DC motor speed control (PI, encoder)", arduino_motor_speed())]);
+              ("Arduino (Connected IO)", "Arduino: DC motor speed control (PI, encoder)", arduino_motor_speed()),
+              ("Arduino (Connected IO)", "MinSegMega: test the motor, encoder and IMU", minseg_test(MinSeg::Mega)),
+              ("Arduino (Connected IO)", "MinSeg M2V5: test the motor, encoder and IMU", minseg_test(MinSeg::M2V5)),
+              ("Arduino (Connected IO)", "MinSegMega: wheel speed control (PI)", minseg_speed()),
+              ("Arduino (Connected IO)", "MinSegMega: balance, simulated", minseg_balance_sim()),
+              ("Arduino (Connected IO)", "MinSegMega: balance the real robot", minseg_balance())]);
     v.extend([("Closed mechanisms (linkages)", "Four-bar linkage: crank and rocker", four_bar()),
               ("Closed mechanisms (linkages)", "Slider-crank: rotation to stroke", slider_crank())]);
     v.extend(examples().into_iter().map(|(n, d)| ("Mechanisms (MuJoCo)", n, d)));

@@ -652,6 +652,21 @@ pub static PAGES: &[Page] = &[
         julia: "a NamedTuple: simout.time, simout.data and simout.signal (its name)",
         see: &[B::ToFile, B::Display, B::Scope],
     },
+    Page {
+        t: B::StopSim,
+        what: &["Ends the run when the size of its input is above the limit, as Simulink's Stop Simulation. On an Arduino run \
+                 every output is switched off at once: use it to protect a machine (a robot that fell, a cart near its end stop)."],
+        eq: &["stop when |u| > limit"],
+        ports: &[("u", "the signal watched")],
+        params: &[("Limit", "0 or more, in the unit of u. 0 stops at any input that is not zero, as Simulink's block does")],
+        notes: &["The results up to the stop are shown, and the status bar names the block that stopped the run.",
+                 "It acts on the PC: it is an extra protection, not an emergency stop. Keep a hand on the switch.",
+                 "A model with a Julia Function block runs in Julia, which leaves this block out."],
+        mujoco: "",
+        matlab: "Simulink: Stop Simulation (there with a Compare To Constant block in front for a limit)",
+        julia: "not in the model's Julia script",
+        see: &[B::Scope, B::Saturation, B::MotorDriver],
+    },
     // ----------------------------------------------------------------- Electrical
     Page {
         t: B::Resistor,
@@ -811,7 +826,7 @@ pub static PAGES: &[Page] = &[
                  in Model settings."],
         eq: &[r"y = \text{round}\left(1023\,\frac{V_{pin}}{5\ \text{V}}\right), \qquad V_{pin} = \frac{5}{1023}\,y"],
         ports: &[("y", "output: the reading 0 … 1023, held between samples")],
-        params: &[("Pin", "A0 … A5")],
+        params: &[("Pin", "A0 … A5 on an Uno, A0 … A15 on a Mega 2560")],
         notes: &["A Gain of 5/1023 turns the reading into volts; a potentiometer on a shaft gives its angle the same way.",
                  "Never put more than 5 V on a pin (3.3 V on 3.3 V boards)."],
         mujoco: "",
@@ -840,8 +855,8 @@ pub static PAGES: &[Page] = &[
                  goes down when the shaft turns the other way.",
                 "The board counts every edge itself (interrupts), so no pulse is missed between samples."],
         eq: &[r"\theta = \frac{2\pi}{4N}\,y \ \text{[rad]}, \qquad \omega \approx \frac{\theta_k - \theta_{k-1}}{T_s}"],
-        ports: &[("y", "output: the count (4 per encoder line with A and B on pins 2 and 3; 2 per line otherwise)")],
-        params: &[("Channel A", "pin 2 or 3 (an interrupt pin)"), ("Channel B", "another digital pin; pin 3 or 2 counts 4 per line")],
+        ports: &[("y", "output: the count (4 per encoder line with A and B on interrupt pins; 2 per line otherwise)")],
+        params: &[("Channel A", "an interrupt pin: 2 or 3 on an Uno; also 18 … 21 on a Mega 2560"), ("Channel B", "another digital pin; an interrupt pin counts 4 per line")],
         notes: &["N is the encoder's lines (pulses) per revolution of the shaft it is on; check the motor's datasheet, and the \
                   gear ratio if the encoder is on the motor before the gearbox.",
                  "If the count goes the wrong way, swap A and B (or put a Gain of −1 after the block).",
@@ -883,6 +898,45 @@ pub static PAGES: &[Page] = &[
         matlab: "Simulink Support Package for Arduino: PWM",
         julia: "",
         see: &[B::DigitalOut, B::Encoder, B::Saturation],
+    },
+    Page {
+        t: B::MotorDriver,
+        what: &["Drives a DC motor both ways from a real Arduino board, through an H-bridge with two inputs per motor (DRV8833, \
+                 as on the MinSeg kits). The input is the motor voltage in volts, so a controller designed on a motor model \
+                 connects to it directly. It is written every sample time Ts while ▶ Run runs the model on the PC.",
+                "One input of the driver is held high and the other is switched (PWM), so the motor is driven for part of each \
+                 period and shorted (braked) for the rest: its mean voltage is u."],
+        eq: &[r"d = \frac{u}{V_s}, \quad -1 \le d \le 1, \qquad \bar V_{motor} = d\,V_s"],
+        ports: &[("u", "input: the motor voltage [V], limited to ± the supply voltage")],
+        params: &[("Input A", "a pin with PWM; it is high when u is positive"), ("Input B", "another pin with PWM"),
+                  ("Supply voltage", "the driver's supply [V]: about 4.9 V for a MinSeg on USB; measure it on a battery")],
+        notes: &["MinSegMega motor 1: A = 44, B = 45. MinSeg M2V5 motor 1: A = 7, B = 6. Choose the Arduino Mega 2560 as the Board in \
+                  Model settings.",
+                 "Before closing a loop, check that a positive voltage makes the encoder count up; if not, swap the encoder's A and \
+                  B, or the loop runs away.",
+                 "u = 0 brakes the motor; it turns freely when the run ends or the PC stops talking to the board for 250 ms."],
+        mujoco: "",
+        matlab: "Simulink Support Package for Arduino: two PWM blocks",
+        julia: "",
+        see: &[B::Encoder, B::Pwm, B::EmConverter],
+    },
+    Page {
+        t: B::Imu,
+        what: &["Reads one axis of a motion sensor (IMU, an MPU6050) on a real Arduino board every sample time Ts: an acceleration \
+                 or an angular rate. Use one block per signal; all of them are read at the same instant.",
+                "At rest the accelerometer measures gravity, so it gives the tilt but is disturbed by motion; the gyro gives a \
+                 clean rate, but its integral drifts. A complementary filter joins the two."],
+        eq: &[r"\theta_{acc} \approx \frac{a}{g}, \qquad \hat\theta = \frac{\tau\,\omega_{gyro} + \theta_{acc}}{\tau s + 1}"],
+        ports: &[("y", "output: acceleration [m/s²] or angular rate [rad/s], held between samples")],
+        params: &[("Signal", "the acceleration or the angular rate along x, y or z (printed on the sensor's board)")],
+        notes: &["The sensor goes on SDA and SCL: pins 20 and 21 on a Mega 2560, A4 and A5 on an Uno; those pins carry nothing else.",
+                 "The ranges are ±2 g and ±500 °/s, with a low-pass filter of about 42 Hz in the sensor (about 5 ms of delay).",
+                 "A gyro at rest reads a small constant (its bias): note it and subtract it with a Constant and a Sum.",
+                 "If the sensor stops answering during a run, the board switches its outputs off and the run ends."],
+        mujoco: "",
+        matlab: "Simulink Support Package for Arduino: MPU6050 IMU Sensor",
+        julia: "",
+        see: &[B::Encoder, B::MotorDriver, B::TransferFcn],
     },
     // ----------------------------------------------------------------- Subsystems
     Page {
@@ -1372,14 +1426,14 @@ fn page_ui(ui: &mut Ui, t: BType, kind: Option<&BKind>, go: &mut dyn FnMut(BType
 mod tests {
     use super::*;
 
-    const ALL: [BType; 49] = [
+    const ALL: [BType; 52] = [
         B::World, B::Transform, B::Solid, B::Revolute, B::Prismatic, B::Spherical, B::Free, B::SpringDamper, B::Force, B::Sensor,
         B::Constant, B::Step, B::Sine, B::Ramp, B::SigGen, B::Gain, B::Sum, B::Pid, B::Integrator, B::TransferFcn, B::Saturation, B::Scope,
-        B::Display, B::ToFile, B::ToWorkspace,
+        B::Display, B::ToFile, B::ToWorkspace, B::StopSim,
         B::Relay, B::LeadLag, B::StateFeedback, B::Mpc, B::StateMpc, B::JuliaFcn,
         B::Resistor, B::Capacitor, B::Inductor, B::VoltageSource, B::CurrentSource, B::ElecRef, B::VoltageSensor,
         B::CurrentSensor, B::EmConverter,
-        B::AnalogIn, B::DigitalIn, B::DigitalOut, B::Pwm, B::Encoder,
+        B::AnalogIn, B::DigitalIn, B::DigitalOut, B::Pwm, B::Encoder, B::MotorDriver, B::Imu,
         B::Subsystem, B::Inport, B::Outport, B::ConnPort,
     ];
 

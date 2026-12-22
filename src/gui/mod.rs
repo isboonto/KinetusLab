@@ -565,6 +565,10 @@ impl App {
                     // the run of the Builder's model also drives the Builder's 3-D view and Scopes
                     let follows = self.shared.model.sel == common::SysSel::Builder
                         && matches!(cmd, LinkCmd::LiveBegin { .. } | LinkCmd::Live { .. } | LinkCmd::Frame { .. } | LinkCmd::Traj { .. });
+                    // the run is over (animate! now sends its plots): To File and To Workspace blocks
+                    if matches!(cmd, LinkCmd::SeriesClear) {
+                        self.builder.finish_julia_sinks();
+                    }
                     if follows {
                         self.builder.on_julia(&cmd);
                     } else if !self.show_analysis && self.shot.is_none() {
@@ -2042,6 +2046,11 @@ pub(super) fn launch_ide(file: Option<&std::path::Path>) -> String {
 
 /// [`launch_ide`] with extra arguments (`--run` runs the file once Julia is up).
 pub(super) fn launch_ide_args(args: &[&str], file: Option<&std::path::Path>) -> String {
+    try_launch_ide(args, file).unwrap_or_else(|e| e)
+}
+
+/// [`launch_ide_args`], telling a failure from a start.
+pub(super) fn try_launch_ide(args: &[&str], file: Option<&std::path::Path>) -> Result<String, String> {
     let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("julia_editor.exe")));
     match exe.filter(|e| e.is_file()) {
         Some(exe) => {
@@ -2051,17 +2060,17 @@ pub(super) fn launch_ide_args(args: &[&str], file: Option<&std::path::Path>) -> 
                 cmd.arg(f);
             }
             match cmd.spawn() {
-                Ok(_) => match file {
+                Ok(_) => Ok(match file {
                     Some(f) => format!("Opened {} in Julia Editor", f.display()),
                     None => "Started Julia Editor".into(),
-                },
-                Err(e) => format!("Could not start Julia Editor: {e}"),
+                }),
+                Err(e) => Err(format!("Could not start Julia Editor: {e}")),
             }
         }
-        None => match file {
+        None => Err(match file {
             Some(f) => format!("Julia Editor was not found; the script is in {}", f.display()),
             None => "Julia Editor (julia_editor.exe) was not found next to KinetusLab".into(),
-        },
+        }),
     }
 }
 

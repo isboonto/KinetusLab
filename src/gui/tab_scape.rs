@@ -43,7 +43,7 @@ const QUICK_ALIASES: &[(&str, BType)] = &[
     ("tf", BType::TransferFcn), ("transfer function", BType::TransferFcn), ("pid", BType::Pid),
     ("slider", BType::Prismatic), ("hinge", BType::Revolute), ("ball joint", BType::Spherical),
     ("free joint", BType::Free), ("body", BType::Solid), ("mass", BType::Solid), ("spring", BType::SpringDamper),
-    ("damper", BType::SpringDamper), ("add", BType::Sum), ("subtract", BType::Sum), ("plot", BType::Scope), ("number", BType::Display), ("csv", BType::ToFile), ("workspace", BType::ToWorkspace), ("simout", BType::ToWorkspace),
+    ("damper", BType::SpringDamper), ("add", BType::Sum), ("subtract", BType::Sum), ("plot", BType::Scope), ("number", BType::Display), ("csv", BType::ToFile), ("workspace", BType::ToWorkspace), ("simout", BType::ToWorkspace), ("stop", BType::StopSim), ("halt", BType::StopSim),
     ("limit", BType::Saturation), ("integral", BType::Integrator), ("sine", BType::Sine),
     ("square", BType::SigGen), ("sawtooth", BType::SigGen), ("triangle", BType::SigGen), ("function generator", BType::SigGen),
     ("battery", BType::VoltageSource), ("dc", BType::VoltageSource), ("in1", BType::Inport),
@@ -236,6 +236,11 @@ pub struct ScapeTab {
     pub show_scopes: bool,
     /// a Julia run is streaming into the Scopes: for each (scope, trace) where its samples come from
     julia: Option<Vec<(usize, usize, JlSrc)>>,
+    /// where the sinks of a Julia run (its `out.sinks`) get their samples; None: no such run, or its
+    /// files and variables are written already
+    julia_sinks: Option<Vec<JlSrc>>,
+    /// a To Workspace script waiting for Julia Editor to be free, its variables, and the last look
+    ws_wait: Option<(std::path::PathBuf, String, Instant)>,
     /// when the last Julia sample arrived
     julia_seen: Option<Instant>,
     /// a new run started: the Scopes forget their zoom/pan and start from the full time axis
@@ -579,6 +584,8 @@ impl ScapeTab {
                 || super::read_settings().get("view3d_float").and_then(|v| v.as_bool()).unwrap_or(false),
             show_scopes: false,
             julia: None,
+            julia_sinks: None,
+            ws_wait: None,
             julia_seen: None,
             scope_fresh: false,
             scope_mode: ScopeMode::Pan,
@@ -706,33 +713,80 @@ impl ScapeTab {
     /// After a run: the To File blocks write their CSV files (a relative name in the model's folder, or
     /// the models folder for an unsaved model) and the To Workspace blocks' variables go to Julia
     /// Editor (a script it runs; it is started if needed). One status line per block or script.
-    fn write_sinks(&self, out: &scape::SimOut) -> Vec<(bool, String)> {
+    fn write_sinks(&mut self, out: &scape::SimOut) -> Vec<(bool, String)> {
         let dir = self.file.as_ref().and_then(|f| f.parent().map(|p| p.to_path_buf()))
             .unwrap_or_else(super::common::models_dir);
         let mut lines = scape::write_sink_files(out, &dir);
-        let folder = super::tab_julia::script_folder();
-        match scape::workspace_script(out, &folder, self.model_name()) {
+        self.ws_wait = None;
+        match scape::workspace_script(out, &super::tab_julia::script_folder(), self.model_name()) {
             Ok(None) => {}
             Err(e) => lines.push((false, format!("To Workspace: {e}"))),
             Ok(Some(path)) => {
                 let vars: Vec<&str> = out.sinks.iter().filter(|s| s.kind == Some(BType::ToWorkspace)).map(|s| s.target.as_str()).collect();
-                let file = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                let line = if std::env::var_os("MUJOCO_LAB_SCREENSHOT").is_some() {
-                    format!("To Workspace: {} in {file}", vars.join(", "))
-                } else {
-                    match super::ide_link::send("PING") {
-                        Ok(s) if s.contains("busy") => format!("To Workspace: Julia Editor is busy; run {file} there for {}", vars.join(", ")),
-                        Ok(_) => match super::ide_link::send(&format!("RUN {}", path.display())) {
-                            Ok(_) => format!("To Workspace: {} in Julia Editor", vars.join(", ")),
-                            Err(e) => format!("To Workspace: Julia Editor did not take {file}: {e}"),
-                        },
-                        Err(_) => format!("To Workspace: {} ({})", vars.join(", "), super::launch_ide_args(&["--run"], Some(&path))),
-                    }
-                };
-                lines.push((true, line));
+                lines.push(self.send_workspace(path, vars.join(", ")));
             }
         }
         lines
+    }
+
+    /// Have Julia Editor run the To Workspace script: now, or when what it runs is done
+    /// ([`poll_workspace`](Self::poll_workspace)). (did it work, status line)
+    fn send_workspace(&mut self, path: std::path::PathBuf, vars: String) -> (bool, String) {
+        let file = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if std::env::var_os("MUJOCO_LAB_SCREENSHOT").is_some() {
+            return (true, format!("To Workspace: {vars} in {file}"));
+        }
+        match super::ide_link::send("PING") {
+            Ok(s) if s.contains("busy") => {
+                let line = format!("To Workspace: {vars} follows when Julia Editor is free");
+                self.ws_wait = Some((path, vars, Instant::now()));
+                (true, line)
+            }
+            Ok(_) => match super::ide_link::send(&format!("RUN {}", path.display())) {
+                Ok(_) => (true, format!("To Workspace: {vars} in Julia Editor")),
+                Err(e) => (false, format!("To Workspace: Julia Editor did not take {file}: {e}")),
+            },
+            Err(_) => match super::try_launch_ide(&["--run"], Some(&path)) {
+                Ok(m) => (true, format!("To Workspace: {vars} ({m})")),
+                Err(e) => (false, format!("To Workspace: {vars} not loaded. {e}")),
+            },
+        }
+    }
+
+    /// Look every second whether Julia Editor is free for a waiting To Workspace script.
+    fn poll_workspace(&mut self, shared: &mut Shared, ctx: &egui::Context) {
+        let Some((_, _, at)) = &self.ws_wait else { return };
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        if at.elapsed().as_secs_f64() < 1.0 {
+            return;
+        }
+        let (path, vars, _) = self.ws_wait.take().unwrap();
+        // closed in the meantime: starting it again would surprise, the script is there to run
+        if super::ide_link::send("PING").is_err() {
+            shared.status = format!("To Workspace: Julia Editor was closed; {} loads {vars}", path.display());
+            return;
+        }
+        let (ok, line) = self.send_workspace(path, vars);
+        if self.ws_wait.is_none() {
+            shared.status = line.clone();
+            self.msg = Some((ok, line));
+        }
+    }
+
+    /// A run in Julia has ended: its To File and To Workspace blocks, as after a run here.
+    pub fn finish_julia_sinks(&mut self) {
+        if self.julia_sinks.take().is_none() {
+            return;
+        }
+        let Some(out) = self.out.take() else { return };
+        if !out.t.is_empty() {
+            let lines = self.write_sinks(&out);
+            if !lines.is_empty() {
+                let ok = lines.iter().all(|l| l.0);
+                self.msg = Some((ok, format!("Julia's run: {}", lines.into_iter().map(|l| l.1).collect::<Vec<_>>().join(" · "))));
+            }
+        }
+        self.out = Some(out);
     }
 
     /// What Display block `id` of the canvas shown shows: the value of the last run (at the time the
@@ -1689,7 +1743,8 @@ impl ScapeTab {
                               else { "Choose it for a clone the tools do not recognise" };
                     changed |= ui.selectable_value(&mut cfg.board, fqbn.to_string(), *name).on_hover_text(tip).changed();
                 }
-            }).response.on_hover_text("The board type, for uploading the sketch");
+            }).response.on_hover_text("The board type: which pins the Arduino blocks offer, and for uploading the sketch. A MinSegMega or \
+                                            MinSeg M2V5 is an Arduino Mega 2560");
         });
         let mut upload = false;
         ui.horizontal_wrapped(|ui| {
@@ -2251,19 +2306,25 @@ impl ScapeTab {
         match cmd {
             LinkCmd::LiveBegin { y, u, p, .. } => {
                 let scopes = self.diagram.empty_scopes();
+                let source = |name: &str| {
+                    let plain = name.replace('.', "_");
+                    p.iter().position(|n| n == name).map(JlSrc::Probe)
+                        .or_else(|| y.iter().position(|n| *n == plain).map(JlSrc::Y))
+                        .or_else(|| u.iter().position(|n| *n == plain).map(JlSrc::U))
+                };
+                // a sink whose signal this run does not report is left out: no file of blanks
+                let (sinks, from): (Vec<_>, Vec<_>) = self.diagram.empty_sinks().into_iter()
+                    .filter_map(|sk| source(&sk.signal).map(|s| (sk, s))).unzip();
                 let mut map = vec![];
                 for (si, s) in scopes.iter().enumerate() {
                     for (ti, (name, _, _)) in s.traces.iter().enumerate() {
-                        let plain = name.replace('.', "_");
-                        let src = p.iter().position(|n| n == name).map(JlSrc::Probe)
-                            .or_else(|| y.iter().position(|n| *n == plain).map(JlSrc::Y))
-                            .or_else(|| u.iter().position(|n| *n == plain).map(JlSrc::U));
-                        if let Some(src) = src {
+                        if let Some(src) = source(name) {
                             map.push((si, ti, src));
                         }
                     }
                 }
-                self.out = Some(scape::SimOut { nq, scopes, ..Default::default() });
+                self.out = Some(scape::SimOut { nq, scopes, sinks, ..Default::default() });
+                self.julia_sinks = Some(from);
                 self.reveal = None;
                 self.scope_fresh = true;
                 self.julia_wait = false;
@@ -2285,13 +2346,17 @@ impl ScapeTab {
                 let (ny, nu, np) = (y.len() / n, u.len() / n, p.len() / n);
                 for k in 0..n {
                     out.t.push(t[k]);
+                    let at = |src: JlSrc| match src {
+                        JlSrc::Probe(i) if i < np => p[k * np + i],
+                        JlSrc::Y(i) if i < ny => y[k * ny + i],
+                        JlSrc::U(i) if i < nu => u[k * nu + i],
+                        _ => f64::NAN,
+                    };
+                    for (sk, src) in out.sinks.iter_mut().zip(self.julia_sinks.iter().flatten()) {
+                        sk.values.push(at(*src));
+                    }
                     for &(si, ti, src) in map {
-                        let v = match src {
-                            JlSrc::Probe(i) if i < np => p[k * np + i],
-                            JlSrc::Y(i) if i < ny => y[k * ny + i],
-                            JlSrc::U(i) if i < nu => u[k * nu + i],
-                            _ => f64::NAN,
-                        };
+                        let v = at(src);
                         if let Some(tr) = out.scopes.get_mut(si).and_then(|s| s.traces.get_mut(ti)) {
                             tr.2.push(v);
                         }
@@ -2310,7 +2375,11 @@ impl ScapeTab {
                 if let Some(o) = &mut self.out {
                     o.qpos = qpos.clone();
                 }
-                self.msg = Some((true, "Julia's run is shown: ▶ Play replays it".into()));
+                // (what the sinks wrote stays in the message)
+                match &mut self.msg {
+                    Some((_, m)) if m.starts_with("Julia's run: ") => m.push_str(" · ▶ Play replays it"),
+                    m => *m = Some((true, "Julia's run is shown: ▶ Play replays it".into())),
+                }
             }
             _ => {}
         }
@@ -3029,12 +3098,19 @@ impl ScapeTab {
             self.reveal = None;
             self.scope_fresh = true;
             self.julia_wait = true;
+            self.julia_sinks = None;
             self.run_in_julia = true;
             return;
         }
         if let Some(j) = self.job.take() {
             j.cancel.store(true, Ordering::Relaxed);
+            if j.live.is_some() {
+                // what is drawn is the run just cancelled: the finished run before it is the one to keep
+                self.out = self.hw_prev.take();
+                self.hw_live = false;
+            }
         }
+        self.julia_sinks = None;
         if !self.keep_runs {
             self.out = None;
         }
@@ -3092,7 +3168,7 @@ impl ScapeTab {
         let Some(job) = &self.job else { return };
         // a run with Arduino blocks: draw it so far
         if let Some(lv) = &job.live {
-            let snap = lv.lock().ok().filter(|l| !l.scopes.is_empty() || !l.sinks.is_empty())
+            let snap = lv.lock().ok().filter(|l| l.started)
                 .map(|l| (l.t.clone(), l.scopes.clone(), l.qpos.clone(), l.sinks.clone()));
             if let Some((t, mut scopes, qpos, mut sinks)) = snap {
                 for sk in sinks.iter_mut() {
@@ -3161,6 +3237,8 @@ impl ScapeTab {
                         Some(m) => format!("'{name}': {m}. The result up to there is shown."),
                         None => format!("'{name}' became unstable at t = {t:.3} s: the result up to there is shown. Check the signs in the loop first, then try smaller gains or a smaller time step"),
                     },
+                    (None, Some(t)) if out.stopped_by.is_some() => format!("'{name}' stopped at t = {t:.2} s by {}",
+                                                                            out.stopped_by.as_deref().unwrap_or_default()),
                     (None, Some(t)) => format!("Stopped '{name}' at t = {t:.2} s (after {ms:.0} ms); the result so far is shown"),
                     // the methods are in the status bar's ⓘ tooltip (F106)
                     (None, None) => format!("Simulated {} of '{name}' in {ms:.0} ms (h = {}, mechanics {}) ⓘ",
@@ -3174,13 +3252,15 @@ impl ScapeTab {
                     };
                 }
                 // To File and To Workspace blocks (as Simulink's, after the run)
+                let mut sinks_ok = true;
                 for (ok, line) in self.write_sinks(&out) {
+                    sinks_ok &= ok;
                     shared.status = format!("{} · {line}", shared.status);
                     if !ok {
                         self.issues.push(Issue { block: None, msg: line, error: false, blocks: vec![], path: vec![] });
                     }
                 }
-                self.msg = Some((out.unstable_at.is_none() && !out.warnings.iter().any(|w| w.error), shared.status.clone()));
+                self.msg = Some((sinks_ok && out.unstable_at.is_none() && !out.warnings.iter().any(|w| w.error), shared.status.clone()));
                 if self.scopes_float && !out.scopes.is_empty() {
                     self.show_scopes = true;
                 }
@@ -4526,6 +4606,7 @@ impl ScapeTab {
             }
         }
         let model_vars = self.diagram.param_vars();
+        let board = crate::arduino::pins(&self.diagram.arduino.board);
         if !model_vars.is_empty() && !scape::mask_fields(&b.kind).is_empty() {
             let names: Vec<&str> = model_vars.iter().map(|(n, _)| n.as_str()).collect();
             ui.label(RichText::new(format!("Fields can use the model parameters: {} (Model settings).", names.join(", "))).small().weak());
@@ -4788,8 +4869,7 @@ impl ScapeTab {
                     changed |= n(ui, "Initial current", i0, 0.01, "A");
                 }
                 BKind::ArduinoAnalogIn { pin } | BKind::ArduinoDigitalIn { pin } | BKind::ArduinoDigitalOut { pin } | BKind::ArduinoPwm { pin } => {
-                    use crate::arduino::uno;
-                    let pins: &[u8] = match t { BType::AnalogIn => uno::ANALOG, BType::Pwm => uno::PWM, _ => uno::DIGITAL };
+                    let pins: &[u8] = match t { BType::AnalogIn => board.analog, BType::Pwm => board.pwm, _ => board.digital };
                     let name = |p: u8| arduino_pin(t, p);
                     ui.label("Pin");
                     egui::ComboBox::from_id_salt(("arduino_pin", id)).selected_text(name(*pin)).show_ui(ui, |ui| {
@@ -4797,30 +4877,58 @@ impl ScapeTab {
                             changed |= ui.selectable_value(pin, p, name(p)).changed();
                         }
                     }).response.on_hover_text(match t {
-                        BType::AnalogIn => "The analog input A0 … A5",
-                        BType::Pwm => "The pins with PWM, marked ~ on the board (3, 5, 6, 9, 10, 11 on an Uno)",
-                        _ => "Digital pins 2 … 13 (0 and 1 carry the USB serial)",
-                    });
+                        BType::AnalogIn => format!("The analog inputs of {}", board.name),
+                        BType::Pwm => format!("The pins with PWM, marked ~ on the board ({} on {})", crate::arduino::pin_list(board.pwm), board.name),
+                        _ => format!("The digital pins of {} (0 and 1 carry the USB serial)", board.name),
+                    } + ". Another board: Model settings ▸ Arduino ▸ Board");
+                    ui.end_row();
+                    ui.label("");
+                    ui.label(RichText::new(arduino_note(t)).small().weak());
+                    ui.end_row();
+                }
+                BKind::ArduinoMotor { pin_a, pin_b, supply } => {
+                    let (a, b) = (*pin_a, *pin_b);
+                    for (label, salt, pin, other) in [("Input A", "arduino_mot_a", pin_a, b), ("Input B", "arduino_mot_b", pin_b, a)] {
+                        ui.label(label);
+                        egui::ComboBox::from_id_salt((salt, id)).selected_text(format!("~{pin}")).show_ui(ui, |ui| {
+                            for &p in board.pwm.iter().filter(|p| **p != other) {
+                                changed |= ui.selectable_value(pin, p, format!("~{p}")).changed();
+                            }
+                        }).response.on_hover_text(format!("The driver's input: a pin with PWM ({} on {}). MinSegMega motor 1: A = 44, B = 45; \
+                                                           MinSeg M2V5: A = 7, B = 6", crate::arduino::pin_list(board.pwm), board.name));
+                        ui.end_row();
+                    }
+                    changed |= n(ui, "Supply voltage", supply, 0.1, "V");
+                    ui.label("");
+                    ui.label(RichText::new(arduino_note(t)).small().weak());
+                    ui.end_row();
+                }
+                BKind::ArduinoImu { signal } => {
+                    ui.label("Signal");
+                    egui::ComboBox::from_id_salt(("arduino_imu", id)).selected_text(signal.label()).show_ui(ui, |ui| {
+                        for s in crate::arduino::ImuSignal::ALL {
+                            changed |= ui.selectable_value(signal, s, format!("{} [{}]", s.label(), s.unit())).changed();
+                        }
+                    }).response.on_hover_text("The axes x, y, z are printed on the sensor's board");
                     ui.end_row();
                     ui.label("");
                     ui.label(RichText::new(arduino_note(t)).small().weak());
                     ui.end_row();
                 }
                 BKind::ArduinoEncoder { pin_a, pin_b } => {
-                    use crate::arduino::uno;
                     ui.label("Channel A");
                     egui::ComboBox::from_id_salt(("arduino_enc_a", id)).selected_text(format!("D{pin_a}")).show_ui(ui, |ui| {
-                        for &p in uno::INTERRUPT {
+                        for &p in board.interrupt {
                             changed |= ui.selectable_value(pin_a, p, format!("D{p}")).changed();
                         }
-                    }).response.on_hover_text("Channel A needs a pin with an interrupt: 2 or 3 on an Uno");
+                    }).response.on_hover_text(format!("Channel A needs a pin with an interrupt: {} on {}", crate::arduino::pin_list(board.interrupt), board.name));
                     ui.end_row();
                     ui.label("Channel B");
                     egui::ComboBox::from_id_salt(("arduino_enc_b", id)).selected_text(format!("D{pin_b}")).show_ui(ui, |ui| {
-                        for &p in uno::DIGITAL.iter().filter(|p| **p != *pin_a) {
+                        for &p in board.digital.iter().filter(|p| **p != *pin_a) {
                             changed |= ui.selectable_value(pin_b, p, format!("D{p}")).changed();
                         }
-                    }).response.on_hover_text("Channel B: any other digital pin. On the other interrupt pin it counts 4 per line, else 2");
+                    }).response.on_hover_text("Channel B: any other digital pin. On an interrupt pin too it counts 4 per line, else 2");
                     ui.end_row();
                     if *pin_b == *pin_a {
                         *pin_b = if *pin_a == 2 { 3 } else { 2 };
@@ -4867,6 +4975,13 @@ impl ScapeTab {
                 BKind::Saturation { lo, hi } => {
                     changed |= n(ui, "Lower limit", lo, 0.1, "");
                     changed |= n(ui, "Upper limit", hi, 0.1, "");
+                }
+                BKind::StopSim { limit } => {
+                    changed |= n(ui, "Limit", limit, 0.05, "");
+                    ui.label("");
+                    ui.label(RichText::new("The run ends when |u| is above the limit (0: at any input that is not zero). On an Arduino run \
+                                            every output is switched off.").small().weak());
+                    ui.end_row();
                 }
                 BKind::Relay { on, off, y_on, y_off } => {
                     changed |= n(ui, "Switch-on point", on, 0.01, "");
@@ -5069,6 +5184,10 @@ impl ScapeTab {
                     if let Err(e) = scape::julia_var_ok(var) {
                         ui.label("");
                         ui.label(RichText::new(format!("⚠ {e}")).small().color(pal().bad));
+                        ui.end_row();
+                    } else if scape::julia_hides(var) {
+                        ui.label("");
+                        ui.label(RichText::new(format!("⚠ This hides Julia's own {var} in Julia Editor: another name is safer")).small().color(pal().warn));
                         ui.end_row();
                     }
                     ui.label("");
@@ -7413,6 +7532,7 @@ impl ScapeTab {
         self.poll_job(shared, &ui.ctx().clone());
         self.poll_upload(shared, &ui.ctx().clone());
         self.poll_board(shared, &ui.ctx().clone());
+        self.poll_workspace(shared, &ui.ctx().clone());
 
         egui::Panel::top("scape_menubar").show(ui, |ui| self.menu_bar(ui, shared));
         // the programs KinetusLab opens, each with its icon (as Julia Editor's toolbar)
@@ -8190,7 +8310,85 @@ fn gallery_icon(p: &egui::Painter, r: Rect, name: &str) {
     let runs = pal().runs;
     let n = name.to_lowercase();
     let has = |k: &str| n.contains(k);
-    if has("arduino") {
+    if has("minseg") {
+        // the balancing robot from the side, leaning: its wheel, the board standing on it, the battery
+        // behind; beside it what the example shows (the three signals of the test, or the wheel's speed)
+        let speed = has("speed");
+        let balance = has("balance");
+        // the M2V5 has small wheels and a knob on its board, the MinSegMega one large pair
+        let small = has("m2v5");
+        let rad = if small { 0.15f32 } else { 0.2 };
+        let (cx, cy) = (0.42f32, 0.9 - rad);
+        let (sa, ca) = 14f32.to_radians().sin_cos();
+        // u: to the front, v: up along the board, from the wheel's axle
+        let rot = |u: f32, v: f32| (cx + u * ca + v * sa, cy + u * sa - v * ca);
+        let quad = |u0: f32, v0: f32, u1: f32, v1: f32, col: Color32| {
+            let q = [rot(u0, v0), rot(u1, v0), rot(u1, v1), rot(u0, v1)];
+            p.add(EShape::convex_polygon(q.iter().map(|q| m(q.0, q.1)).collect(), col, st(1.0, ink)));
+        };
+        ground(0.05, 0.85, 0.9);
+        let top = 0.86 - rad;
+        dash((cx, cy), (cx, cy - top), pal().muted);
+        quad(-0.17, 0.12, -0.06, top * 0.72, pal().muted);
+        quad(-0.06, -0.03, 0.03, top, arduino_colour());
+        // chips on the board, seen from its edge
+        quad(0.03, top * 0.62, 0.07, top * 0.82, ink);
+        if small {
+            quad(0.03, top * 0.36, 0.09, top * 0.48, pal().warn);
+        }
+        ball(cx, cy, rad, ink);
+        ball(cx, cy, rad * 0.62, pal().tile);
+        for k in 0..3 {
+            let (s, c) = (k as f32 * std::f32::consts::PI / 3.0 + 0.3).sin_cos();
+            let q = rad * 0.6;
+            line(&[(cx - q * c, cy - q * s), (cx + q * c, cy + q * s)], st(1.6, ink));
+        }
+        ball(cx, cy, 0.035, body);
+        if balance {
+            // the tilt falls to zero; the robot rolls to and fro under its body
+            line(&[(1.05, 0.12), (1.05, 0.86)], st(1.4, pal().axis));
+            dash((1.05, 0.5), (1.93, 0.5), pal().reference);
+            line(&(0..=60).map(|i| {
+                let t = i as f32 / 60.0;
+                (1.05 + 0.86 * t, 0.5 - 0.34 * (-4.0 * t).exp() * (13.0 * t).cos())
+            }).collect::<Vec<_>>(), st(2.2, sig));
+            label(1.82, 0.38, "tilt", pal().muted, 10.0);
+            arrow((0.66, 0.78), (0.84, 0.78), sig);
+            arrow((0.18, 0.78), (0.0, 0.78), sig);
+        } else if speed {
+            // the wheel turns, and its speed settles at the setpoint
+            let arc: Vec<(f32, f32)> = (0..=14).map(|i| {
+                let a = (200.0 + 130.0 * i as f32 / 14.0).to_radians();
+                (cx + (rad + 0.07) * a.cos(), cy + (rad + 0.07) * a.sin())
+            }).collect();
+            line(&arc[..13], st(2.2, sig));
+            arrow(arc[12], arc[14], sig);
+            line(&[(1.05, 0.12), (1.05, 0.86), (1.93, 0.86)], st(1.4, pal().axis));
+            dash((1.05, 0.32), (1.93, 0.32), pal().reference);
+            let f = step2(0.55, 14.0, 0.08);
+            line(&(0..=60).map(|i| {
+                let t = i as f32 / 60.0;
+                (1.05 + 0.86 * t, 0.86 - 0.54 * f(t))
+            }).collect::<Vec<_>>(), st(2.2, sig));
+        } else {
+            let wave = [(1.35, 0.26), (1.35, 0.1), (1.53, 0.1), (1.53, 0.26), (1.71, 0.26), (1.71, 0.1), (1.89, 0.1), (1.89, 0.26)];
+            line(&wave, st(2.0, sig));
+            // the counts: a staircase
+            let mut stairs = vec![(1.35, 0.6)];
+            for k in 0..5 {
+                let (x, y) = (1.35 + 0.108 * (k + 1) as f32, 0.6 - 0.045 * k as f32);
+                stairs.extend([(x, y), (x, y - 0.045)]);
+            }
+            line(&stairs[..stairs.len() - 1], st(2.0, body));
+            line(&(0..=40).map(|i| {
+                let t = i as f32 / 40.0;
+                (1.35 + 0.54 * t, 0.82 - 0.09 * (t * 4.0 * std::f32::consts::PI).sin())
+            }).collect::<Vec<_>>(), st(2.0, arduino_colour()));
+            for (y, t) in [(0.18, "volts"), (0.5, "counts"), (0.82, "tilt")] {
+                p.text(m(1.27, y), Align2::RIGHT_CENTER, t, FontId::proportional(font_px(10.0)), pal().muted);
+            }
+        }
+    } else if has("arduino") {
         // a PC and the board joined by a USB cable; the board's pin header, its LED or a motor
         let board = arduino_colour();
         boxed(0.05, 0.25, 0.55, 0.7, pal().muted);
@@ -8636,7 +8834,11 @@ fn arduino_note(t: BType) -> &'static str {
                               driver. Written every sample time Ts; off when the run ends.",
         BType::Pwm => "Duty = u rounded and limited to 0 … 255 (255: always on), about 490 Hz (980 Hz on 5 and 6). Drive a motor \
                        through a driver board (e.g. L298N), never straight from the pin. Off when the run ends.",
-        _ => "y = counts: 4 per encoder line with both channels on interrupt pins (2 and 3), else 2. Angle [rad] = \
+        BType::MotorDriver => "u = motor voltage [V], limited to ± the supply. For a driver with two inputs per motor (DRV8833, as on the \
+                               MinSeg); 0 V brakes. The motor turns freely when the run ends.",
+        BType::Imu => "An MPU6050 on SDA and SCL, ±2 g and ±500 °/s. Tilt from an acceleration a: θ ≈ a/9.81 (small angles, at rest). \
+                       Read every sample time Ts (Model settings).",
+        _ => "y = counts: 4 per encoder line with both channels on interrupt pins (2 and 3 on an Uno), else 2. Angle [rad] = \
               counts·2π/(4·lines per turn). It starts at 0 when the run starts.",
     }
 }
@@ -8795,6 +8997,9 @@ fn glyph(p: &egui::Painter, k: &BKind, r: Rect, z: f32, flip: bool) {
             p.add(EShape::line(xy.iter().map(|(x, yy)| pos2(c.x + (x - 1.0) * h, y + yy * v)).collect(), Stroke::new(1.2, ink)));
         }
         BKind::ArduinoEncoder { pin_a, pin_b } => txt(&format!("Encoder\nD{pin_a} D{pin_b}"), 10.5),
+        BKind::ArduinoMotor { pin_a, pin_b, .. } => txt(&format!("Motor [V]\n~{pin_a} ~{pin_b}"), 10.5),
+        BKind::ArduinoImu { signal } => txt(&format!("{} {}\n{}", if signal.is_gyro() { "Gyro" } else { "Accel" },
+                                                     ["x", "y", "z"][*signal as usize % 3], signal.unit()), 10.5),
         BKind::VoltageSource { .. } | BKind::CurrentSource { .. } | BKind::VoltageSensor | BKind::CurrentSensor | BKind::EmConverter { .. } => {
             let rad = 9.0 * z.max(0.5);
             p.circle_stroke(c, rad, st);
@@ -8999,6 +9204,19 @@ fn glyph(p: &egui::Painter, k: &BKind, r: Rect, z: f32, flip: bool) {
             p.text(c + vec2(0.0, 6.0 * z), Align2::CENTER_CENTER, "f(u)", fs(12.0), ink);
         }
         BKind::Display { .. } => display_box(p, r, z, "0"),
+        BKind::StopSim { limit } => {
+            // a stop sign, and what trips it
+            let rad = 7.0 * z.max(0.5);
+            let o = c - vec2(0.0, 5.0 * z);
+            let pts: Vec<Pos2> = (0..8).map(|i| {
+                let a = (22.5 + 45.0 * i as f32).to_radians();
+                o + vec2(a.cos(), a.sin()) * rad
+            }).collect();
+            p.add(EShape::convex_polygon(pts, pal().bad, Stroke::new(1.0, ink)));
+            p.rect_filled(Rect::from_center_size(o, vec2(rad * 0.8, rad * 0.8)), 0.0, pal().canvas);
+            let t = if *limit == 0.0 { "u ≠ 0".to_string() } else { format!("|u| > {}", fmt_short(*limit)) };
+            p.text(c + vec2(0.0, 9.0 * z), Align2::CENTER_CENTER, t, fs(9.0), ink);
+        }
         BKind::ToFile { file } => {
             // a page with a folded corner, and the file's name
             let (pw, ph) = (9.0 * z.max(0.5), 12.0 * z.max(0.5));
@@ -9074,6 +9292,61 @@ mod tests {
     }
 
     use super::*;
+
+    /// A run in Julia (a model with a Julia Function block) fills the Displays while it runs and writes
+    /// the To File blocks once when it ends.
+    #[test]
+    fn a_julia_run_feeds_the_sinks() {
+        use crate::link::LinkCmd;
+        let dir = std::env::temp_dir().join(format!("kinetuslab_julia_sinks_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("y.csv");
+        let mut t = ScapeTab::new();
+        let mut d = Diagram::default();
+        let g = d.add_named("Half", BKind::Gain { k: 0.5 }, [0.0, 0.0]);
+        let show = d.add_named("Show", BKind::Display { digits: 4 }, [100.0, 0.0]);
+        let save = d.add_named("Save", BKind::ToFile { file: file.display().to_string() }, [100.0, 100.0]);
+        for b in [show, save] {
+            d.wires.push(scape::Wire::new(PortRef::new(g, "y"), PortRef::new(b, "u")));
+        }
+        t.diagram = d;
+        t.on_julia(&LinkCmd::LiveBegin { y: vec![], u: vec![], p: vec!["other".into(), "Half".into()], yu: vec![], uu: vec![] });
+        t.on_julia(&LinkCmd::Live { t: vec![0.0, 0.5], y: vec![], u: vec![], p: vec![9.0, 1.0, 9.0, 2.0] });
+        t.on_julia(&LinkCmd::Live { t: vec![1.0], y: vec![], u: vec![], p: vec![9.0, 3.0] });
+        let sinks = &t.out.as_ref().unwrap().sinks;
+        assert_eq!(sinks.len(), 2);
+        assert!(sinks.iter().all(|s| s.values == [1.0, 2.0, 3.0]), "{sinks:?}");
+        assert!(!file.exists(), "not before the run ends");
+        t.finish_julia_sinks();
+        let csv = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(csv.lines().count(), 4, "{csv}");
+        assert!(t.msg.as_ref().is_some_and(|m| m.0 && m.1.starts_with("Julia's run: ")), "{:?}", t.msg);
+        // another plot from Julia does not write it again
+        std::fs::remove_file(&file).unwrap();
+        t.finish_julia_sinks();
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ▶ Run during an Arduino run cancels it and keeps the finished run before it, not the cancelled one.
+    #[test]
+    fn running_again_keeps_the_finished_run() {
+        let mut t = ScapeTab::new();
+        t.diagram = Diagram { stop_time: 0.01, ..Default::default() };
+        t.keep_runs = true;
+        let run = |end: f64| scape::SimOut { t: vec![0.0, end], ..Default::default() };
+        let (_tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        t.job = Some(Job { cancel: cancel.clone(), progress: Arc::new(AtomicU32::new(0)), rx, t0: Instant::now(), name: "m".into(),
+                           ran: Diagram::default(), live: Some(Arc::new(std::sync::Mutex::new(scape::Live::default()))),
+                           live_names: HashMap::new(), live_paths: HashMap::new() });
+        t.hw_live = true;
+        t.hw_prev = Some(run(5.0));
+        t.out = Some(run(0.7));
+        t.run(&egui::Context::default());
+        assert!(cancel.load(Ordering::Relaxed) && !t.hw_live);
+        assert_eq!(t.out.as_ref().map(|o| o.t[1]), Some(5.0));
+    }
 
     fn names(t: &ScapeTab) -> Vec<String> {
         t.diagram.blocks.iter().map(|b| b.name.clone()).collect()

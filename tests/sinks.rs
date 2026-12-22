@@ -78,7 +78,7 @@ fn files_and_the_workspace_script() {
     let script = scape::workspace_script(&out, &dir, "ramp").unwrap().unwrap();
     assert_eq!(script.file_name().unwrap(), "ramp_workspace.jl");
     let jl = std::fs::read_to_string(&script).unwrap();
-    assert!(jl.contains("yout = let rows") && jl.contains("time = first.(rows), data = last.(rows)"), "{jl}");
+    assert!(jl.contains("yout = let rows") && jl.contains("time = Base.first.(rows), data = Base.last.(rows)"), "{jl}");
     assert!(!jl.contains("using "), "Base Julia only");
     assert!(dir.join("ramp_yout.csv").is_file());
     // no To Workspace block: no script
@@ -118,6 +118,106 @@ fn sink_names_are_checked() {
     let w = d.signal_issues();
     assert!(w.iter().any(|i| !i.error && i.msg.contains("Loose.u is not connected")), "{w:?}");
     assert!(d.simulate("x").is_ok());
+}
+
+/// `Y` and `y` are two Julia variables but one file name on Windows: each gets its own data.
+#[test]
+fn workspace_variables_that_differ_in_case() {
+    let mut out = model().simulate("sinks").unwrap();
+    let mut second = out.sinks.iter().find(|s| s.kind == Some(BType::ToWorkspace)).unwrap().clone();
+    second.target = "Yout".into();
+    second.values.iter_mut().for_each(|v| *v = 7.0);
+    out.sinks.push(second);
+    let dir = tmp("case");
+    let jl = std::fs::read_to_string(scape::workspace_script(&out, &dir, "m").unwrap().unwrap()).unwrap();
+    let last = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap().lines().last().unwrap().split(',').nth(1).unwrap().parse::<f64>().unwrap();
+    assert!((last("m_yout.csv") - 1.0).abs() < 1e-9);
+    assert_eq!(last("m_Yout.2.csv"), 7.0);
+    assert!(jl.contains("m_yout.csv") && jl.contains("m_Yout.2.csv"), "{jl}");
+}
+
+/// Every way to write one file name counts as the same file, before the run and when writing.
+#[test]
+fn two_blocks_cannot_write_one_file() {
+    for (other, clash) in [("ramp_out.csv", true), ("./Ramp_Out", true), ("x/../ramp_out.csv", true), ("ramp_out.txt", false), ("ramp_out2", false)] {
+        let mut d = model();
+        let f2 = d.add_named("Save2", BKind::ToFile { file: other.into() }, [500.0, 100.0]);
+        let g = d.by_name("Half").unwrap().id;
+        d.wires.push(Wire::new(PortRef::new(g, "y"), PortRef::new(f2, "u")));
+        assert_eq!(d.signal_issues().iter().any(|i| i.error && i.msg.contains("file")), clash, "{other}");
+    }
+    // a full path to the file another block names shortly: seen when the folder is known
+    let dir = tmp("one_file");
+    let mut out = model().simulate("sinks").unwrap();
+    let mut second = out.sinks.iter().find(|s| s.kind == Some(BType::ToFile)).unwrap().clone();
+    second.name = "Save2".into();
+    second.target = dir.join("ramp_out.csv").display().to_string();
+    out.sinks.push(second);
+    let l = scape::write_sink_files(&out, &dir);
+    assert!(l[0].0 && !l[1].0 && l[1].1.contains("Save writes the same file"), "{l:?}");
+}
+
+/// ".csv" is added unless the name has an extension; the number of "run1.5" is not one.
+#[test]
+fn file_names_get_their_extension() {
+    let dir = std::path::Path::new("d");
+    for (f, want) in [("run1.5", "run1.5.csv"), ("run", "run.csv"), ("run.csv", "run.csv"), ("a.txt", "a.txt"), ("run.", "run.csv"), ("v1.2.dat", "v1.2.dat")] {
+        assert_eq!(scape::sink_file_path(f, dir), dir.join(want), "{f}");
+    }
+}
+
+/// Julia's own names work as variables, with a warning; names Julia cannot read are errors.
+#[test]
+fn names_julia_already_uses() {
+    for v in ["_", "__", "Base", "Main"] {
+        assert!(scape::julia_var_ok(v).is_err(), "{v}");
+    }
+    let mut d = model();
+    let id = d.by_name("Keep").unwrap().id;
+    d.block_mut(id).unwrap().kind = BKind::ToWorkspace { var: "length".into() };
+    let i = d.signal_issues();
+    assert!(i.iter().any(|i| !i.error && i.msg.contains("hides Julia's own length")) && i.iter().all(|i| !i.error), "{i:?}");
+}
+
+/// The script loads right in Julia, twice, whatever Julia function the variable is named after.
+#[test]
+fn the_workspace_script_runs_in_julia() {
+    let mut out = model().simulate("sinks").unwrap();
+    let ws = out.sinks.iter().find(|s| s.kind == Some(BType::ToWorkspace)).unwrap().clone();
+    out.sinks.retain(|s| s.kind != Some(BType::ToWorkspace));
+    let vars = ["yout", "Yout", "first", "last", "length", "println", "parse", "split", "Float64", "eachline"];
+    for v in vars {
+        out.sinks.push(scape::SinkData { target: v.into(), ..ws.clone() });
+    }
+    let dir = tmp("julia");
+    let script = scape::workspace_script(&out, &dir, "m").unwrap().unwrap();
+    let check: String = vars.iter().map(|v| format!("Base.length({v}.time) == 101 && Base.last({v}.data) ≈ 1 || Base.error(\"{v}\")\n")).collect();
+    let main = dir.join("main.jl");
+    let inc = format!("Base.include(Main, raw\"{}\")\n", script.display());
+    std::fs::write(&main, format!("{inc}{inc}{check}Base.println(\"ALL GOOD\")\n")).unwrap();
+    let r = match std::process::Command::new("julia").arg("--startup-file=no").arg(&main).output() {
+        Ok(r) => r,
+        Err(e) => return eprintln!("skipped: no julia ({e})"),
+    };
+    let text = format!("{}{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
+    assert!(r.status.success() && text.contains("ALL GOOD"), "{text}");
+}
+
+/// The Julia controller reports the sinks' signals too, so a run in Julia can fill them.
+#[test]
+fn the_julia_controller_reports_the_sinks() {
+    let mut d = model();
+    let sc = d.by_name("Scope").unwrap().id;
+    d.wires.retain(|w| w.b.block != sc);
+    d.blocks.retain(|b| b.id != sc);
+    let c = d.julia_controller("m").unwrap();
+    assert!(c.contains("probes = [\"Half\"]") && c.contains("pr[1] = Half"), "{c}");
+    let ids: Vec<u32> = ["Show", "Keep"].iter().map(|n| d.by_name(n).unwrap().id).collect();
+    let sub = d.group(&ids).unwrap();
+    let s = d.empty_sinks();
+    assert_eq!(s.len(), 3);
+    assert!(s.iter().all(|s| s.signal == "Half" && s.values.is_empty()), "{s:?}");
+    assert_eq!(s.iter().find(|s| s.name.ends_with("Show")).unwrap().path[0], sub);
 }
 
 /// Sinks are not part of the controller: the Julia export and the list of signal blocks leave them
@@ -175,7 +275,32 @@ fn a_display_follows_an_arduino_run() {
 #[test]
 fn display_digits() {
     for (v, d, s) in [(0.123456, 4, "0.1235"), (14.987, 4, "14.99"), (1.0, 4, "1.000"), (0.0, 4, "0"), (-2.5, 2, "-2.5"),
-                      (1234567.0, 4, "1234567"), (1.2345e9, 4, "1.234e9"), (0.000012345, 3, "1.23e-5"), (1023.0, 3, "1023")] {
+                      (1234567.0, 4, "1234567"), (1.2345e9, 4, "1.234e9"), (0.000012345, 3, "1.23e-5"), (1023.0, 3, "1023"),
+                      // rounding up to the next power of ten adds no digit
+                      (9.9996, 4, "10.00"), (0.99996, 4, "1.000"), (-99.96, 3, "-100"), (999999999.9, 4, "1.000e9")] {
         assert_eq!(scape::fmt_digits(v, d), s, "{v} with {d} digits");
     }
+}
+
+/// Stop Simulation ends the run at the first time |u| is above its limit, and says so; 0 stops at any
+/// non-zero input; a negative limit is an error.
+#[test]
+fn stop_simulation_ends_the_run() {
+    let model = |limit: f64, slope: f64| {
+        let mut d = Diagram { stop_time: 2.0, timestep: 0.001, ..Default::default() };
+        let r = d.add_named("Ramp", BKind::Ramp { t0: 0.5, slope }, [0.0, 0.0]);
+        let s = d.add_named("Enough", BKind::StopSim { limit }, [200.0, 0.0]);
+        d.wires.push(Wire::new(PortRef::new(r, "y"), PortRef::new(s, "u")));
+        d
+    };
+    for slope in [1.0, -1.0] {
+        let out = model(0.6, slope).simulate("stop").unwrap();
+        assert!((out.stopped_at.unwrap() - 1.101).abs() < 0.0015, "{:?}", out.stopped_at);
+        assert_eq!(out.stopped_by.as_deref(), Some("Enough: |u| went above 0.6"));
+    }
+    assert!((model(0.0, 1.0).simulate("stop").unwrap().stopped_at.unwrap() - 0.501).abs() < 0.0015);
+    let out = model(5.0, 1.0).simulate("stop").unwrap();
+    assert!(out.stopped_at.is_none() && out.stopped_by.is_none());
+    let e = model(-1.0, 1.0).simulate("stop").unwrap_err();
+    assert!(e.iter().any(|i| i.error && i.msg.contains("0 or more")), "{e:?}");
 }

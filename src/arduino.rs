@@ -12,7 +12,7 @@
 //! |---|---|---|
 //! | `H` hello | — | `h`: protocol version, board kind |
 //! | `C` configure | per channel: kind, pin, pin 2 | `c`: 0 = OK, else error code and channel |
-//! | `R` read | — | `r`: per input channel, an i32 (little-endian) |
+//! | `R` read | — | `r`: per input channel, an i32 (little-endian); `e` when the motion sensor fails (outputs off) |
 //! | `W` write | per output channel, an i16 (little-endian) | — |
 //! | `X` stop | — | `x` (every output off) |
 //!
@@ -24,7 +24,8 @@ use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 /// The protocol version this program speaks (the sketch reports its own in `h`).
-pub const PROTOCOL: u8 = 1;
+/// 2: motors with two inputs and the motion sensor (2026-12-22).
+pub const PROTOCOL: u8 = 2;
 /// The serial speed of the sketch [baud].
 pub const BAUD: u32 = 115_200;
 /// The sketch turns every output off after this long without a frame [ms].
@@ -46,11 +47,15 @@ pub enum IoKind {
     Pwm = 4,
     /// a quadrature encoder on two pins: counts
     Encoder = 5,
+    /// a motor on an H-bridge with two PWM inputs (DRV8833): −255 … 255 of the supply voltage
+    Motor = 6,
+    /// one value of a motion sensor (MPU6050) on SDA and SCL; the pin is the value's number ([`ImuSignal`])
+    Imu = 7,
 }
 
 impl IoKind {
     pub fn is_input(self) -> bool {
-        matches!(self, IoKind::AnalogIn | IoKind::DigitalIn | IoKind::Encoder)
+        matches!(self, IoKind::AnalogIn | IoKind::DigitalIn | IoKind::Encoder | IoKind::Imu)
     }
 }
 
@@ -64,16 +69,87 @@ pub struct IoChan {
     pub pin2: u8,
 }
 
-/// The Arduino Uno's pins, as the Arduino blocks offer them.
-pub mod uno {
-    /// analog inputs A0 … A5
-    pub const ANALOG: &[u8] = &[0, 1, 2, 3, 4, 5];
-    /// digital pins 2 … 13 (0 and 1 carry the USB serial)
-    pub const DIGITAL: &[u8] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+/// What an IMU block gives: one axis of the accelerometer or of the gyro.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ImuSignal {
+    AccX = 0,
+    AccY = 1,
+    AccZ = 2,
+    #[default]
+    GyroX = 3,
+    GyroY = 4,
+    GyroZ = 5,
+}
+
+impl ImuSignal {
+    pub const ALL: [ImuSignal; 6] = [ImuSignal::AccX, ImuSignal::AccY, ImuSignal::AccZ, ImuSignal::GyroX, ImuSignal::GyroY, ImuSignal::GyroZ];
+    pub fn is_gyro(self) -> bool {
+        self as u8 >= 3
+    }
+    pub fn label(self) -> &'static str {
+        ["Acceleration x", "Acceleration y", "Acceleration z", "Angular rate x", "Angular rate y", "Angular rate z"][self as usize]
+    }
+    pub fn unit(self) -> &'static str {
+        if self.is_gyro() { "rad/s" } else { "m/s²" }
+    }
+    /// The sensor's reading → SI units: ±2 g at 16384 per g, ±500 °/s at 65.5 per °/s (the sketch sets
+    /// these ranges).
+    pub fn scale(self) -> f64 {
+        if self.is_gyro() { (1.0f64 / 65.5).to_radians() } else { 9.80665 / 16384.0 }
+    }
+}
+
+/// A board's pins, as the Arduino blocks offer them.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Pins {
+    pub name: &'static str,
+    /// analog inputs (0 = A0)
+    pub analog: &'static [u8],
+    /// digital pins (0 and 1 carry the USB serial)
+    pub digital: &'static [u8],
     /// the pins with PWM (marked ~ on the board)
-    pub const PWM: &[u8] = &[3, 5, 6, 9, 10, 11];
+    pub pwm: &'static [u8],
     /// the pins with an external interrupt (an encoder's channel A must be one)
-    pub const INTERRUPT: &[u8] = &[2, 3];
+    pub interrupt: &'static [u8],
+    /// SDA and SCL (the motion sensor's) as digital pins; none where they are analog pins (`i2c_analog`)
+    pub i2c: &'static [u8],
+    pub i2c_analog: &'static [u8],
+}
+
+/// The Arduino Uno's pins (also the Nano's and UNO R4's that the blocks use).
+pub const UNO: Pins = Pins {
+    name: "an Uno",
+    analog: &[0, 1, 2, 3, 4, 5],
+    digital: &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+    pwm: &[3, 5, 6, 9, 10, 11],
+    interrupt: &[2, 3],
+    i2c: &[],
+    i2c_analog: &[4, 5],
+};
+
+/// The Arduino Mega 2560's pins (the MinSegMega and the MinSeg M2V5 kit).
+pub const MEGA: Pins = Pins {
+    name: "a Mega 2560",
+    analog: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    digital: &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+               33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53],
+    pwm: &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 44, 45, 46],
+    interrupt: &[2, 3, 18, 19, 20, 21],
+    i2c: &[20, 21],
+    i2c_analog: &[],
+};
+
+/// The FQBN of the Mega 2560.
+pub const MEGA_FQBN: &str = "arduino:avr:mega";
+
+/// The pins of the board chosen in Model settings (an FQBN; Automatic: the Uno's, which every board has).
+pub fn pins(fqbn: &str) -> &'static Pins {
+    if fqbn.starts_with(MEGA_FQBN) { &MEGA } else { &UNO }
+}
+
+/// "3, 5, 6, 9": pins in words.
+pub fn pin_list(p: &[u8]) -> String {
+    p.iter().map(u8::to_string).collect::<Vec<_>>().join(", ")
 }
 
 /// The KinetusLab IO sketch (upload it to the board once).
@@ -155,17 +231,24 @@ pub trait Board: Send {
     fn read(&mut self) -> Result<Vec<i32>, String>;
     /// Write every output channel, in the configured order.
     fn write(&mut self, values: &[i16]) -> Result<(), String>;
+    /// Between two samples far apart: tell the board that the PC is still there, so that its watchdog
+    /// ([`WATCHDOG_MS`]) leaves the outputs as they are.
+    fn keep_alive(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     /// Turn every output off (also on drop).
     fn stop(&mut self);
     /// A short description for the status line ("Arduino on COM3").
     fn describe(&self) -> String;
 }
 
-/// The value an output block sends: PWM duty 0 … 255 (rounded), Digital Output HIGH when u ≥ 0.5.
+/// The value an output block sends: PWM duty 0 … 255 (rounded), Digital Output HIGH when u ≥ 0.5, a
+/// motor −255 … 255 (the part of the supply voltage, with its sign).
 pub fn output_value(kind: IoKind, u: f64) -> i16 {
     match kind {
         IoKind::Pwm => if u.is_finite() { u.round().clamp(0.0, 255.0) as i16 } else { 0 },
         IoKind::DigitalOut => i16::from(u >= 0.5),
+        IoKind::Motor => if u.is_finite() { u.round().clamp(-255.0, 255.0) as i16 } else { 0 },
         _ => 0,
     }
 }
@@ -199,6 +282,16 @@ pub struct SerialBoard {
     configured: bool,
     /// what the sketch says it runs on (its `boardKind`)
     kind: u8,
+    /// the last outputs written, sent again by `keep_alive`
+    held: Vec<u8>,
+}
+
+/// When to say hello for the n-th time [ms after the port opened]. Once at once, for a board that does not
+/// restart when its port opens (UNO R4). Then not before 1.5 s: a Mega 2560's bootloader runs for the first
+/// second, and a hello that reaches it there keeps it from ever starting the sketch (measured on a
+/// MinSegMega V4: a hello at 0.5 s blocks it, at 0 or from 1 s on it does not).
+fn hello_at(n: u64) -> u64 {
+    if n == 0 { 0 } else { 1500 + 500 * (n - 1) }
 }
 
 /// Why a port could not be used, for [`check_board`].
@@ -215,7 +308,7 @@ enum OpenError {
 
 impl SerialBoard {
     /// Open `port` ("COM3"; empty: the first port where a board answers) and say hello. Opening the
-    /// port resets an Uno, whose bootloader takes up to about 2 s: hello is repeated until then.
+    /// port resets an Uno or a Mega, whose bootloader runs first: see [`hello_at`].
     pub fn open(port: &str) -> Result<SerialBoard, String> {
         if port.trim().is_empty() {
             // a Bluetooth port tries to reach its device when opened (seconds each): not an Arduino on a cable
@@ -251,13 +344,13 @@ impl SerialBoard {
     /// Open one port and wait for the sketch's hello.
     fn open_port(port: &str) -> Result<SerialBoard, OpenError> {
         let p = sys::Port::open(port, BAUD).map_err(OpenError::Port)?;
-        let mut b = SerialBoard { port: p, name: port.to_string(), de: Deframer::default(), n_in: 0, configured: false, kind: 0 };
+        let mut b = SerialBoard { port: p, name: port.to_string(), de: Deframer::default(), n_in: 0, configured: false, kind: 0, held: vec![] };
         let t0 = Instant::now();
-        let mut last = None::<Instant>;
+        let mut said = 0;
         loop {
-            if last.is_none_or(|l| l.elapsed() > Duration::from_millis(250)) {
+            if t0.elapsed() >= Duration::from_millis(hello_at(said)) {
                 b.send(b'H', &[]).map_err(OpenError::Io)?;
-                last = Some(Instant::now());
+                said += 1;
             }
             if let Some((cmd, pl)) = b.recv(Duration::from_millis(60)).map_err(OpenError::Io)? {
                 if cmd == b'h' && pl.len() >= 2 {
@@ -305,6 +398,10 @@ impl SerialBoard {
                 if cmd == want {
                     return Ok(pl);
                 }
+                if cmd == b'e' {
+                    return Err("the motion sensor (IMU) stopped answering, so the board switched its outputs off: check that it is \
+                                firmly plugged in".into());
+                }
             }
         }
         Err(format!("the Arduino on {} did not answer within {} ms (was the cable unplugged?)", self.name, wait.as_millis()))
@@ -322,7 +419,8 @@ impl Board for SerialBoard {
         match r.as_slice() {
             [0, ..] => {}
             [code, k, ..] => {
-                let what = match code { 1 => "this pin cannot do that", 2 => "too many encoders (at most 2)", 3 => "too many channels", _ => "rejected" };
+                let what = match code { 1 => "this pin cannot do that", 2 => "too many encoders (at most 2)", 3 => "too many channels",
+                    4 => "no MPU6050 motion sensor answers on SDA and SCL: check that it is plugged in, the right way round", _ => "rejected" };
                 return Err(format!("the Arduino refused channel {} ({what})", *k as usize + 1));
             }
             _ => return Err("the Arduino refused the pin set-up".into()),
@@ -347,13 +445,20 @@ impl Board for SerialBoard {
             return Ok(());
         }
         let pl: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        self.send(b'W', &pl)
+        self.send(b'W', &pl)?;
+        self.held = pl;
+        Ok(())
+    }
+    fn keep_alive(&mut self) -> Result<(), String> {
+        // the same outputs again: it has no reply, so it cannot be mistaken for the next sample's
+        if self.held.is_empty() { Ok(()) } else { self.port.write_all(&frame(b'W', &self.held)).map_err(|e| format!("writing to {}: {e}", self.name)) }
     }
     fn stop(&mut self) {
         if self.configured {
             let _ = self.send(b'X', &[]);
             let _ = self.expect(b'x', Duration::from_millis(200));
             self.configured = false;
+            self.held.clear();
         }
     }
     fn describe(&self) -> String {
@@ -529,7 +634,8 @@ fn open_error_state(port: String, e: OpenError, cli: impl Fn() -> bool) -> Board
 /// A pretend board with a small DC motor on it: PWM drives the motor (first order, time constant
 /// 0.1 s, 30 rad/s at full duty), the encoder counts 100 per revolution (×4), an analog input reads
 /// a potentiometer on the shaft (0 … 1023 over one turn), a digital input follows the first digital
-/// output. Its time advances by `dt` per read, so tests do not depend on the PC's clock.
+/// output. A motor block drives the same motor both ways. The motion sensor lies flat (1 g on z) and its
+/// gyro turns with the motor's shaft. Its time advances by `dt` per read, so tests do not depend on the PC's clock.
 pub struct FakeBoard {
     chans: Vec<IoChan>,
     pub dt: f64,
@@ -537,6 +643,9 @@ pub struct FakeBoard {
     angle: f64,
     duty: f64,
     dout: i16,
+    /// the speed at full duty [rad/s] and the encoder's counts per turn
+    pub wmax: f64,
+    pub counts: f64,
     /// every write, in order (tests)
     pub writes: Vec<Vec<i16>>,
     pub stopped: bool,
@@ -544,7 +653,7 @@ pub struct FakeBoard {
 
 impl FakeBoard {
     pub fn new(dt: f64) -> FakeBoard {
-        FakeBoard { chans: vec![], dt, w: 0.0, angle: 0.0, duty: 0.0, dout: 0, writes: vec![], stopped: false }
+        FakeBoard { chans: vec![], dt, w: 0.0, angle: 0.0, duty: 0.0, dout: 0, wmax: 30.0, counts: 400.0, writes: vec![], stopped: false }
     }
     /// The motor's speed [rad/s] and angle [rad].
     pub fn motor(&self) -> (f64, f64) {
@@ -556,10 +665,13 @@ impl Board for FakeBoard {
     fn configure(&mut self, chans: &[IoChan]) -> Result<(), String> {
         for (k, c) in chans.iter().enumerate() {
             let ok = match c.kind {
-                IoKind::AnalogIn => uno::ANALOG.contains(&c.pin),
-                IoKind::DigitalIn | IoKind::DigitalOut => uno::DIGITAL.contains(&c.pin),
-                IoKind::Pwm => uno::PWM.contains(&c.pin),
-                IoKind::Encoder => uno::INTERRUPT.contains(&c.pin) && uno::DIGITAL.contains(&c.pin2) && c.pin != c.pin2,
+                // a Mega: it has every pin of an Uno
+                IoKind::AnalogIn => MEGA.analog.contains(&c.pin),
+                IoKind::DigitalIn | IoKind::DigitalOut => MEGA.digital.contains(&c.pin),
+                IoKind::Pwm => MEGA.pwm.contains(&c.pin),
+                IoKind::Encoder => MEGA.interrupt.contains(&c.pin) && MEGA.digital.contains(&c.pin2) && c.pin != c.pin2,
+                IoKind::Motor => MEGA.pwm.contains(&c.pin) && MEGA.pwm.contains(&c.pin2) && c.pin != c.pin2,
+                IoKind::Imu => c.pin < 6,
             };
             if !ok {
                 return Err(format!("the Arduino refused channel {} (this pin cannot do that)", k + 1));
@@ -570,7 +682,7 @@ impl Board for FakeBoard {
     }
     fn read(&mut self) -> Result<Vec<i32>, String> {
         // the motor over one sample, with the duty held
-        let (tau, wmax) = (0.1, 30.0);
+        let (tau, wmax) = (0.1, self.wmax);
         let target = wmax * self.duty / 255.0;
         let a = (-self.dt / tau).exp();
         let w1 = target + (self.w - target) * a;
@@ -580,7 +692,12 @@ impl Board for FakeBoard {
         Ok(self.chans.iter().filter(|c| c.kind.is_input()).map(|c| match c.kind {
             IoKind::AnalogIn => ((rev.rem_euclid(1.0)) * 1023.0).round() as i32,
             IoKind::DigitalIn => i32::from(self.dout != 0),
-            IoKind::Encoder => (rev * 400.0).round() as i32,
+            IoKind::Encoder => (rev * self.counts).round() as i32,
+            IoKind::Imu => match c.pin {
+                2 => 16384,
+                p if p == ImuSignal::GyroY as u8 => (self.w / ImuSignal::GyroY.scale()).round().clamp(-32768.0, 32767.0) as i32,
+                _ => 0,
+            },
             _ => 0,
         }).collect())
     }
@@ -588,7 +705,7 @@ impl Board for FakeBoard {
         let outs: Vec<&IoChan> = self.chans.iter().filter(|c| !c.kind.is_input()).collect();
         for (c, v) in outs.iter().zip(values) {
             match c.kind {
-                IoKind::Pwm => self.duty = f64::from(*v),
+                IoKind::Pwm | IoKind::Motor => self.duty = f64::from(*v),
                 IoKind::DigitalOut => self.dout = *v,
                 _ => {}
             }
@@ -1002,6 +1119,13 @@ mod tests {
         // a port that does not exist (on Windows: no COM250) is missing, not an error
         #[cfg(windows)]
         assert_eq!(check_port("COM250"), BoardState::PortMissing { port: "COM250".into() });
+    }
+
+    /// A Mega's bootloader (the first second after the port opens) hears nothing from us.
+    #[test]
+    fn hello_leaves_the_bootloader_alone() {
+        let at: Vec<u64> = (0..6).map(hello_at).collect();
+        assert_eq!(at, [0, 1500, 2000, 2500, 3000, 3500]);
     }
 
     #[test]

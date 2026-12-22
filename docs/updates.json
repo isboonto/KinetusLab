@@ -2,19 +2,19 @@
     "updates":  [
                     {
                         "part":  "KinetusLab",
-                        "version":  "1.0.0-beta.7",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.7/KinetusLab-1.0.0-beta.7.kinetusupdate",
-                        "sha256":  "f2150af7f9b0ad9089543add3eb1ddd9394960a455c1b5dca9bde81b4ff8dba2",
-                        "size":  8404778,
+                        "version":  "1.0.0-beta.8",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.8/KinetusLab-1.0.0-beta.8.kinetusupdate",
+                        "sha256":  "2de771a04b227a973cca0fb88c5b4f75dc85ef058192a346b173e842ce5c9ef6",
+                        "size":  8434466,
                         "requires":  {
                                          "KinetusLab.jl":  "\u003e=1.0.0-beta.1"
                                      },
-                        "notes":  "Arduino: board status, a Build \u0026 run button and two more examples; numbers in model files load exactly as saved"
+                        "notes":  "MinSeg robots (Mega 2560): Motor Driver and IMU blocks; Stop Simulation; ten fixes. Every Arduino board needs the new sketch once: press Build \u0026 run"
                     },
                     {
                         "part":  "Julia Editor",
                         "version":  "1.0.0-beta.3",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.7/Julia-Editor-1.0.0-beta.3.kinetusupdate",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.8/Julia-Editor-1.0.0-beta.3.kinetusupdate",
                         "sha256":  "519d9ca142dc257c174ffb160e32de85732af538cba3971519b359d23efba2ee",
                         "size":  4087118,
                         "requires":  {
@@ -24,8 +24,8 @@
                     }
                 ],
     "setup":  {
-                  "version":  "1.0.0-beta.7",
-                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.7/KinetusLab-1.0.0-beta.7-Setup.exe",
+                  "version":  "1.0.0-beta.8",
+                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.8/KinetusLab-1.0.0-beta.8-Setup.exe",
                   "notes":  "the full setup (a new Julia or MuJoCo needs it)"
               }
 }
