@@ -463,7 +463,7 @@ impl Robot {
     fn new(tilt_deg: f64) -> Robot {
         let [r, mw, ..] = scape::MINSEG_BODY;
         let [kt, kb, res] = scape::MINSEG_MOTOR;
-        let mut o = Robot { r, mw, m: 0.0, l: 0.0, i: 0.0, jm: 1e-5, fc: 0.008, kt, kb, res, lean: 0.0, phi: 0.0, w: 0.0,
+        let mut o = Robot { r, mw, m: 0.0, l: 0.0, i: 0.0, jm: scape::MINSEG_ROTOR, fc: scape::MINSEG_FRICTION, kt, kb, res, lean: 0.0, phi: 0.0, w: 0.0,
                             th: tilt_deg.to_radians(), q: 0.0, wd: 0.0, qd: 0.0 };
         o.batteries(scape::MINSEG_BATTERY.0, scape::MINSEG_BATTERY.1);
         o
@@ -504,7 +504,8 @@ impl Robot {
 }
 
 /// The robot behind the pins: volts act 8 ms after the sample; the sensor has its 42 Hz filter, noise and a
-/// gyro offset; `sign` −1: the motor and its encoder turn the other way round.
+/// gyro offset; `sign` −1: the motor and its encoder turn the other way round, as on the robot the example is
+/// set for (dir = −1).
 struct RobotBoard {
     robot: Robot,
     sign: f64, bias: f64, counts: f64, push: f64,
@@ -521,7 +522,7 @@ struct RobotBoard {
 
 impl RobotBoard {
     fn new(robot: Robot) -> RobotBoard {
-        RobotBoard { acc: 9.81 * robot.th.sin(), robot, sign: 1.0, held: false, supply: 4.9, bias: -0.053, counts: 720.0, push: 0.0, chans: vec![], t: 0.0, volts: 0.0,
+        RobotBoard { acc: 9.81 * robot.th.sin(), robot, sign: -1.0, held: false, supply: 4.9, bias: -0.053, counts: 720.0, push: 0.0, chans: vec![], t: 0.0, volts: 0.0,
                      next: 0.0, gyro: 0.0, seed: 7, stopped: false, max_tilt: 0.0, late_tilt: 0.0, writes: 0, late: (0.0, 0, 0) }
     }
     /// After 15 s: the rms of the voltage asked for [V] (Motor1 at `told` V), and the share of samples at the limit.
@@ -605,11 +606,12 @@ fn set_param(d: &mut Diagram, name: &str, v: f64) {
 /// The balancing example keeps the robot up for its 20 s, also when the robot differs from the design's by
 /// 25 to 30 %, the gyro's offset is 0.01 rad/s off and it is tapped (0.3 N for 50 ms) at t = 10 s. It must
 /// stand calmly: little voltage and never at the limit once the tap is over, not shaking from limit to limit.
-/// This says little about the real robot, which fell: its rotor inertia `jm` is probably far above the 1e-5 here.
+/// The motor is the maker's, with its rotor's inertia: without that these tests passed gains that fell on the real robot.
 #[test]
 fn the_minseg_balances() {
     type Change = (&'static str, fn(&mut Robot));
-    let robots: [Change; 16] = [
+    let robots: [Change; 18] = [
+        ("light rotor", |r| r.jm *= 0.7), ("heavy rotor", |r| r.jm *= 1.4),
         ("nominal", |_| {}), ("lighter", |r| r.m *= 0.75), ("heavier", |r| r.m *= 1.3), ("lower", |r| r.l *= 0.75), ("higher", |r| r.l *= 1.3),
         ("small wheels", |r| r.r *= 0.8), ("large wheels", |r| r.r *= 1.6), ("weak motor", |r| r.kt *= 0.75), ("strong motor", |r| r.kt *= 1.3),
         ("fast motor", |r| r.kb *= 0.75), ("no friction", |r| r.fc = 0.0), ("more friction", |r| r.fc = 0.02),
@@ -631,6 +633,25 @@ fn the_minseg_balances() {
         }
     }
     assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// The gains of 1.0.0-beta.8, found without the rotor's inertia: with it the robot does not stand calmly, and
+/// on the real robot they fell. A model or test robot that lets them pass is too kind.
+#[test]
+fn gains_found_without_the_rotor_fail() {
+    let mut d = scape::minseg_balance();
+    for b in d.blocks.iter_mut() {
+        if let BKind::StateFeedback { k, nbar } = &mut b.kind { (*k, *nbar) = (vec![-0.34, -1.0, -105.0, -1.6], -0.34); }
+    }
+    for (jm, calm) in [(1e-5, true), (scape::MINSEG_ROTOR, false)] {
+        for deg in [2.0, -2.0, 3.0] {
+            let mut b = RobotBoard::new(Robot { jm, ..Robot::new(deg) });
+            b.push = 0.3;
+            let out = balance(&d, &mut b);
+            eprintln!("rotor {jm}, from {deg}°: after 15 s {:.3} rad, {:.2} V rms, {:?}", b.late_tilt, b.effort(4.9).0, out.stopped_by);
+            assert_eq!(out.stopped_at.is_none() && b.effort(4.9).0 < 1.2, calm);
+        }
+    }
 }
 
 /// Batteries behind the board: the robot balances leaning 0.1 rad. With `lean` set (here 0.02 rad wrong) it
@@ -667,22 +688,22 @@ fn the_minseg_balances_with_its_batteries_behind_the_board() {
     assert_eq!(run(0.1, 0.0, 4.9, 4.9, 1.0), f64::MAX);
 }
 
-/// A motor wired the other way round balances with dir = −1; with the wrong dir, and lying on the floor, the
+/// A motor wired the other way round balances with the other dir; with the wrong dir, and lying on the floor, the
 /// run ends by itself with the outputs off.
 #[test]
 fn the_minseg_stops_when_it_falls() {
     let mut d = scape::minseg_balance();
     let mut b = RobotBoard::new(Robot::new(2.0));
-    b.sign = -1.0;
+    b.sign = 1.0;
     let out = balance(&d, &mut b);
     eprintln!("wrong dir: {:?} at {:?} s", out.stopped_by, out.stopped_at);
     assert!(out.stopped_by.as_deref().is_some_and(|s| s.starts_with("Fallen")) && b.stopped && out.stopped_at.unwrap() < 2.0);
     // no write after the sample that stopped the run
     assert!(b.writes as f64 <= (out.stopped_at.unwrap() / 0.01).ceil() + 1.0);
 
-    set_param(&mut d, "dir", -1.0);
+    set_param(&mut d, "dir", 1.0);
     let mut b = RobotBoard::new(Robot::new(2.0));
-    b.sign = -1.0;
+    b.sign = 1.0;
     let out = balance(&d, &mut b);
     assert!(out.stopped_at.is_none() && b.late_tilt < 0.12, "{:?}, {}", out.stopped_by, b.late_tilt);
 
@@ -703,9 +724,40 @@ fn the_minseg_direction_check_works() {
             let out = balance(&scape::minseg_balance(), &mut b);
             eprintln!("leaning {deg}°, motor sign {sign}: wheel {:.1} rad, {:?} at {:?} s", b.robot.phi, out.stopped_by, out.stopped_at);
             assert!(out.stopped_by.as_deref().is_some_and(|s| s.starts_with("TooFar")));
-            assert!(b.robot.phi * deg * sign > 0.0);
+            // the example's dir is −1
+            assert!(b.robot.phi * deg * sign < 0.0);
         }
     }
+}
+
+/// What the card of the simulated example says about the rotor's inertia.
+#[test]
+fn the_rotor_changes_the_simulated_minseg() {
+    let run = |rotor: f64, k: [f64; 4]| {
+        let mut d = scape::minseg_balance_sim();
+        set_param(&mut d, "rotor", rotor);
+        fn gains(d: &mut Diagram, g: [f64; 4]) {
+            for b in d.blocks.iter_mut() {
+                if let BKind::StateFeedback { k, nbar } = &mut b.kind { (*k, *nbar) = (g.to_vec(), g[0]); }
+            }
+        }
+        gains(&mut d, k);
+        let out = d.simulate("minseg").unwrap_or_else(|e| panic!("{e:?}"));
+        let v = &out.scopes.iter().find(|x| x.name == "Voltage").unwrap().traces[0].2;
+        let late = &v[v.len() * 9 / 10..];
+        let rms = (late.iter().map(|x| x * x).sum::<f64>() / late.len() as f64).sqrt();
+        eprintln!("SIM rotor {rotor}, K {k:?}: {rms:.3} V rms at the end, {:?} at {:?} s, {:?}", out.stopped_by, out.stopped_at, out.warnings.iter().map(|w| w.msg.clone()).collect::<Vec<_>>());
+        (rms, out.stopped_at.is_some())
+    };
+    let old = [-0.34, -1.0, -105.0, -1.6];
+    for rotor in [0.0003, scape::MINSEG_ROTOR, 0.002] {
+        let (rms, fell) = run(rotor, scape::MINSEG_K);
+        assert!(rms < 0.1 && !fell);
+    }
+    let (rms, fell) = run(0.0001, old);
+    assert!(rms < 0.1 && !fell);
+    let (rms, _) = run(scape::MINSEG_ROTOR, old);
+    assert!(rms > 3.0);
 }
 
 /// The simulated example against the equations of motion above, with the same feedback on the true states.
@@ -716,7 +768,7 @@ fn the_simulated_minseg_follows_its_equations() {
     assert!(out.warnings.is_empty() && out.stopped_at.is_none(), "{:?} {:?}", out.warnings, out.stopped_by);
     let get = |s: &str, i: usize| out.scopes.iter().find(|x| x.name == s).unwrap().traces[i].2.clone();
     let (tilt, wheel, volts) = (get("TiltAngle", 0), get("Wheel", 1), get("Voltage", 0));
-    let mut r = Robot { jm: 0.0, fc: 0.0, ..Robot::new(3.0) };
+    let mut r = Robot { fc: 0.0, ..Robot::new(3.0) };
     let (mut e_t, mut e_w) = (0.0f64, 0.0f64);
     let k = scape::MINSEG_K;
     // the speed filter s·50²/(s + 50)² as two lags, exact for the angle held over a step
@@ -744,5 +796,6 @@ fn the_simulated_minseg_follows_its_equations() {
         assert!(rms < 0.6 && jumps < 5, "{a} s: {rms} V rms, {jumps} sign changes");
     }
     assert!(e_t < 0.004 && e_w < 0.1, "tilt {e_t}, wheel {e_w}");
-    assert!((wheel[at(5.9)] - 5.0).abs() < 0.5 && tilt.last().unwrap().abs() < 0.01);
+    // most of the way before the tap, and there at the end
+    assert!((wheel[at(5.9)] - 5.0).abs() < 1.0 && (wheel.last().unwrap() - 5.0).abs() < 0.1 && tilt.last().unwrap().abs() < 0.01);
 }

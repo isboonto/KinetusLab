@@ -613,6 +613,7 @@ pub static PAGES: &[Page] = &[
         ports: &[("u", "the signal shown")],
         params: &[("Significant digits", "how many digits are shown, 1 … 10 (4: 0.1235, 14.99, 1.235e+06)")],
         notes: &["A Display is a sink, as a Scope: it does not change the run, and the analyses leave it out.",
+                 "The number fills the block: drag the block's corner for a larger one.",
                  "To read a value at another time, use the Scopes window's Cursors."],
         mujoco: "",
         matlab: "Simulink: Display",

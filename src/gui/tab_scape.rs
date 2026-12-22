@@ -3738,13 +3738,13 @@ impl ScapeTab {
                 if x1 - x0 >= 26.0 * z {
                     glyph(painter, &b.kind, Rect::from_x_y_ranges(x0..=x1, r.y_range()), zc, b.flip);
                 }
+            } else if let BKind::Display { digits } = &b.kind {
+                // the number fills the block; room for a sign, a "0." and the digits, so its size stays
+                // the same while the value changes
+                let v = self.sink_shown(b.id).unwrap_or_else(|| "0".into());
+                display_box(painter, r.shrink(5.0 * z), z, &v, *digits as usize + 3);
             } else {
                 glyph(painter, &b.kind, r.shrink(if masked { 6.0 } else { 14.0 } * zc), zc, b.flip);
-                if matches!(b.kind, BKind::Display { .. }) {
-                    if let Some(v) = self.sink_shown(b.id) {
-                        display_box(painter, r.shrink(14.0 * zc), zc, &v);
-                    }
-                }
             }
             // name under the block
             let name_r = halo_text(painter, pos2(r.center().x, r.bottom() + 3.0 * z), Align2::CENTER_TOP, &b.name,
@@ -3791,7 +3791,7 @@ impl ScapeTab {
                     halo_text(painter, s + vec2(off, -1.5 * z), ax, &p.name, FontId::proportional(font_px((9.5 * z).max(7.0))), pal().muted);
                     continue;
                 }
-                if z > 0.55 && !masked && !matches!(t, BType::World | BType::Transform | BType::Solid | BType::Inport | BType::Outport | BType::ConnPort) && !(matches!(t, BType::Sum | BType::Scope | BType::Gain | BType::Integrator | BType::TransferFcn
+                if z > 0.55 && !masked && !matches!(t, BType::World | BType::Transform | BType::Solid | BType::Inport | BType::Outport | BType::ConnPort) && !(matches!(t, BType::Sum | BType::Scope | BType::Display | BType::Gain | BType::Integrator | BType::TransferFcn
                                            | BType::Saturation | BType::Pid | BType::Relay | BType::LeadLag) && p.kind != PortKind::Frame)
                     && !matches!(t, BType::Constant | BType::Step | BType::Sine | BType::Ramp | BType::SigGen) {
                     let (ax, off) = if p.right { (Align2::RIGHT_CENTER, -7.0 * z) } else { (Align2::LEFT_CENTER, 7.0 * z) };
@@ -5163,7 +5163,8 @@ impl ScapeTab {
                     ui.end_row();
                     ui.label("");
                     ui.label(RichText::new("Shows the last value of a run (following the replay), and the value as it changes \
-                                            while a model runs on an Arduino.").small().weak());
+                                            while a model runs on an Arduino. For a larger number, drag the \
+                                            block's corner.").small().weak());
                     ui.end_row();
                 }
                 BKind::ToFile { file } => {
@@ -9203,7 +9204,7 @@ fn glyph(p: &egui::Painter, k: &BKind, r: Rect, z: f32, flip: bool) {
             }
             p.text(c + vec2(0.0, 6.0 * z), Align2::CENTER_CENTER, "f(u)", fs(12.0), ink);
         }
-        BKind::Display { .. } => display_box(p, r, z, "0"),
+        BKind::Display { .. } => display_box(p, Rect::from_center_size(r.center(), vec2(r.width().min(r.height() * 2.4) * 0.9, r.height() * 0.8)), z, "0", 1),
         BKind::StopSim { limit } => {
             // a stop sign, and what trips it
             let rad = 7.0 * z.max(0.5);
@@ -9246,18 +9247,19 @@ fn glyph(p: &egui::Painter, k: &BKind, r: Rect, z: f32, flip: bool) {
     }
 }
 
-/// A Display block's face: its value in a framed box (as Simulink's Display).
-fn display_box(p: &egui::Painter, r: Rect, z: f32, text: &str) {
-    let c = r.center();
-    let w = r.width().min(r.height() * 2.4) * 0.9;
-    let b = Rect::from_center_size(c, vec2(w, (r.height() * 0.8).min(24.0 * z.max(0.5))));
+/// A Display block's face: its value in a framed box (as Simulink's Display). The number is as large
+/// as the box allows, with room for at least `room` characters.
+fn display_box(p: &egui::Painter, b: Rect, z: f32, text: &str, room: usize) {
     p.rect_filled(b, 2.0, pal().overlay);
     p.rect_stroke(b, 2.0, Stroke::new((1.0 * z).max(1.0), pal().ink), StrokeKind::Inside);
-    let size = font_px((11.0 * z).max(6.0));
-    let g = p.layout_no_wrap(text.to_string(), FontId::monospace(size), pal().ink);
-    // a long number is made smaller to fit the box
-    let scale = ((b.width() - 10.0 * z.max(0.5)) / g.size().x.max(1.0)).min(1.0);
-    p.text(c, Align2::CENTER_CENTER, text, FontId::monospace(size * scale), pal().ink);
+    let size = font_px(b.height() * 0.68);
+    let n = text.chars().count().max(1);
+    let w = p.layout_no_wrap(text.to_string(), FontId::monospace(size), pal().ink).size().x * n.max(room) as f32 / n as f32;
+    let scale = ((b.width() - 8.0 * z.max(0.5)) / w.max(1.0)).clamp(0.05, 1.0);
+    // centred on the digits themselves: the font's line has more room below them than above
+    let g = p.layout_no_wrap(text.to_string(), FontId::monospace(font_px((size * scale).max(4.0))), pal().ink);
+    let at = b.center() - vec2(g.size().x / 2.0, g.mesh_bounds.center().y);
+    p.galley(at, g, pal().ink);
 }
 
 fn sup(n: usize) -> String {

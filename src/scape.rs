@@ -10929,42 +10929,51 @@ pub fn minseg_speed() -> Diagram {
 /// The state feedback of both MinSeg balancing examples, u = −K·x in volts with x = (wheel angle [rad],
 /// wheel speed [rad/s], both relative to the body, tilt [rad], tilt rate [rad/s]). Found by a search on a
 /// model of the whole loop (Ts = 10 ms, 5 to 9 ms delay, the sensor's and the speed's filters, friction,
-/// ±4.9 V, taps, a lean 0.02 rad wrong) for 18 robots, for little motor voltage and not only for standing.
-/// The tilt rate's gain is bounded by the delay: the body answers the motor at once with a rate of about
-/// 0.17/Kb per volt, so a gain near Kb/0.17 = 2.8 shakes at about 28 Hz.
-/// Experimental: a real MinSegMega V4 fell within about 1 s with them, probably (not confirmed) because the
-/// inertia of the motor's rotor at the wheel is far larger than the model's.
-pub const MINSEG_K: [f64; 4] = [-0.34, -1.0, -105.0, -1.6];
+/// ±4.9 V, taps, a wrong lean) for robots that differ from the nominal one, for little motor voltage and not
+/// only for standing. A real MinSegMega V4 (NXT motor) stood with them, but it shook
+/// (2026-12-22, reported by the user; why is not known).
+/// They need the rotor's inertia [`MINSEG_ROTOR`]: gains found without it ([-0.34, -1, -105, -1.6]) make the
+/// loop with it unstable, and the real robot fell with them.
+pub const MINSEG_K: [f64; 4] = [-0.36, -1.4, -138.0, -7.7];
 /// The wheel's speed from its angle in both examples: s·50²/(s + 50)². The gains need it: a wheel speed
 /// without this filter makes the motor's loop unstable (its gain is above Kb).
 const MINSEG_SPEED: ([f64; 2], [f64; 3]) = ([2500.0, 0.0], [1.0, 100.0, 2500.0]);
-/// The nominal MinSegMega of the balancing examples (estimates, not measured): wheel radius [m], mass of the
+/// The nominal MinSegMega of the balancing examples (estimates, not measured, but for the wheel's radius,
+/// which is from the maker's balancing lab): wheel radius [m], mass of the
 /// wheels, mass of the body without the batteries [kg], its centre of mass above the axle [m], its inertia
 /// about it [kg·m²].
-pub const MINSEG_BODY: [f64; 5] = [0.021, 0.036, 0.2, 0.08, 0.0007];
+pub const MINSEG_BODY: [f64; 5] = [0.0216, 0.036, 0.2, 0.08, 0.0007];
 /// Its 6 AA batteries in their holder (estimates): mass [kg], height above the axle [m], and the size of the
 /// pack [m] (thickness, width, height).
 pub const MINSEG_BATTERY: (f64, f64, [f64; 3]) = (0.16, 0.09, [0.03, 0.047, 0.058]);
-/// Its motor (a LEGO NXT motor's published values): torque constant [N·m/A], back-EMF constant [V·s/rad],
-/// resistance [Ω].
-pub const MINSEG_MOTOR: [f64; 3] = [0.317, 0.468, 6.69];
+/// Its LEGO NXT motor, from the maker's course (RASPLib, Lab 7a, "Motor_Parameters.m"), all at the wheel, after
+/// the gears: torque constant [N·m/A], back-EMF constant [V·s/rad], resistance [Ω]. One motor turns both wheels.
+pub const MINSEG_MOTOR: [f64; 3] = [0.3234, 0.4953, 5.2628];
+/// The inertia of that motor's rotor and gears at the wheel [kg·m²] (same source: "combined J"). It gives the
+/// motor's time constant J·R/(Kt·Kb) = 0.043 s; the maker's Lab 7 says 0.042 s.
+pub const MINSEG_ROTOR: f64 = 0.001321;
+/// The Coulomb friction of motor and gears at the wheel [N·m] (same source); not in the simulated example.
+pub const MINSEG_FRICTION: f64 = 0.0073;
 
 fn model_param(name: &str, prompt: &str, unit: &str, value: f64) -> MaskParam {
     MaskParam { name: name.into(), prompt: prompt.into(), unit: unit.into(), value, targets: vec![], expr: String::new() }
 }
 
 /// A MinSegMega balanced in simulation. A wheel that rolls without slipping is the same as a cart at the
-/// axle pushed by T/r, with the wheel's inertia J/r² added to its mass, while the body gets −T.
+/// axle pushed by T/r, with the wheel's inertia J/r² added to its mass, while the body gets −T. T is the gears'
+/// torque: the motor turns its rotor (speed relative to the body), and the gears, a stiff spring with damping,
+/// pull the wheel along. So the rotor's inertia acts on the wheel's speed relative to the body, as it should.
 pub fn minseg_balance_sim() -> Diagram {
     let [r, mw, m, l, i] = MINSEG_BODY;
     let (bat_m, bat_h, bat_size) = MINSEG_BATTERY;
     let [kt, kb, res] = MINSEG_MOTOR;
-    // the motor with this feedback has a pole at about 800 rad/s: 1 ms would be too coarse
-    let mut d = Diagram { stop_time: 10.0, timestep: 0.0005, ..Default::default() };
+    // the stiff gears swing at about 700 rad/s: 0.5 ms would be too coarse
+    let mut d = Diagram { stop_time: 10.0, timestep: 0.0002, ..Default::default() };
     d.params = vec![model_param("radius", "Wheel radius", "m", r), model_param("mass", "Mass of the body, without wheels and batteries", "kg", m),
                     model_param("height", "Its balance point above the axle, without batteries", "m", l),
                     model_param("battery", "Mass of the 6 AA batteries and their holder", "kg", bat_m),
-                    model_param("batheight", "Middle of the batteries above the axle", "m", bat_h)];
+                    model_param("batheight", "Middle of the batteries above the axle", "m", bat_h),
+                    model_param("rotor", "Inertia of the motor's rotor and gears, at the wheel", "kg·m²", MINSEG_ROTOR)];
     fn ex(d: &mut Diagram, id: u32, field: &str, e: &str) {
         d.block_mut(id).unwrap().exprs.insert(field.into(), e.into());
     }
@@ -11009,7 +11018,7 @@ pub fn minseg_balance_sim() -> Diagram {
     d.wire(body, "q", ep, "in2");
     d.wire(gv, "y", ev, "in1");
     d.wire(body, "w", ev, "in2");
-    // the motor: T = Kt/R·(V − Kb·ω), at most the USB's 4.9 V
+    // the motor: T = Kt/R·(V − Kb·ω) on its rotor, at most the USB's 4.9 V
     let lim = d.add_named("Supply", BKind::Saturation { lo: -4.9, hi: 4.9 }, [30.0, 260.0]);
     let emf = g(&mut d, "BackEMF", kb, [170.0, 340.0]);
     let net = s2(&mut d, "NetVoltage", [170.0, 260.0]);
@@ -11017,11 +11026,25 @@ pub fn minseg_balance_sim() -> Diagram {
     let (fw, re) = (g(&mut d, "RollForce", 1.0 / r, [430.0, 220.0]), g(&mut d, "Reaction", -1.0, [430.0, 300.0]));
     ex(&mut d, fw, "Gain k", "1/radius");
     d.wire(lim, "y", net, "in1");
-    d.wire(ev, "y", emf, "u");
     d.wire(emf, "y", net, "in2");
     d.wire(net, "y", tq, "u");
-    d.wire(tq, "y", fw, "u");
-    d.wire(tq, "y", re, "u");
+    // the rotor, and the gears between it and the wheel: a spring of 20 N·m/rad with 0.03 N·m·s/rad
+    let left = s2(&mut d, "RotorTorque", [430.0, 420.0]);
+    let acc = g(&mut d, "PerInertia", 1.0 / MINSEG_ROTOR, [560.0, 420.0]);
+    ex(&mut d, acc, "Gain k", "1/rotor");
+    let rotor = d.add_named("RotorSpeed", BKind::Integrator { x0: 0.0 }, [690.0, 420.0]);
+    let slip = s2(&mut d, "Twist", [820.0, 420.0]);
+    let gears = d.add_named("Gears", BKind::TransferFcn { num: vec![0.03, 20.0], den: vec![1.0, 0.0] }, [950.0, 420.0]);
+    d.wire(tq, "y", left, "in1");
+    d.wire(gears, "y", left, "in2");
+    d.wire(left, "y", acc, "u");
+    d.wire(acc, "y", rotor, "u");
+    d.wire(rotor, "y", emf, "u");
+    d.wire(rotor, "y", slip, "in1");
+    d.wire(ev, "y", slip, "in2");
+    d.wire(slip, "y", gears, "u");
+    d.wire(gears, "y", fw, "u");
+    d.wire(gears, "y", re, "u");
     d.wire(fw, "y", roll, "f");
     d.wire(re, "y", body, "t");
     // the controller, the target and a tap
@@ -11056,16 +11079,18 @@ pub fn minseg_balance_sim() -> Diagram {
     unit(&mut d, spd, "rad/s");
     unit(&mut d, lqr, "V");
     hardware(&mut d, &["Target", "Balance", "SpeedFilter", "PushOn", "PushOff", "Tap", "Fallen", "TiltAngle", "Wheel", "Voltage"], "MinSeg", "MinSeg\n(MuJoCo)",
-             "A MinSegMega: its motor, its wheels rolling without slip, and its body tilting about the axle.",
+             "A MinSegMega: its motor with rotor and gears, its wheels rolling without slip, and its body tilting about the axle.",
              &[("Supply.u", "Volts"), ("PushForce.f", "Push"), ("WheelAngle.y", "WheelAngle"),
                ("Tilt.q", "TiltAngle"), ("Tilt.w", "TiltRate")], [400.0, 500.0]);
-    d.card = card("⚠ Experimental: these gains do not balance the real robot yet. Balance a simulated MinSegMega with state feedback on four signals.",
-                  "The robot's sizes and masses in Model settings (measure yours; battery = 0 takes the batteries out), the gains of Balance, or the target.",
+    d.card = card("Balance a simulated MinSegMega with state feedback on four signals. With the same gains one real MinSegMega V4 stood, but it shook.",
+                  "The robot's sizes and masses in Model settings (measure yours; battery = 0 takes the batteries out), the gains of Balance, or the target. \
+                   Then try the gains a real robot fell with, K = -0.34, -1, -105, -1.6 and N = -0.34: \
+                   with rotor = 0.0001 they look good, with rotor = 0.001321 the motor shakes. So the model needs the rotor's inertia.",
                   "Voltage [V], TiltAngle [rad] and Wheel: the target and the wheel's angle [rad]. To roll forward the robot first \
                    rolls back a little, so that it leans forward.",
-                  "From 3° the robot stands up, rolls 5 rad (about 10 cm) after t = 2 s, and recovers from a 0.3 N tap at t = 6 s. The numbers of \
-                   the robot are estimates and the motor's are a LEGO NXT motor's. Friction, delay and sensor noise are left out: a \
-                   real robot fell with these gains.");
+                  "From 3° the robot stands up, rolls slowly to 5 rad (about 11 cm) from t = 2 s, and recovers from a 0.3 N tap at t = 6 s. The masses \
+                   and heights are estimates; the motor's numbers and the wheel's radius are the maker's (LEGO NXT motor). Friction, delay and \
+                   sensor noise are left out: a real robot moves more.");
     d
 }
 
@@ -11075,7 +11100,7 @@ pub fn minseg_balance() -> Diagram {
     let mut d = Diagram { stop_time: 20.0, timestep: 0.001, ..Default::default() };
     d.arduino.ts = 0.01;
     d.arduino.board = crate::arduino::MEGA_FQBN.into();
-    d.params = vec![model_param("dir", "Direction: 1, or -1 if the wheels turn away from the lean", "", 1.0),
+    d.params = vec![model_param("dir", "Direction: 1 or -1, so that the wheels turn towards the lean", "", -1.0),
                     model_param("counts", "Encoder counts per wheel turn", "", 720.0),
                     model_param("bias", "Gyro x reading at rest", "rad/s", -0.053),
                     model_param("lean", "TiltAngle where the robot balances (batteries behind the board: not 0)", "rad", 0.0)];
@@ -11083,11 +11108,12 @@ pub fn minseg_balance() -> Diagram {
     let gyro = d.add_named("Gyro_x", BKind::ArduinoImu { signal: ImuSignal::GyroX }, [40.0, 180.0]);
     let off = d.add_named("GyroBias", BKind::Constant { v: -0.053 }, [40.0, 260.0]);
     let enc = d.add_named("Encoder1", MinSeg::Mega.encoder(), [40.0, 380.0]);
-    let lean = d.add_named("Lean", BKind::Gain { k: 1.0 / 9.81 }, [190.0, 60.0]);
+    // the gains with dir = -1, as the blocks show them; the run uses their expressions
+    let lean = d.add_named("Lean", BKind::Gain { k: -1.0 / 9.81 }, [190.0, 60.0]);
     let point = d.add_named("BalanceLean", BKind::Constant { v: 0.0 }, [40.0, -40.0]);
     let from = d.add_named("FromBalance", BKind::Sum { signs: "+-".into() }, [320.0, 65.0]);
     let zero = d.add_named("NoBias", BKind::Sum { signs: "+-".into() }, [190.0, 190.0]);
-    let rate = d.add_named("TiltRate", BKind::Gain { k: 1.0 }, [310.0, 180.0]);
+    let rate = d.add_named("TiltRate", BKind::Gain { k: -1.0 }, [310.0, 180.0]);
     let both = d.add_named("Combine", BKind::Sum { signs: "++".into() }, [450.0, 90.0]);
     let tilt = d.add_named("Tilt", BKind::TransferFcn { num: vec![1.0], den: vec![1.0, 1.0] }, [540.0, 80.0]);
     let quick = d.add_named("QuickLean", BKind::TransferFcn { num: vec![1.0], den: vec![0.1, 1.0] }, [410.0, -40.0]);
@@ -11115,19 +11141,20 @@ pub fn minseg_balance() -> Diagram {
     for (id, u) in [(ang, "rad"), (spd, "rad/s"), (tilt, "rad"), (quick, "rad"), (rate, "rad/s"), (fb, "V")] {
         unit(&mut d, id, u);
     }
-    d.card = card("⚠ Experimental: a real MinSegMega fell within about 1 s in the first tries. Balance it with state feedback. Tilt combines the gyro (quick, but it drifts) with the accelerometer (noisy, but \
+    d.card = card("Balance a real MinSegMega with state feedback. ⚠ Tried on one MinSegMega V4 with a LEGO NXT motor only: it stood, but it shook. Be ready to catch yours. Tilt combines the gyro (quick, but it drifts) with the accelerometer (noisy, but \
                    it does not drift): (a/g + ω)/(s + 1).",
-                  "Model settings: counts and bias from the MinSeg test example (bias: Gyro_x at rest), then dir and lean from the steps below. Later the gains of Balance.",
+                  "Model settings: counts and bias from the MinSeg test example (bias: Gyro_x at rest), then dir and, after it, lean from the steps below. \
+                   dir, counts and bias are set for the robot that was tried; check them on yours. Later the gains of Balance.",
                   "TiltAngle [rad]: the lean from the balance point, near 0 while it stands. Wheel: its angle [rad]. Voltage [V], at most ±4.9 V on the motor.",
-                  "1. Motor driver switched off, press ▶ Run and tip the robot quickly a little: both curves of TiltAngle must move the same \
+                  "0. In the MinSeg test example the counts must rise while the voltage is positive; if not, swap A and B in Encoder1 here too. 1. Motor driver switched off, press ▶ Run and tip the robot quickly a little: both curves of TiltAngle must move the same \
                    way; if not, set the gain of TiltRate to -dir. 2. Driver on, find dir: hold the robot in the air, leaning about 20° to one \
                    side, and press ▶ Run. The wheels spin up and stop after about 4 turns (TooFar). They must turn as if to drive towards the \
-                   side it leans to; if not, set dir to -1. 3. Driver off, find lean: press ▶ Run, hold the robot where it balances by itself, \
+                   side it leans to; if not, change the sign of dir. 3. Only now, driver off, find lean (dir turns its sign): press ▶ Run, hold the robot where it balances by itself, \
                    and add what TiltAngle shows to lean (a lean 0.1 rad wrong makes it fall). 4. Driver on: put it on the floor at its \
-                   balance point (within 3°), press ▶ Run and let go gently after a second. The run stops with the motor off when it falls \
+                   balance point (within 3°), press ▶ Run and let go gently after 2 to 3 seconds. Use fresh batteries with the USB cable. The run stops with the motor off when it falls \
                    (Fallen) or rolls 25 rad (TooFar). If it shakes quickly, the motor probably gets more than 4.9 V from the batteries: raise the supply of Motor1 to 6, 7.5 or 9 V \
                    until it is calm (too high, and it falls); if it always rolls the same \
-                   way, correct lean or bias. The gains hold up the simulated robot only: expect the real one to fall, and keep your hands around it.");
+                   way, correct lean or bias. Keep your hands around it.");
     d
 }
 

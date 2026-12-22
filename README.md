@@ -507,12 +507,12 @@ Nine examples are in *New ▸ New model or example ▸ Arduino (Connected IO)*:
   wiring and how to set ToRad and the gains for your motor.
 - **MinSegMega** and **MinSeg M2V5: test the motor, encoder and IMU**: ±2 V on motor 1, the counts, and the sensor's six signals.
 - **MinSegMega: wheel speed control (PI)**: holds 5 rad/s with the motor voltage; measure the counts per turn first.
-- **MinSegMega: balance, simulated** (experimental): state feedback on the wheel's angle and speed, the tilt and the tilt rate, on a
-  MuJoCo model of the robot with its 6 AA batteries (estimated values; put yours in Model settings).
-- **MinSegMega: balance the real robot** (experimental: a real robot fell within about 1 s in the first tries): the same gains on the board, with the tilt from the gyro and the accelerometer.
+- **MinSegMega: balance, simulated**: state feedback on the wheel's angle and speed, the tilt and the tilt rate, on a
+  MuJoCo model of the robot with its 6 AA batteries (the maker's motor values, estimated masses; put yours in Model settings).
+- **MinSegMega: balance the real robot** (tried on one MinSegMega V4 with a LEGO NXT motor: it stood, but it shook; be ready to catch yours): the same gains on the board, with the tilt from the gyro and the accelerometer.
   Set `counts`, `bias`, `dir` and `lean` in Model settings first, as its card says: `lean` is the tilt at which the robot
   balances, which is not 0 when the batteries sit behind the board, and 0.1 rad of error makes it fall. It stops when the robot falls or rolls
-  25 rad. The gains hold up the simulated robot of `tests/arduino.rs`, not yet a real one: keep your hands around it.
+  25 rad. Set `dir` before `lean`, because `dir` turns the sign of `lean`. Keep your hands around the robot.
 
 Arduino blocks need the board, so a model with them runs only from ▶ Run. Analyses that simulate the model (linear
 model, design helpers) and the Julia export say so instead.
