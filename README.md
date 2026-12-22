@@ -445,7 +445,17 @@ model runs on the PC while its Arduino blocks read and write a real board over U
 
 Units are raw counts, as in Simulink: a Gain turns them into volts or radians (5/1023, 2π/(4·lines)).
 
-To set it up:
+**⚡ Build & run** (toolbar, shown for a model with Arduino blocks) does it all in one press: it checks the board, builds
+and uploads the KinetusLab IO sketch if the board does not have it (this replaces the sketch on the board), then runs the
+model. The model itself runs on the PC, not on the board, so the cable stays in. The dot on the button shows the board:
+green ready, amber connected but not ready, red not connected.
+
+*Model settings ▸ Arduino* says how the board is: **Connected?**, **Ready to run?** and the **Next step** (plug it in,
+close the Serial Monitor, upload the sketch, install the Arduino IDE, press ▶ Run …). KinetusLab looks for boards every
+second while the model has Arduino blocks, so plugging one in or out updates it and the status bar; ⟳ checks again. A
+check opens the port, which restarts the sketch on some boards (an Uno); it is never done during a run or an upload.
+
+To set it up by hand:
 1. Put the **KinetusLab IO** sketch on the board once: *Model settings ▸ ⬆ Upload the sketch to the board*.
    - It compiles and uploads with the `arduino-cli` that comes with Arduino IDE 2; the IDE itself can stay closed.
    - It finds the port and the board type itself when they are left on *Automatic*. Choose the **Board** for a clone
@@ -470,9 +480,12 @@ How a run works:
 - Pins are checked before a run: a PWM on a pin without PWM, or an output or encoder pin that another block also
   uses, is an error.
 
-Two examples are in *New ▸ New model or example ▸ Arduino (Connected IO)*:
+Four examples are in *New ▸ New model or example ▸ Arduino (Connected IO)*:
 - **Blink an LED and read a knob**: the board's LED on D13 blinks at 1 Hz, and A0 is shown in volts. It needs only
   the board (and a potentiometer on A0, if you have one).
+- **Dim an LED with a knob (PWM)**: a potentiometer on A0 sets the brightness of an LED on ~9 (with a 220 Ω resistor).
+- **RC circuit, model against measurement**: pin 8 charges 100 µF through 10 kΩ, and the voltage on A0 is plotted beside
+  the model 5/(RC s + 1). Changing RC until the curves agree identifies the time constant (1 s with these parts).
 - **DC motor speed control (PI, encoder)**: a PI controller drives the PWM on ~9 and holds the speed at 15 rad/s,
   measured with an encoder on D2/D3 through a filtered derivative. It needs a motor driver; its card gives the
   wiring and how to set ToRad and the gains for your motor.
@@ -481,7 +494,8 @@ Arduino blocks need the board, so a model with them runs only from ▶ Run. Anal
 model, design helpers) and the Julia export say so instead.
 
 The protocol, framed with a checksum, is in `src/arduino.rs`. A pretend board with a DC motor on it (`FakeBoard`;
-the hook `MUJOCO_LAB_FAKE_ARDUINO=1`) runs the tests and screenshots without hardware. The sketch compiles for the
+the hook `MUJOCO_LAB_FAKE_ARDUINO=1`) runs the tests and screenshots without hardware; `MUJOCO_LAB_BOARD_STATE=nosketch`
+(none, missing, busy, trouble, noide, old, ready) shows a board state. The sketch compiles for the
 Uno (4.2 kB), Nano, Mega 2560 and UNO R4 WiFi/Minima.
 
 **Electrical circuits** (Electrical library, as Simscape Electrical). Resistor, Capacitor, Inductor, Electrical

@@ -197,6 +197,20 @@ pub struct SerialBoard {
     de: Deframer,
     n_in: usize,
     configured: bool,
+    /// what the sketch says it runs on (its `boardKind`)
+    kind: u8,
+}
+
+/// Why a port could not be used, for [`check_board`].
+enum OpenError {
+    /// the port cannot be opened
+    Port(std::io::Error),
+    /// it opened, then reading or writing failed
+    Io(String),
+    /// nothing answered: another sketch, or none
+    Silent,
+    /// the sketch speaks this other protocol version
+    Version(u8),
 }
 
 impl SerialBoard {
@@ -224,27 +238,38 @@ impl SerialBoard {
             return Err(format!("no board answered on {}. Put the KinetusLab IO sketch on the Arduino (Model settings ▸ ⬆ Upload the \
                                 sketch to the board) and close the Arduino IDE's Serial Monitor, then try again", tried.join("; ")));
         }
-        let p = sys::Port::open(port, BAUD).map_err(|e| format!("cannot open {port}: {e}"))?;
-        let mut b = SerialBoard { port: p, name: port.to_string(), de: Deframer::default(), n_in: 0, configured: false };
+        SerialBoard::open_port(port).map_err(|e| match e {
+            OpenError::Port(e) => format!("cannot open {port}: {e}"),
+            OpenError::Io(e) => e,
+            OpenError::Version(v) => format!("the sketch on {port} speaks protocol {v}, this program {PROTOCOL}: put this version's \
+                sketch on the board (Model settings ▸ ⬆ Upload the sketch to the board)"),
+            OpenError::Silent => format!("{port} opened but no KinetusLab IO sketch answered within 4 s: put it on the board \
+                (Model settings ▸ ⬆ Upload the sketch to the board), and close the Arduino IDE's Serial Monitor"),
+        })
+    }
+
+    /// Open one port and wait for the sketch's hello.
+    fn open_port(port: &str) -> Result<SerialBoard, OpenError> {
+        let p = sys::Port::open(port, BAUD).map_err(OpenError::Port)?;
+        let mut b = SerialBoard { port: p, name: port.to_string(), de: Deframer::default(), n_in: 0, configured: false, kind: 0 };
         let t0 = Instant::now();
         let mut last = None::<Instant>;
         loop {
             if last.is_none_or(|l| l.elapsed() > Duration::from_millis(250)) {
-                b.send(b'H', &[])?;
+                b.send(b'H', &[]).map_err(OpenError::Io)?;
                 last = Some(Instant::now());
             }
-            if let Some((cmd, pl)) = b.recv(Duration::from_millis(60))? {
+            if let Some((cmd, pl)) = b.recv(Duration::from_millis(60)).map_err(OpenError::Io)? {
                 if cmd == b'h' && pl.len() >= 2 {
                     if pl[0] != PROTOCOL {
-                        return Err(format!("the sketch on {port} speaks protocol {}, this program {PROTOCOL}: upload the \
-                                            sketch that comes with this version (Help ▸ Arduino sketch)", pl[0]));
+                        return Err(OpenError::Version(pl[0]));
                     }
+                    b.kind = pl[1];
                     return Ok(b);
                 }
             }
             if t0.elapsed() > Duration::from_millis(4000) {
-                return Err(format!("{port} opened but no KinetusLab IO sketch answered within 4 s: upload the sketch \
-                                    (Help ▸ Arduino sketch), and close the Arduino IDE's Serial Monitor"));
+                return Err(OpenError::Silent);
             }
         }
     }
@@ -339,6 +364,161 @@ impl Board for SerialBoard {
 impl Drop for SerialBoard {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+// =====================================================================================
+// is the board there, and ready?
+// =====================================================================================
+
+/// What [`check_board`] found.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BoardState {
+    /// no USB serial port at all
+    NoBoard,
+    /// the port chosen in the model is not there
+    PortMissing { port: String },
+    /// another program (or a run) has the port open
+    InUse { port: String },
+    /// the port is there, but it cannot be used
+    Trouble { port: String, error: String },
+    /// a board that does not run the KinetusLab IO sketch; `can_upload`: the Arduino IDE's tools are here
+    NoSketch { port: String, can_upload: bool },
+    /// the sketch of another KinetusLab version
+    OtherSketch { port: String, can_upload: bool },
+    /// the sketch answers
+    Ready { port: String, board: String },
+}
+
+/// A board's state in words: connected? ready to run? what to do next?
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoardReport {
+    pub connected: (bool, String),
+    pub ready: (bool, String),
+    pub next: String,
+}
+
+impl BoardState {
+    pub fn report(&self) -> BoardReport {
+        let r = |c: bool, ct: String, rd: bool, rt: &str, next: String| BoardReport { connected: (c, ct), ready: (rd, rt.to_string()), next };
+        let upload = |can: bool| if can {
+            "Press ⚡ Build & run: it uploads the sketch (about 20 s, once per board), then runs the model.".to_string()
+        } else {
+            "Install Arduino IDE 2 from arduino.cc (its tools upload the sketch), then press ⚡ Build & run.".to_string()
+        };
+        match self {
+            BoardState::NoBoard => r(false, "No board found".into(), false, "No",
+                "Plug the board in with a USB data cable. If it is plugged in, try another cable (some only charge) or install \
+                 the board's driver.".into()),
+            BoardState::PortMissing { port } => r(false, format!("No, {port} is not there"), false, "No",
+                format!("Plug the board in, or set Port to Automatic (this model is set to {port}).")),
+            BoardState::InUse { port } => r(true, format!("Something is on {port}"), false, "No, another program is using the port",
+                "Close the Arduino IDE's Serial Monitor and any other program using the board, then press ⟳.".into()),
+            BoardState::Trouble { port, error } => r(false, format!("{port} does not work: {error}"), false, "No",
+                "Unplug the board, plug it in again and press ⟳.".into()),
+            BoardState::NoSketch { port, can_upload } => r(true, format!("Yes, on {port}"), false,
+                "Not yet, the KinetusLab IO sketch does not answer", upload(*can_upload)),
+            BoardState::OtherSketch { port, can_upload } => r(true, format!("Yes, on {port}"), false,
+                "Not yet, its sketch is from another KinetusLab version", upload(*can_upload)),
+            BoardState::Ready { port, board } => r(true, format!("Yes, {board} on {port}"), true, "Yes, the sketch answers",
+                "Press ▶ Run.".into()),
+        }
+    }
+
+    /// What the toolbar's ⚡ Build & run does next with the board in this state.
+    pub fn go(&self) -> Go {
+        match self {
+            BoardState::Ready { .. } => Go::Run,
+            BoardState::NoSketch { can_upload: true, .. } | BoardState::OtherSketch { can_upload: true, .. } => Go::Upload,
+            _ => Go::Tell,
+        }
+    }
+
+    /// How much it tells when several ports were tried: the highest is shown.
+    fn rank(&self) -> u8 {
+        match self {
+            BoardState::NoBoard => 0,
+            BoardState::PortMissing { .. } => 1,
+            BoardState::Trouble { .. } => 2,
+            BoardState::InUse { .. } => 3,
+            BoardState::NoSketch { .. } => 4,
+            BoardState::OtherSketch { .. } => 5,
+            BoardState::Ready { .. } => 6,
+        }
+    }
+}
+
+/// The next step of ⚡ Build & run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Go {
+    /// the board is ready: run the model
+    Run,
+    /// build and upload the sketch first
+    Upload,
+    /// it cannot go on: say what the user has to do
+    Tell,
+}
+
+/// The board the sketch reports (its `boardKind`).
+fn kind_name(kind: u8) -> &'static str {
+    match kind { 1 => "Arduino Uno", 2 => "Arduino Mega 2560", 3 => "Arduino UNO R4", _ => "Arduino" }
+}
+
+/// Is there a board on `port` (empty: any USB serial port), and does the KinetusLab IO sketch answer?
+/// Takes up to 4 s for each port that stays silent, and may restart the board's sketch, as every
+/// opening of the port does: call it on a thread that holds [`lock_board`], never during a run.
+/// The hook MUJOCO_LAB_BOARD_STATE (none, missing, busy, trouble, nosketch, noide, old, ready) and
+/// MUJOCO_LAB_FAKE_ARDUINO answer without touching a port.
+pub fn check_board(port: &str) -> BoardState {
+    let hook = std::env::var("MUJOCO_LAB_BOARD_STATE").ok()
+        .or_else(|| std::env::var_os("MUJOCO_LAB_FAKE_ARDUINO").map(|_| "ready".into()));
+    if let Some(h) = hook {
+        let port = "COM5".to_string();
+        return match h.as_str() {
+            "missing" => BoardState::PortMissing { port },
+            "busy" => BoardState::InUse { port },
+            "trouble" => BoardState::Trouble { port, error: "a device attached to the system is not functioning".into() },
+            "nosketch" => BoardState::NoSketch { port, can_upload: true },
+            "noide" => BoardState::NoSketch { port, can_upload: false },
+            "old" => BoardState::OtherSketch { port, can_upload: true },
+            "ready" => BoardState::Ready { port, board: kind_name(3).into() },
+            _ => BoardState::NoBoard,
+        };
+    }
+    let port = port.trim();
+    if !port.is_empty() {
+        return check_port(port);
+    }
+    let mut best = BoardState::NoBoard;
+    for (p, _) in list_ports().iter().filter(|(_, d)| port_kind(d) != "Bluetooth") {
+        let s = check_port(p);
+        if s.rank() > best.rank() {
+            best = s;
+        }
+        if matches!(best, BoardState::Ready { .. }) {
+            break;
+        }
+    }
+    best
+}
+
+fn check_port(port: &str) -> BoardState {
+    let name = port.to_string();
+    match SerialBoard::open_port(port) {
+        Ok(b) => BoardState::Ready { port: name, board: kind_name(b.kind).into() },
+        Err(e) => open_error_state(name, e, || find_cli().is_some()),
+    }
+}
+
+fn open_error_state(port: String, e: OpenError, cli: impl Fn() -> bool) -> BoardState {
+    use std::io::ErrorKind;
+    match e {
+        OpenError::Port(e) if e.kind() == ErrorKind::NotFound => BoardState::PortMissing { port },
+        OpenError::Port(e) if e.kind() == ErrorKind::PermissionDenied => BoardState::InUse { port },
+        OpenError::Port(e) => BoardState::Trouble { port, error: e.to_string() },
+        OpenError::Io(error) => BoardState::Trouble { port, error },
+        OpenError::Silent => BoardState::NoSketch { port, can_upload: cli() },
+        OpenError::Version(_) => BoardState::OtherSketch { port, can_upload: cli() },
     }
 }
 
@@ -523,6 +703,11 @@ fn cli_command(cli: &std::path::Path) -> std::process::Command {
 /// Compile the KinetusLab IO sketch and upload it to the board on `port` with arduino-cli (both may be
 /// empty: Automatic). Then check that the sketch answers. Returns the message for the status line.
 pub fn upload_sketch(port: &str, fqbn: &str, work: &std::path::Path) -> Result<String, String> {
+    // a pretend board (tests, screenshots): nothing is built and no port is touched
+    if std::env::var_os("MUJOCO_LAB_BOARD_STATE").is_some() || std::env::var_os("MUJOCO_LAB_FAKE_ARDUINO").is_some() {
+        std::thread::sleep(Duration::from_millis(500));
+        return Ok("Uploaded the KinetusLab IO sketch to a pretend board".into());
+    }
     let cli = find_cli().ok_or("the Arduino IDE was not found: install Arduino IDE 2 from arduino.cc (it brings the tool that \
         uploads), or ⬇ Save the Arduino sketch and upload it with your own tools")?;
     // the port and the board: as chosen, else the board arduino-cli recognises
@@ -784,6 +969,39 @@ mod tests {
         assert!(upload_error("Error: platform not installed", "COM3", "arduino:avr:uno").contains("Boards Manager"));
         assert!(upload_error("avrdude: stk500_recv(): programmer is not responding", "COM3", "arduino:avr:nano").contains("old bootloader"));
         assert_eq!(board_name("arduino:avr:mega"), "Arduino Mega 2560");
+    }
+
+    /// Each way a port can fail gives its own state, and each state says what to do next.
+    #[test]
+    fn board_states_say_what_to_do() {
+        use std::io::{Error, ErrorKind};
+        let st = |e| open_error_state("COM5".into(), e, || true);
+        let port = || "COM5".to_string();
+        assert_eq!(st(OpenError::Port(Error::from(ErrorKind::NotFound))), BoardState::PortMissing { port: port() });
+        assert_eq!(st(OpenError::Port(Error::from(ErrorKind::PermissionDenied))), BoardState::InUse { port: port() });
+        assert_eq!(st(OpenError::Silent), BoardState::NoSketch { port: port(), can_upload: true });
+        assert_eq!(st(OpenError::Version(9)), BoardState::OtherSketch { port: port(), can_upload: true });
+        assert!(matches!(st(OpenError::Io("cut".into())), BoardState::Trouble { .. }));
+        for (s, connected, ready, next) in [
+            (BoardState::NoBoard, false, false, "Plug the board in"),
+            (BoardState::PortMissing { port: port() }, false, false, "Automatic"),
+            (BoardState::InUse { port: port() }, true, false, "Serial Monitor"),
+            (BoardState::Trouble { port: port(), error: "x".into() }, false, false, "Unplug"),
+            (BoardState::NoSketch { port: port(), can_upload: true }, true, false, "uploads the sketch"),
+            (BoardState::NoSketch { port: port(), can_upload: false }, true, false, "Install Arduino IDE 2"),
+            (BoardState::OtherSketch { port: port(), can_upload: true }, true, false, "uploads the sketch"),
+            (BoardState::Ready { port: port(), board: "Arduino Uno".into() }, true, true, "▶ Run"),
+        ] {
+            let r = s.report();
+            assert_eq!((r.connected.0, r.ready.0), (connected, ready), "{s:?}");
+            assert!(r.next.contains(next), "{s:?}: {}", r.next);
+            // ⚡ Build & run: runs a ready board, uploads only where the text says to upload now
+            let go = if ready { Go::Run } else if next == "uploads the sketch" { Go::Upload } else { Go::Tell };
+            assert_eq!(s.go(), go, "{s:?}");
+        }
+        // a port that does not exist (on Windows: no COM250) is missing, not an error
+        #[cfg(windows)]
+        assert_eq!(check_port("COM250"), BoardState::PortMissing { port: "COM250".into() });
     }
 
     #[test]

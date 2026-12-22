@@ -1,6 +1,6 @@
 [package]
 name = "kinetuslab"
-version = "1.0.0-beta.6"
+version = "1.0.0-beta.7"
 edition = "2024"
 rust-version = "1.92"
 default-run = "kinetuslab"
@@ -18,7 +18,8 @@ rfd = "0.15"
 # check a code font file before egui loads it (egui panics on a bad one); already egui's own font reader
 skrifa = "0.42"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: a number read from a model file is exactly the one saved
+serde_json = { version = "1", features = ["float_roundtrip"] }
 png = "0.17"
 # how many columns a character takes in the terminal (already a dependency of others)
 unicode-width = "0.2"

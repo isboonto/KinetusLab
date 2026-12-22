@@ -10542,6 +10542,61 @@ pub fn arduino_blink_knob() -> Diagram {
     d
 }
 
+/// A potentiometer on A0 sets the brightness of an LED on ~9 (PWM): the shortest path from an input to an
+/// output.
+pub fn arduino_dim_led() -> Diagram {
+    let mut d = Diagram { stop_time: 30.0, timestep: 0.001, ..Default::default() };
+    d.arduino.ts = 0.01;
+    let knob = d.add_named("Knob_A0", BKind::ArduinoAnalogIn { pin: 0 }, [40.0, 60.0]);
+    let duty = d.add_named("ToDuty", BKind::Gain { k: 255.0 / 1023.0 }, [220.0, 60.0]);
+    let led = d.add_named("LED_D9", BKind::ArduinoPwm { pin: 9 }, [440.0, 60.0]);
+    let disp = d.add_named("Duty", BKind::Display { digits: 3 }, [440.0, 170.0]);
+    let sc = d.add_named("Scope", BKind::Scope { n: 2 }, [440.0, 280.0]);
+    d.wire(knob, "y", duty, "u");
+    d.wire(duty, "y", led, "u");
+    d.wire(duty, "y", disp, "u");
+    d.wire(knob, "y", sc, "in1");
+    d.wire(duty, "y", sc, "in2");
+    d.card = card("From an input to an output: a knob on A0 sets the brightness of an LED on pin ~9, every Ts = 10 ms.",
+                  "Turn the knob. Then change ToDuty: −255/1023 needs an offset (add a Constant 255 and a Sum) to make the \
+                   knob work the other way round; Ts in Model settings ▸ Arduino (try 200 ms and feel the delay).",
+                  "The LED; the Display Duty (0 … 255); the Scope: the reading of A0 (0 … 1023) and the duty.",
+                  "Wiring: a potentiometer with its ends on 5V and GND and its middle pin on A0; an LED from ~9 through \
+                   a 220 Ω resistor to GND (the LED's long leg towards ~9). ToDuty = 255/1023 maps the full turn of the \
+                   knob to the full duty: half a turn gives about 128, so the pin is at 5 V half of the time. PWM \
+                   switches the pin fast between 0 and 5 V and the eye sees the average.");
+    d
+}
+
+/// A capacitor charged through a resistor from a digital pin: the measured voltage beside the
+/// first-order model 5/(RC s + 1).
+pub fn arduino_rc_circuit() -> Diagram {
+    let mut d = Diagram { stop_time: 8.0, timestep: 0.001, ..Default::default() };
+    d.arduino.ts = 0.01;
+    let step = d.add_named("Step", BKind::Step { t0: 1.0, y0: 0.0, y1: 1.0 }, [40.0, 120.0]);
+    let pin = d.add_named("Charge_D8", BKind::ArduinoDigitalOut { pin: 8 }, [240.0, 50.0]);
+    let model = d.add_named("Model", BKind::TransferFcn { num: vec![5.0], den: vec![1.0, 1.0] }, [240.0, 160.0]);
+    let a0 = d.add_named("Capacitor_A0", BKind::ArduinoAnalogIn { pin: 0 }, [40.0, 290.0]);
+    let volts = d.add_named("Measured", BKind::Gain { k: 5.0 / 1023.0 }, [240.0, 290.0]);
+    let sc = d.add_named("Scope", BKind::Scope { n: 2 }, [470.0, 210.0]);
+    d.wire(step, "y", pin, "u");
+    d.wire(step, "y", model, "u");
+    d.wire(a0, "y", volts, "u");
+    d.wire(model, "y", sc, "in1");
+    d.wire(volts, "y", sc, "in2");
+    d.card = card("Compare a model with the real thing: a capacitor charges through a resistor, and its measured voltage \
+                   is plotted beside the first-order model 5/(RC s + 1).",
+                  "The Model's denominator [RC, 1]: change RC until the model lies on the measurement, and you have \
+                   identified the time constant. Then swap R or C and predict the new curve before you run.",
+                  "The Scope: the model and the measured voltage [V]. Read the time constant where the voltage reaches \
+                   63 % of 5 V, 3.16 V: with RC = 1 s that is 1 s after the step.",
+                  "Wiring: pin 8 → R = 10 kΩ → A0, and C = 100 µF from A0 to GND (an electrolytic capacitor's \
+                   − stripe to GND). τ = RC = 10 kΩ · 100 µF = 1 s, so v = 5(1 − e^(−(t − 1)/τ)) after the step at 1 s: 3.16 V \
+                   at 2 s, 4.75 V at 4 s. Real capacitors are often 20 % off, so expect the curves to differ until you \
+                   correct RC. Pin 8 goes LOW when the run ends and empties the capacitor: wait about 5 s before the next run.");
+    d
+}
+
 /// The speed of a DC motor with an encoder held by a PI controller that drives its PWM duty.
 pub fn arduino_motor_speed() -> Diagram {
     let mut d = Diagram { stop_time: 4.0, timestep: 0.001, ..Default::default() };
@@ -10600,6 +10655,8 @@ pub fn gallery() -> Vec<(&'static str, &'static str, Diagram)> {
         ("Electrical circuits", "DC motor speed control (PI on the voltage)", elec_dc_motor(true)),
     ];
     v.extend([("Arduino (Connected IO)", "Arduino: blink an LED and read a knob", arduino_blink_knob()),
+              ("Arduino (Connected IO)", "Arduino: dim an LED with a knob (PWM)", arduino_dim_led()),
+              ("Arduino (Connected IO)", "Arduino: RC circuit, model against measurement", arduino_rc_circuit()),
               ("Arduino (Connected IO)", "Arduino: DC motor speed control (PI, encoder)", arduino_motor_speed())]);
     v.extend([("Closed mechanisms (linkages)", "Four-bar linkage: crank and rocker", four_bar()),
               ("Closed mechanisms (linkages)", "Slider-crank: rotation to stroke", slider_crank())]);

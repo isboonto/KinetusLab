@@ -205,3 +205,74 @@ fn the_arduino_examples_do_what_their_cards_say() {
     assert!(hi - lo < 1.6, "jitter {lo} … {hi}");
     assert!((duty - 127.5).abs() < 8.0, "duty {duty}");
 }
+
+/// The knob example: the duty is the reading times 255/1023, rounded, over the whole turn.
+#[test]
+fn the_knob_sets_the_duty() {
+    /// A0 sweeps 0 … 1023 once
+    struct Knob { k: i32, last: i32, pairs: Vec<(i32, i16)> }
+    impl Board for Knob {
+        fn configure(&mut self, _: &[kinetuslab::arduino::IoChan]) -> Result<(), String> { Ok(()) }
+        fn read(&mut self) -> Result<Vec<i32>, String> { self.last = self.k.min(1023); self.k += 1; Ok(vec![self.last]) }
+        fn write(&mut self, v: &[i16]) -> Result<(), String> { self.pairs.push((self.last, v[0])); Ok(()) }
+        fn stop(&mut self) {}
+        fn describe(&self) -> String { "knob".into() }
+    }
+    let mut b = Knob { k: 0, last: 0, pairs: vec![] };
+    let mut hw = HwRun { board: &mut b, real_time: false, live: None };
+    let out = scape::arduino_dim_led().simulate_hw("dim", &AtomicBool::new(false), &AtomicU32::new(0), &mut hw).unwrap();
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    for (a, duty) in &b.pairs {
+        assert_eq!(*duty, (f64::from(*a) * 255.0 / 1023.0).round() as i16, "A0 = {a}");
+    }
+    assert_eq!((b.pairs[0], *b.pairs.last().unwrap()), ((0, 0), (1023, 255)));
+    assert_eq!(b.pairs.iter().find(|p| p.0 == 512).unwrap().1, 128);
+}
+
+/// The RC example on a simulated 10 kΩ, 100 µF circuit: the card's voltages, and the model lies on the
+/// measurement (to one sample's delay and the 10-bit reading).
+#[test]
+fn the_rc_model_matches_the_measurement() {
+    struct Rc { v: f64, pin: f64, tau: f64 }
+    impl Board for Rc {
+        fn configure(&mut self, c: &[kinetuslab::arduino::IoChan]) -> Result<(), String> { assert_eq!(c.len(), 2); Ok(()) }
+        fn read(&mut self) -> Result<Vec<i32>, String> {
+            // exact over one Ts = 10 ms with the pin held
+            self.v = self.pin + (self.v - self.pin) * (-0.01 / self.tau).exp();
+            Ok(vec![(self.v / 5.0 * 1023.0).round() as i32])
+        }
+        fn write(&mut self, v: &[i16]) -> Result<(), String> { self.pin = 5.0 * f64::from(v[0]); Ok(()) }
+        fn stop(&mut self) { self.pin = 0.0; }
+        fn describe(&self) -> String { "RC".into() }
+    }
+    let run = |tau: f64| {
+        let mut b = Rc { v: 0.0, pin: 0.0, tau };
+        let mut hw = HwRun { board: &mut b, real_time: false, live: None };
+        let out = scape::arduino_rc_circuit().simulate_hw("rc", &AtomicBool::new(false), &AtomicU32::new(0), &mut hw).unwrap();
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        out
+    };
+    let out = run(1.0);
+    let (m, y) = (&out.scopes[0].traces[0].2, &out.scopes[0].traces[1].2);
+    let at = |v: &[f64], t: f64| v[out.t.iter().position(|x| *x >= t - 1e-9).unwrap()];
+    for (t, want) in [(0.9, 0.0), (2.0, 3.16), (4.0, 4.75)] {
+        assert!((at(m, t) - want).abs() < 0.01, "model at {t}: {}", at(m, t));
+        assert!((at(y, t) - want).abs() < 0.06, "measured at {t}: {}", at(y, t));
+    }
+    let worst = m.iter().zip(y).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    assert!(worst < 0.06, "model and measurement differ by up to {worst} V");
+    // a capacitor 20 % off shows clearly
+    let off = run(1.2);
+    let w = off.scopes[0].traces[0].2.iter().zip(&off.scopes[0].traces[1].2).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    assert!(w > 0.3, "only {w} V");
+}
+
+/// The board plugged in now, as Model settings shows it (it only says hello; nothing is uploaded or
+/// driven): `cargo test --release --test arduino the_board_plugged_in -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a real board"]
+fn the_board_plugged_in() {
+    let t0 = std::time::Instant::now();
+    let s = kinetuslab::arduino::check_board("");
+    println!("{s:?} after {:.1} s\n{:#?}", t0.elapsed().as_secs_f64(), s.report());
+}

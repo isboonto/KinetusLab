@@ -275,8 +275,18 @@ pub struct ScapeTab {
     hw_live: bool,
     /// the run shown before a run with Arduino blocks started (kept as a previous run when it ends)
     hw_prev: Option<scape::SimOut>,
-    /// the serial ports found (Model settings ▸ Arduino; read when first shown and on ⟳)
+    /// the serial ports found (read every second while the model has Arduino blocks, and on ⟳)
     arduino_ports: Option<Vec<(String, String)>>,
+    arduino_ports_at: Option<Instant>,
+    /// the last board check, for this port setting; and the one running on a worker thread
+    board: Option<(String, crate::arduino::BoardState)>,
+    board_check: Option<(String, mpsc::Receiver<crate::arduino::BoardState>)>,
+    /// check the board again (⟳, another port, a board plugged in or out, an upload, a failed run)
+    board_ask: bool,
+    /// ⚡ Build & run was pressed for the model of this name: check, upload if needed, then run
+    board_go: Option<String>,
+    /// test hook MUJOCO_LAB_BOARD_GO=1: press ⚡ Build & run once
+    board_go_hook: bool,
     /// ⬆ Upload the sketch to the board: running on a worker thread (its result: the status message)
     upload: Option<mpsc::Receiver<Result<String, String>>>,
     /// the subsystem shown on the canvas (block ids from the top level down; empty: the model)
@@ -590,6 +600,12 @@ impl ScapeTab {
             hw_live: false,
             hw_prev: None,
             arduino_ports: None,
+            arduino_ports_at: None,
+            board: None,
+            board_check: None,
+            board_ask: false,
+            board_go: None,
+            board_go_hook: std::env::var_os("MUJOCO_LAB_BOARD_GO").is_some(),
             upload: None,
             path: vec![],
             tabs: vec![],
@@ -1644,13 +1660,14 @@ impl ScapeTab {
                 }
             }).response.on_hover_text("The board's serial port. Windows names it COM3, COM4 …; the Arduino IDE's Tools ▸ Port \
                                        shows which one is the board");
-            if ui.small_button("⟳").on_hover_text("Look for serial ports again (after plugging the board in)").clicked() {
+            if ui.add_enabled(self.job.is_none() && self.upload.is_none(), egui::Button::new("⟳").small())
+                .on_hover_text("Check the board again").on_disabled_hover_text("The board is in use now").clicked() {
                 self.arduino_ports = Some(crate::arduino::list_ports());
+                self.board_ask = true;
             }
         });
-        if ports.iter().all(|(_, d)| crate::arduino::port_kind(d) == "Bluetooth") {
-            ui.label(RichText::new("No USB serial port found: plug the board in with its USB cable, then ⟳.").small().color(pal().warn));
-        }
+        self.board_status_ui(ui);
+        let cfg = &mut self.diagram.arduino;
         ui.horizontal(|ui| {
             ui.label("Sample time Ts");
             let mut ms = cfg.ts * 1e3;
@@ -1674,6 +1691,7 @@ impl ScapeTab {
                 }
             }).response.on_hover_text("The board type, for uploading the sketch");
         });
+        let mut upload = false;
         ui.horizontal_wrapped(|ui| {
             let busy = self.upload.is_some();
             let running = self.job.is_some();
@@ -1682,23 +1700,195 @@ impl ScapeTab {
                                 installed; the Arduino IDE itself can stay closed). Do it once per board; it takes about 20 s.")
                 .on_disabled_hover_text(if running { "Stop the run first: it is using the board" } else { "Uploading…" });
             if b.clicked() {
-                let (tx, rx) = mpsc::channel();
-                let (port, board, ctx) = (cfg.port.clone(), cfg.board.clone(), ui.ctx().clone());
-                std::thread::spawn(move || {
-                    let work = std::env::temp_dir().join("KinetusLab");
-                    let _port = crate::arduino::lock_board();
-                    let _ = tx.send(crate::arduino::upload_sketch(&port, &board, &work));
-                    ctx.request_repaint();
-                });
-                self.upload = Some(rx);
-                self.msg = Some((true, "Uploading the KinetusLab IO sketch to the board… (about 20 s)".into()));
+                upload = true;
             }
             if ui.small_button("⬇ Save the sketch…").on_hover_text("Save the KinetusLab IO sketch, to open it in the Arduino IDE \
                     and upload it yourself").clicked() {
                 self.msg = Some(super::save_arduino_sketch());
             }
         });
+        if upload {
+            self.start_upload(ui.ctx());
+        }
         changed
+    }
+
+    /// Build the KinetusLab IO sketch and put it on the board, on a worker thread
+    /// ([`poll_upload`](Self::poll_upload) picks up the result).
+    fn start_upload(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = mpsc::channel();
+        let (port, board, ctx) = (self.diagram.arduino.port.clone(), self.diagram.arduino.board.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let work = std::env::temp_dir().join("KinetusLab");
+            let _port = crate::arduino::lock_board();
+            let _ = tx.send(crate::arduino::upload_sketch(&port, &board, &work));
+            ctx.request_repaint();
+        });
+        self.upload = Some(rx);
+        self.msg = Some((true, "Building the KinetusLab IO sketch and uploading it to the board… (about 20 s)".into()));
+    }
+
+    /// ⚡ Build & run: check the board, build and upload the sketch if the board does not have it, then
+    /// run the model. A model with errors goes no further, so the board keeps what it has.
+    fn build_and_run(&mut self) {
+        if self.dirty {
+            self.rebuild();
+        }
+        if self.issues.iter().any(|i| i.error && !i.msg.starts_with("Arduino: ")) {
+            self.msg = Some((false, "Not started: fix the model's problems listed below first.".into()));
+            return;
+        }
+        self.board_go = Some(self.name.clone());
+        self.board_ask = true;
+        self.msg = Some((true, "Checking the board…".into()));
+    }
+
+    /// The toolbar's button for a model with Arduino blocks: a dot in the board's colour, the words for
+    /// what it is doing, and the board's state in the tooltip.
+    fn board_button(&mut self, ui: &mut Ui) {
+        let state = self.board.as_ref().filter(|(p, _)| *p == self.diagram.arduino.port).map(|(_, s)| s.report());
+        let busy = self.board_go.is_some() || self.upload.is_some();
+        // a run shows its progress here, so the toolbar stays one row
+        let text = match &self.job {
+            Some(j) => format!("⚡ Running {} %", j.progress.load(Ordering::Relaxed) / 10),
+            None if self.upload.is_some() => "⏳ Uploading…".into(),
+            None if busy => "⏳ Checking…".into(),
+            None => "⚡ Build & run".into(),
+        };
+        let col = match &state {
+            _ if self.hw_live => pal().ok,
+            Some(r) if r.ready.0 => pal().ok,
+            Some(r) if r.connected.0 => pal().warn,
+            Some(_) => pal().bad,
+            None => pal().muted,
+        };
+        let board = state.map_or("The board is being checked.".to_string(),
+                                 |r| format!("Connected: {}\nReady to run: {}\nNext step: {}", r.connected.1, r.ready.1, r.next));
+        let tip = format!("Run the model on the Arduino in one press: checks the board, builds and uploads the KinetusLab IO sketch if \
+                           the board does not have it (this replaces the sketch on the board), then runs. The model itself runs \
+                           on this PC, so leave the cable in.\n\n{board}");
+        let b = egui::Button::new(RichText::new(text).strong().size(16.0)).min_size(vec2(118.0, 30.0))
+            .stroke(Stroke::new(1.5, arduino_colour()));
+        let r = ui.add_enabled(!busy && !self.running(), b).on_hover_text(&tip)
+            .on_disabled_hover_text(if busy { "Preparing the board…" } else { "The model is running: ■ Stop ends it" });
+        // the state's colour, as a dot on the button's corner
+        ui.painter().circle(r.rect.right_top() + vec2(-3.0, 3.0), 5.0, col, Stroke::new(1.0, pal().canvas));
+        if r.clicked() {
+            self.build_and_run();
+        }
+    }
+
+    /// The board's state under the Port field: connected? ready to run? what to do next?
+    fn board_status_ui(&self, ui: &mut Ui) {
+        // (sign and colour, text) of the two answers, and the next step
+        let (yes, no, wait) = (("✔", pal().ok), ("✖", pal().warn), ("⏳", pal().muted));
+        let same = |t: &str| (wait, t.to_string());
+        let (conn, ready, next) = if self.upload.is_some() {
+            (same("Uploading the sketch…"), same("Not yet"), "Wait about 20 s and leave the cable in.".to_string())
+        } else if self.job.is_some() {
+            ((yes, "In use by this run".to_string()), (yes, "Running".to_string()), "Press ■ Stop to end the run and switch the outputs off.".to_string())
+        } else if let Some((_, st)) = self.board.as_ref().filter(|(p, _)| self.board_check.is_none() && !self.board_ask && *p == self.diagram.arduino.port) {
+            let r = st.report();
+            let sign = |ok: bool| if ok { yes } else { no };
+            // the board is ready, the model may not be
+            let bad = r.ready.0 && self.issues.iter().any(|i| i.error && !i.msg.starts_with("Arduino: "));
+            let next = if bad { "The board is ready. Fix the model's problems listed below, then press ▶ Run.".to_string() } else { r.next };
+            ((sign(r.connected.0), r.connected.1), (sign(r.ready.0), r.ready.1), next)
+        } else {
+            (same("Checking…"), same("Checking…"), "Wait a few seconds.".to_string())
+        };
+        egui::Frame::group(ui.style()).inner_margin(6.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (label, ((sign, col), text)) in [("Connected", conn), ("Ready to run", ready)] {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(RichText::new(sign).color(col));
+                    ui.label(RichText::new(format!("{label}:")).strong());
+                    ui.label(text);
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(RichText::new("➡").color(pal().heading));
+                ui.label(RichText::new("Next step:").strong());
+                ui.label(next);
+            });
+        });
+    }
+
+    /// Watch for the board while the model has Arduino blocks: list the serial ports every second (this
+    /// opens none), and check the board when one comes or goes, the port setting changes or
+    /// [`board_ask`](Self::board_ask) is set. A change is told in the status bar.
+    fn poll_board(&mut self, shared: &mut Shared, ctx: &egui::Context) {
+        if let Some((port, rx)) = &self.board_check {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+                res => {
+                    let port = port.clone();
+                    self.board_check = None;
+                    if let Ok(st) = res {
+                        let new = (port, st);
+                        if self.board.as_ref() != Some(&new) && new.0 == self.diagram.arduino.port && self.job.is_none() {
+                            let r = new.1.report();
+                            shared.status = format!("Arduino: {} · ready to run: {} · {}", r.connected.1, r.ready.1, r.next);
+                        }
+                        // ⚡ Build & run goes on from here (a check asked for later comes first)
+                        if self.board_go.is_some() && !self.board_ask && new.0 == self.diagram.arduino.port {
+                            if self.board_go.as_ref() != Some(&self.name) || !self.diagram.has_arduino() {
+                                self.board_go = None; // another model was opened
+                            } else {
+                                match new.1.go() {
+                                    crate::arduino::Go::Run => {
+                                        self.board_go = None;
+                                        self.run_requested = true;
+                                    }
+                                    crate::arduino::Go::Upload => self.start_upload(ctx),
+                                    crate::arduino::Go::Tell => {
+                                        self.board_go = None;
+                                        let r = new.1.report();
+                                        self.msg = Some((false, format!("Not started. {}. {}", r.connected.1, r.next)));
+                                    }
+                                }
+                            }
+                        }
+                        self.board = Some(new);
+                    } else {
+                        self.board_go = None;
+                    }
+                }
+            }
+        }
+        if !self.diagram.has_arduino() {
+            return;
+        }
+        if std::mem::take(&mut self.board_go_hook) {
+            self.build_and_run();
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        if self.arduino_ports_at.is_none_or(|t| t.elapsed().as_secs_f64() >= 1.0) {
+            self.arduino_ports_at = Some(Instant::now());
+            let now = crate::arduino::list_ports();
+            if self.arduino_ports.as_ref().is_some_and(|old| *old != now) {
+                self.board_ask = true;
+            }
+            self.arduino_ports = Some(now);
+        }
+        // never while a run or an upload has the board
+        if self.job.is_some() || self.run_requested || self.upload.is_some() || self.board_check.is_some() {
+            return;
+        }
+        let port = self.diagram.arduino.port.clone();
+        if self.board_ask || self.board.as_ref().is_none_or(|(p, _)| *p != port) {
+            self.board_ask = false;
+            let (tx, rx) = mpsc::channel();
+            let (p, ctx) = (port.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let _port = crate::arduino::lock_board();
+                let _ = tx.send(crate::arduino::check_board(&p));
+                ctx.request_repaint();
+            });
+            self.board_check = Some((port, rx));
+        }
     }
 
     /// ⬆ Upload the sketch: its result, when the worker thread has it.
@@ -1713,10 +1903,17 @@ impl ScapeTab {
             Err(mpsc::TryRecvError::Disconnected) => Err("the upload stopped unexpectedly".into()),
         };
         self.upload = None;
+        self.board_ask = true;
         let (ok, m) = match res {
             Ok(m) => (true, m),
             Err(e) => (false, format!("Upload: {e}")),
         };
+        // ⚡ Build & run: the upload checked that the sketch answers, so run
+        if self.board_go.take().is_some_and(|n| ok && n == self.name && self.diagram.has_arduino()) {
+            self.board_ask = false;
+            self.board = None;
+            self.run_requested = true;
+        }
         shared.status = m.clone();
         self.msg = Some((ok, m));
     }
@@ -2934,6 +3131,9 @@ impl ScapeTab {
             // the live drawing goes: the finished run replaces it (and the run before is kept as before)
             self.hw_live = false;
             self.out = self.hw_prev.take();
+            // the board failed the run: see what became of it
+            let failed = match &res { Ok(o) => &o.warnings, Err(e) => e };
+            self.board_ask |= failed.iter().any(|i| i.error && i.msg.starts_with("Arduino: "));
         }
         match res {
             Ok(out) => {
@@ -3619,7 +3819,10 @@ impl ScapeTab {
                 .on_disabled_hover_text("Nothing is running").clicked() {
                 self.stop();
             }
-            if let Some(j) = &self.job {
+            if self.diagram.has_arduino() {
+                self.board_button(ui);
+            }
+            if let Some(j) = self.job.as_ref().filter(|j| j.live.is_none()) {
                 let f = j.progress.load(Ordering::Relaxed) as f32 / 1000.0;
                 ui.add(egui::ProgressBar::new(f).desired_width(90.0).show_percentage());
             }
@@ -4185,6 +4388,11 @@ impl ScapeTab {
                 return changed;
             }
             ui.heading("Model settings");
+            // first for a model that uses a board: is it connected, and what to do next
+            if self.diagram.has_arduino() {
+                changed |= self.arduino_settings_ui(ui);
+                ui.separator();
+            }
             ui.label("Gravity [m/s²] (World coordinates)");
             ui.horizontal(|ui| {
                 for v in self.diagram.gravity.iter_mut() {
@@ -4206,11 +4414,6 @@ impl ScapeTab {
                 scape::Integrator::ImplicitFast => "implicitfast: first order (error ∝ h), robust with stiff springs and dampers.",
                 scape::Integrator::Rk4 => "RK4: fourth order (error ∝ h⁴), about 4× the cost of a step; signal blocks unchanged.",
             }).small().weak());
-            if self.diagram.has_arduino() {
-                ui.add_space(4.0);
-                ui.separator();
-                changed |= self.arduino_settings_ui(ui);
-            }
             ui.add_space(4.0);
             ui.separator();
             changed |= self.model_params_ui(ui);
@@ -7209,6 +7412,7 @@ impl ScapeTab {
         }
         self.poll_job(shared, &ui.ctx().clone());
         self.poll_upload(shared, &ui.ctx().clone());
+        self.poll_board(shared, &ui.ctx().clone());
 
         egui::Panel::top("scape_menubar").show(ui, |ui| self.menu_bar(ui, shared));
         // the programs KinetusLab opens, each with its icon (as Julia Editor's toolbar)
@@ -8004,6 +8208,13 @@ fn gallery_icon(p: &egui::Painter, r: Rect, name: &str) {
             line(&[(1.55, 0.6), (1.7, 0.6)], st(1.8, ink));
             ball(1.82, 0.6, 0.13, pal().mj);
             label(1.82, 0.6, "M", Color32::WHITE, 11.0);
+        } else if has("rc circuit") {
+            // the resistor from the pin, the capacitor to ground
+            line(&[(1.55, 0.35), (1.6, 0.35), (1.62, 0.3), (1.66, 0.4), (1.7, 0.3), (1.74, 0.4), (1.76, 0.35), (1.84, 0.35), (1.84, 0.53)], st(1.8, ink));
+            line(&[(1.76, 0.53), (1.92, 0.53)], st(2.4, pal().mj));
+            line(&[(1.76, 0.6), (1.92, 0.6)], st(2.4, pal().mj));
+            line(&[(1.84, 0.6), (1.84, 0.74)], st(1.8, ink));
+            line(&[(1.77, 0.74), (1.91, 0.74)], st(1.8, ink));
         } else {
             line(&[(1.55, 0.35), (1.7, 0.35)], st(1.8, ink));
             p.circle_filled(m(1.78, 0.35), 0.07 * h, pal().warn);
