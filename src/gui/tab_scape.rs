@@ -215,6 +215,14 @@ pub struct ScapeTab {
     side_sel: Option<bool>,
     /// text being typed into a field that is applied only when valid (name, polynomials)
     edits: HashMap<(u32, &'static str), String>,
+    /// the block `edits` is of: its path and type (another block can have the same id)
+    edits_of: Option<(Vec<u32>, BType)>,
+    /// the opened models an undo can go back to, by [`scape::History::doc`]
+    docs: HashMap<u32, DocCtx>,
+    doc_seq: u32,
+    /// the code file of each Julia Function block, by its path, when `code_name` was the model's name
+    code_seen: HashMap<Vec<u32>, std::path::PathBuf>,
+    code_name: Option<String>,
     /// run once the next frame (test hook / toolbar)
     run_requested: bool,
     /// last valid MJCF (for the system list and the Model Editor)
@@ -438,7 +446,20 @@ pub enum Pending {
     Example(usize),
     Lab(usize),
     Gallery(usize),
+    /// New ▸ Blank model
+    Blank,
+    /// a model of the system list; `true`: as a copy without a file (New ▸ Your models)
+    Saved(std::path::PathBuf, bool),
     Quit,
+}
+
+/// What belongs to an opened model beside its diagram, kept while an undo can go back to it.
+struct DocCtx {
+    name: String,
+    file: Option<std::path::PathBuf>,
+    read_only: Option<(String, Diagram)>,
+    clean: Option<(String, Diagram)>,
+    load_notes: Vec<String>,
 }
 
 /// What a canvas-menu item (or the multi-selection panel) does (F261); the test hook
@@ -568,6 +589,11 @@ impl ScapeTab {
             card_folded: false,
             side_sel: None,
             edits: HashMap::new(),
+            edits_of: None,
+            docs: HashMap::new(),
+            doc_seq: 0,
+            code_seen: HashMap::new(),
+            code_name: None,
             run_requested: std::env::var_os("MUJOCO_LAB_SCAPE_RUN").is_some() || std::env::var_os("MUJOCO_LAB_SCAPE_OVERLAY").is_some(),
             xml: None,
             job: None,
@@ -687,17 +713,83 @@ impl ScapeTab {
         any(&self.diagram)
     }
 
-    /// The file of a Julia Function block's code (next to the model's Julia controller).
-    fn julia_fcn_path(&self, block: &str) -> std::path::PathBuf {
-        let model = if builder::valid_name(&self.name) { self.name.as_str() } else { "model" };
-        super::tab_julia::script_folder().join(scape::julia_fcn_file(model, block))
+    /// The code file of every Julia Function block (next to the model's Julia controller, which
+    /// includes them by the blocks' names in the flattened diagram), by the block's path.
+    fn code_files(&self) -> HashMap<Vec<u32>, std::path::PathBuf> {
+        if !self.has_julia_fcn() {
+            return HashMap::new();
+        }
+        let dir = super::tab_julia::script_folder();
+        let (flat, paths) = self.diagram.flatten();
+        flat.blocks.iter().filter(|b| matches!(b.kind, BKind::JuliaFcn { .. }))
+            .filter_map(|b| Some((paths.get(&b.id)?.clone(), dir.join(scape::julia_fcn_file(self.model_name(), &b.name))))).collect()
+    }
+
+    /// The file of the code of Julia Function block `id` of the canvas shown.
+    fn julia_fcn_path(&self, id: u32) -> Option<std::path::PathBuf> {
+        let mut p = self.path.clone();
+        p.push(id);
+        self.code_files().remove(&p)
+    }
+
+    /// The code follows its block: after a rename of the model, the block or its subsystem (or Group
+    /// and Ungroup) the file is copied to the new name. A file of that name that is there already is
+    /// another model's: `saving_over` (its model was just replaced) keeps it as .bak, else it stays and
+    /// a message says so.
+    /// Returns that message.
+    fn sync_code(&mut self, saving_over: bool) -> Option<String> {
+        let now = self.code_files();
+        let first = self.code_name.is_none();
+        let was = std::mem::replace(&mut self.code_seen, now.clone());
+        self.code_name = Some(self.name.clone());
+        let plain = |id: &Vec<u32>| {
+            let up = &id[..id.len() - 1];
+            let b = self.diagram.at_path(up)?.block(*id.last()?)?;
+            Some(super::tab_julia::script_folder().join(scape::julia_fcn_file(self.model_name(), &b.name)))
+        };
+        let mut note = None;
+        for (id, to) in &now {
+            let from = match was.get(id) {
+                Some(f) => Some(f.clone()),
+                // moved into or out of a subsystem: the file of a block that is gone, of the same name
+                None if !to.is_file() => {
+                    let ident = self.diagram.at_path(&id[..id.len() - 1]).and_then(|d| d.block(*id.last().unwrap()))
+                        .map(|b| format!("_{}.jl", scape::julia_fcn_ident(&b.name)));
+                    was.iter().filter(|(k, _)| !now.contains_key(*k)).map(|(_, f)| f)
+                        .find(|f| ident.as_ref().is_some_and(|i| f.to_string_lossy().ends_with(i.as_str()))).cloned()
+                        // up to 1.0.0-beta.9 the code of a block in a subsystem went to the plain name
+                        .or_else(|| plain(id).filter(|p| first && id.len() > 1 && p != to && !now.values().any(|n| n == p)))
+                }
+                None => None,
+            };
+            let Some(from) = from.filter(|f| f != to && f.is_file()) else { continue };
+            if to.is_file() {
+                if std::fs::read(&from).ok() == std::fs::read(to).ok() {
+                    continue;
+                }
+                if !saving_over || super::common::set_aside(to).is_err() {
+                    note = Some(format!("{} is there already (another model's code): this block uses it now. Choose another name to \
+                                         keep its own code, which is in {}", short(to), short(&from)));
+                    continue;
+                }
+            }
+            if let Err(e) = std::fs::copy(&from, to) {
+                note = Some(format!("Could not copy the block's code to {}: {e}", to.display()));
+            }
+        }
+        if let Some(n) = &note {
+            self.msg = Some((false, n.clone()));
+        }
+        note
     }
 
     /// Open a Julia Function block's code in Julia Editor, writing it from the template first when it is
     /// new (or when `fresh`: the old file is kept as .bak).
-    pub fn open_julia_fcn(&mut self, block: &str, n_in: u8, n_out: u8, fresh: bool) {
-        let path = self.julia_fcn_path(block);
-        let model = if builder::valid_name(&self.name) { self.name.clone() } else { "model".into() };
+    pub fn open_julia_fcn(&mut self, id: u32, n_in: u8, n_out: u8, fresh: bool) {
+        let Some(path) = self.julia_fcn_path(id) else { return };
+        let block = self.cur().block(id).map(|b| b.name.clone()).unwrap_or_default();
+        let block = block.as_str();
+        let model = self.model_name().to_string();
         if fresh && path.is_file() {
             let _ = std::fs::rename(&path, path.with_extension("jl.bak"));
         }
@@ -934,13 +1026,13 @@ impl ScapeTab {
                     egui::Grid::new(("lqr_w", id)).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                         for i in 0..n {
                             ui.label(format!("q{}  (x{} = {})", i + 1, i + 1, name(i)));
-                            if ui.add(egui::DragValue::new(&mut l.q[i]).speed(0.1).range(0.0..=1e9).max_decimals(4)).changed() {
+                            if ui.add(super::common::exact_num(egui::DragValue::new(&mut l.q[i]).speed(0.1).range(0.0..=1e9).max_decimals(4))).changed() {
                                 l.result = None;
                             }
                             ui.end_row();
                         }
                         ui.label("R  (input u)");
-                        if ui.add(egui::DragValue::new(&mut l.r).speed(0.01).range(1e-9..=1e9).max_decimals(5)).changed() {
+                        if ui.add(super::common::exact_num(egui::DragValue::new(&mut l.r).speed(0.01).range(1e-9..=1e9).max_decimals(5))).changed() {
                             l.result = None;
                         }
                         ui.end_row();
@@ -1682,7 +1774,7 @@ impl ScapeTab {
                 ui.label(label).on_hover_text(format!("Parameter {}; sets {}", p.name, if targets.is_empty() { "nothing yet".into() } else { targets }));
                 let unit = if p.unit.is_empty() { String::new() } else { format!(" {}", p.unit) };
                 let sp = (p.value.abs() * 0.01).max(0.001);
-                changed |= ui.add(egui::DragValue::new(&mut p.value).speed(sp).max_decimals(6).suffix(unit)).changed();
+                changed |= ui.add(super::common::exact_num(egui::DragValue::new(&mut p.value).speed(sp).max_decimals(6).suffix(unit))).changed();
                 ui.end_row();
             }
         });
@@ -2036,11 +2128,10 @@ impl ScapeTab {
                         // a number, or an expression of the parameters above: it becomes derived (F282)
                         let typed = std::cell::RefCell::new(None::<String>);
                         let sp = (prm.value.abs() * 0.01).max(0.001);
-                        let r = ui.add_sized([wv, 18.0], egui::DragValue::new(&mut prm.value).speed(sp)
-                            .custom_formatter(|x, _| crate::core::fmt_num(x))
-                            .custom_parser(|t| {
+                        let dv = egui::DragValue::new(&mut prm.value).speed(sp).max_decimals(6);
+                        let r = ui.add_sized([wv, 18.0], super::common::exact(dv, super::common::num_text, |t| {
                                 let x = scape::eval_expr_with(t, &above).ok();
-                                if x.is_some() && !scape::expr_names(t).iter().all(|n| n == "pi" || n == "e") {
+                                if x.is_some() && scape::names_value(t, &above) {
                                     *typed.borrow_mut() = Some(t.trim().to_string());
                                 }
                                 x
@@ -2215,7 +2306,7 @@ impl ScapeTab {
                                 ui.add(egui::TextEdit::singleline(&mut prm.prompt).desired_width(150.0));
                                 ui.label("Value");
                                 let sp = (prm.value.abs() * 0.01).max(0.001);
-                                ui.add(egui::DragValue::new(&mut prm.value).speed(sp).max_decimals(6));
+                                ui.add(super::common::exact_num(egui::DragValue::new(&mut prm.value).speed(sp).max_decimals(6)));
                                 ui.label("Unit");
                                 ui.add(egui::TextEdit::singleline(&mut prm.unit).desired_width(50.0));
                                 if ui.button("🗑").on_hover_text("Remove this parameter (the block fields keep their values)").clicked() {
@@ -2742,8 +2833,44 @@ impl ScapeTab {
         }
     }
 
+    /// Forget the run of the model that goes: a run in progress is stopped (an Arduino's outputs go
+    /// off), and nothing of it is drawn or written in the model that comes.
+    fn drop_run(&mut self) {
+        if let Some(j) = self.job.take() {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
+        self.hw_live = false;
+        self.hw_prev = None;
+        self.board_go = None;
+        self.julia = None;
+        self.julia_sinks = None;
+        self.julia_wait = false;
+        self.run_in_julia = false;
+        self.reveal = None;
+        self.view.stop();
+        self.out = None;
+        self.ran = None;
+        self.prev_runs.clear();
+    }
+
+    fn doc_ctx(&self) -> DocCtx {
+        DocCtx { name: self.name.clone(), file: self.file.clone(), read_only: self.read_only.clone(), clean: self.clean.clone(),
+                 load_notes: self.load_notes.clone() }
+    }
+
+    /// Replace the diagram by another model's. The caller sets its name and file after this.
     fn load(&mut self, d: Diagram) {
+        self.drop_run();
         self.history.commit(&self.diagram);
+        // an undo can come back to this model: with its own name and file, so that Ctrl+S never
+        // writes it over the next one's file
+        self.docs.insert(self.history.doc, self.doc_ctx());
+        self.doc_seq += 1;
+        self.history.doc = self.doc_seq;
+        self.file = None;
+        self.load_notes.clear();
+        self.code_name = None;
+        self.code_seen.clear();
         self.diagram = d;
         if let Some(c) = &mut self.clip {
             c.here = false;
@@ -2756,9 +2883,6 @@ impl ScapeTab {
         self.drag = None;
         self.edits.clear();
         self.dirty = true;
-        self.out = None;
-        self.ran = None;
-        self.prev_runs.clear();
         self.fit_pending = true;
         self.card_folded = false;
         self.read_only = None;
@@ -2793,6 +2917,10 @@ impl ScapeTab {
             Pending::Example(i) => self.load_example(i),
             Pending::Lab(i) => self.load_lab(i),
             Pending::Gallery(k) => self.open_gallery_item(k),
+            Pending::Blank => self.new_blank(),
+            Pending::Saved(p, copy) => {
+                self.open_saved(&p, copy);
+            }
             Pending::Quit => self.quit_now = true,
         }
         self.ask_bypass = false;
@@ -2843,22 +2971,34 @@ impl ScapeTab {
 
     /// WP58 (U4): write the model to `dir\<name>.kinetus` (the autosave folder, never the user's
     /// own file).
-    pub fn autosave(&self, dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    /// Never over the files in `keep` (autosaves not recovered yet).
+    pub fn autosave(&self, dir: &std::path::Path, keep: &[std::path::PathBuf]) -> std::io::Result<std::path::PathBuf> {
         std::fs::create_dir_all(dir)?;
         let name = if builder::valid_name(&self.name) { self.name.clone() } else { "model".into() };
-        let p = dir.join(format!("{name}{}", scape::FILE_SUFFIX));
+        let p = (1..).map(|k| dir.join(if k == 1 { format!("{name}{}", scape::FILE_SUFFIX) } else { format!("{name}_{k}{}", scape::FILE_SUFFIX) }))
+            .find(|p| !keep.contains(p)).unwrap();
         scape::save_file(&p, &name, &self.diagram)?;
         Ok(p)
     }
 
     /// Open an autosaved model after an unclean exit: it counts as modified and has no file yet, so
     /// Ctrl+S asks where to save it.
-    pub fn recover(&mut self, path: &std::path::Path) {
+    /// False when the file cannot be read (nothing is replaced then).
+    pub fn recover(&mut self, path: &std::path::Path) -> bool {
         self.open_path(path);
+        if self.open_error.is_some() {
+            return false;
+        }
         self.file = None;
         self.clean_pending = false;
         self.clean = Some((String::new(), self.diagram.clone()));
         self.msg = Some((true, format!("Recovered '{}' from the autosave: 💾 Save it to keep it", self.name)));
+        true
+    }
+
+    /// Why the last Open failed.
+    pub fn open_error(&self) -> Option<&str> {
+        self.open_error.as_deref()
     }
 
     /// Ctrl+S: save over the model's own file, or ask where (a new model, an example). True when saved.
@@ -2986,6 +3126,7 @@ impl ScapeTab {
                 match std::fs::create_dir_all(&dir)
                     .and_then(|_| std::fs::write(dir.join(format!("{name}.xml")), &p.xml))
                     .and_then(|_| std::fs::write(dir.join(format!("{name}_controller.jl")), &p.controller))
+                    .and_then(|_| self.export_code(&p, &dir))
                     .and_then(|_| std::fs::write(&main, &p.script))
                     .and_then(|_| match &env {
                         Some(env) => scape::write_julia_env(env, &dir, crate::julia::mujoco_lib().as_deref()),
@@ -2998,6 +3139,21 @@ impl ScapeTab {
                 }
             }
         }
+    }
+
+    /// The code of the Julia Function blocks beside the exported controller, which includes it (the
+    /// template for a block whose code was never written).
+    fn export_code(&self, p: &scape::JuliaProgram, dir: &std::path::Path) -> std::io::Result<()> {
+        let from = super::tab_julia::script_folder();
+        for (block, n_in, n_out, file) in &p.code {
+            let src = from.join(scape::julia_fcn_file(self.model_name(), block));
+            if src.is_file() {
+                std::fs::copy(&src, dir.join(file))?;
+            } else {
+                std::fs::write(dir.join(file), scape::julia_fcn_template(self.model_name(), block, *n_in, *n_out))?;
+            }
+        }
+        Ok(())
     }
 
     /// The kept runs and the current one as one CSV text (F194).
@@ -3322,6 +3478,16 @@ impl ScapeTab {
 
     /// Save the model to `path` (also the hook MUJOCO_LAB_SAVE). Returns the status line.
     pub fn save_to(&mut self, path: &std::path::Path) -> String {
+        // a copy under another file name is a model of its own: its Julia Function code too
+        let old_name = self.name.clone();
+        let mut note = if self.has_julia_fcn() { self.sync_code(false) } else { None };
+        let over = self.file.as_deref() != Some(path) && self.has_julia_fcn();
+        if over {
+            let stem = path.file_name().and_then(|s| s.to_str()).unwrap_or("").trim_end_matches(scape::FILE_SUFFIX);
+            if builder::valid_name(stem) {
+                self.name = stem.to_string();
+            }
+        }
         let name = if builder::valid_name(&self.name) { self.name.clone() } else { "model".into() };
         let path = path.to_path_buf();
         self.msg = Some(match scape::save_file(&path, &name, &self.diagram) {
@@ -3331,9 +3497,15 @@ impl ScapeTab {
                 self.read_only = None;
                 self.clean = Some((self.name.clone(), self.diagram.clone()));
                 self.clean_pending = false;
-                (true, m)
+                if over {
+                    note = self.sync_code(true).or(note);
+                }
+                (note.is_none(), note.map_or(m.clone(), |n| format!("{m}. {n}")))
             }
-            Err(e) => (false, format!("Could not save {}: {e}", short(&path))),
+            Err(e) => {
+                self.name = old_name;
+                (false, format!("Could not save {}: {e}", short(&path)))
+            }
         });
         self.msg.as_ref().unwrap().1.clone()
     }
@@ -3390,8 +3562,8 @@ impl ScapeTab {
                 // F251: the stored field values follow their expressions (model parameters, masks);
                 // which ones changed is listed with the issues, not as a correction
                 let (_, changes) = d.apply_params_noted();
-                self.name = name;
                 self.load(d);
+                self.name = name;
                 self.load_notes = notes.clone();
                 if !changes.is_empty() {
                     self.load_notes.push(format!("the model parameters set {}", changes.join("; ")));
@@ -3415,15 +3587,45 @@ impl ScapeTab {
     }
 
     fn undo(&mut self) {
+        let doc = self.history.doc;
         if let Some(d) = self.history.undo(&self.diagram) {
+            self.back_to_doc(doc);
             self.restore(d);
         }
     }
 
     fn redo(&mut self) {
+        let doc = self.history.doc;
         if let Some(d) = self.history.redo(&self.diagram) {
+            self.back_to_doc(doc);
             self.restore(d);
         }
+    }
+
+    /// An undo or redo went from model `from` to another one opened before or after it: that one's
+    /// name, file and saved state come back with it.
+    fn back_to_doc(&mut self, from: u32) {
+        let to = self.history.doc;
+        if to == from {
+            return;
+        }
+        self.docs.insert(from, self.doc_ctx());
+        let Some(c) = self.docs.remove(&to) else { return };
+        self.drop_run();
+        (self.name, self.file, self.read_only, self.clean, self.load_notes) = (c.name, c.file, c.read_only, c.clean, c.load_notes);
+        self.clean_pending = false;
+        self.code_seen.clear();
+        self.code_name = None;
+        self.path.clear();
+        self.tabs.clear();
+        self.views.clear();
+        self.sel = None;
+        self.multi.clear();
+        self.fit_pending = true;
+        self.msg = Some((true, match &self.file {
+            Some(p) => format!("Back to '{}' ({})", self.name, short(p)),
+            None => format!("Back to '{}'", self.name),
+        }));
     }
 
     fn restore(&mut self, d: Diagram) {
@@ -3439,6 +3641,7 @@ impl ScapeTab {
             self.sel = None;
         }
         self.edits.clear();
+        self.code_name = None;
         self.dirty = true;
     }
 
@@ -3907,7 +4110,8 @@ impl ScapeTab {
                 ui.add(egui::ProgressBar::new(f).desired_width(90.0).show_percentage());
             }
             ui.label("Stop time");
-            ui.add(super::common::time_drag(&mut self.diagram.stop_time).range(0.01..=600.0));
+            ui.add(super::common::time_drag(&mut self.diagram.stop_time).range(0.01..=1e5).clamp_existing_to_range(false))
+                .on_hover_text("The run ends here. A run has at most 2 million steps h: 2000 s at h = 1 ms");
             ui.label("Step h");
             ui.add(super::common::time_drag(&mut self.diagram.timestep).range(0.00001..=0.5).clamp_existing_to_range(false))
                 .on_hover_text("Physics and controller time step (fixed step). A step that is too large for the model makes the run unstable; the run then stops and says so");
@@ -4054,10 +4258,7 @@ impl ScapeTab {
             self.gallery = None;
         }
         if blank {
-            self.load(scape::blank());
-            self.name = "my_model".into();
-            self.file = None;
-            self.msg = Some((true, "New blank model: drag blocks from the Library".into()));
+            self.new_blank();
             self.gallery = None;
         }
         if let Some(k) = pick {
@@ -4065,10 +4266,47 @@ impl ScapeTab {
         }
         if let Some(n) = saved_pick {
             let p = scape::model_path(&shared.registry.dir, &n);
-            self.open_path(&p);
-            self.file = None;
+            self.open_saved(&p, true);
             self.gallery = None;
         }
+    }
+
+    /// New ▸ Blank model.
+    fn new_blank(&mut self) {
+        if self.guard(Pending::Blank) {
+            return;
+        }
+        self.load(scape::blank());
+        self.free_name("my_model");
+        self.msg = Some((true, "New blank model: drag blocks from the Library".into()));
+    }
+
+    /// Open a model of the system list (`copy`: without its file, so Save asks where). False when the
+    /// Save question comes first.
+    pub fn open_saved(&mut self, path: &std::path::Path, copy: bool) -> bool {
+        if self.guard(Pending::Saved(path.to_path_buf(), copy)) {
+            return false;
+        }
+        self.open_path(path);
+        if copy {
+            self.file = None;
+        }
+        true
+    }
+
+    /// Name a new model `name`, or `name2`, … when Julia Function code of an earlier model of that
+    /// name is in the scripts folder.
+    /// At start: the empty my_model the window opens with is a new model too.
+    pub fn name_first_model(&mut self) {
+        if self.file.is_none() && self.diagram.blocks.is_empty() && self.name == "my_model" {
+            self.free_name("my_model");
+        }
+    }
+
+    pub fn free_name(&mut self, name: &str) {
+        let files: Vec<String> = std::fs::read_dir(super::tab_julia::script_folder()).map(|r| r.flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
+        self.name = scape::free_model_name(name, &files);
     }
 
     /// Open model `k` of [`scape::gallery`] (a click on its card; hook MUJOCO_LAB_GALLERY_MODEL=<name>).
@@ -4082,10 +4320,11 @@ impl ScapeTab {
         }
         let Some((s, n, d)) = self.gallery_models.get(k).cloned() else { return };
         self.load(d);
-        self.file = None;
         self.name = example_name(n.split('·').last().unwrap_or(n).trim());
         if s != "Templates" {
             self.set_read_only(n);
+        } else {
+            self.free_name(&self.name.clone());
         }
         self.msg = Some((true, if s == "Templates" { format!("New model from the template '{n}'") } else { format!("{n}: press ▶ Run") }));
         self.gallery = None;
@@ -4245,11 +4484,21 @@ impl ScapeTab {
 
     fn add_to_list(&mut self, shared: &mut Shared) {
         let Some(xml) = self.xml.clone() else { return };
-        let res = shared.registry.add(&self.name, &xml, None).and_then(|_| {
-            scape::save_file(&shared.registry.dir.join(format!("{}{}", self.name, scape::FILE_SUFFIX)), &self.name, &self.diagram)
+        let to = shared.registry.dir.join(format!("{}{}", self.name, scape::FILE_SUFFIX));
+        let own = self.file.as_ref() == Some(&to)
+            || std::fs::read_to_string(&to).ok().and_then(|t| scape::from_json_notes(&t, &self.name).ok()).is_some_and(|(_, d, _)| d == self.diagram);
+        let res = shared.registry.add(&self.name, &xml, None).and_then(|kept| {
+            scape::save_file(&to, &self.name, &self.diagram)?;
+            // this model's own earlier copy needs no backup
+            Ok(if own {
+                kept.iter().for_each(|k| { let _ = std::fs::remove_file(k); });
+                vec![]
+            } else {
+                kept
+            })
         });
         self.msg = Some(match res {
-            Ok(()) => (true, format!("Added '{}' to the system list", self.name)),
+            Ok(kept) => (true, format!("Added '{}' to the system list{}", self.name, super::common::kept_text(&kept))),
             Err(e) => (false, format!("Could not save: {e}")),
         });
         shared.status = self.msg.as_ref().unwrap().1.clone();
@@ -4510,6 +4759,13 @@ impl ScapeTab {
         };
         let Some(b) = self.cur().block(id).cloned() else { return false };
         let t = b.kind.btype();
+        // ids are per level: a block inside a subsystem can have the id of one outside
+        let mut at = self.path.clone();
+        at.push(id);
+        if self.edits_of.as_ref() != Some(&(at.clone(), t)) {
+            self.edits.clear();
+            self.edits_of = Some((at, t));
+        }
         ui.horizontal(|ui| {
             ui.heading(t.label());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -4572,6 +4828,8 @@ impl ScapeTab {
         let mut unit = b.unit.clone();
         let ports_before = kind.ports();
         let mut poly_edit: Option<(&'static str, String)> = None;
+        // what is wrong with a coefficient field as it is typed
+        let mut poly_err: Option<String> = None;
         // 1 open the subsystem in a tab (look under mask), 2 ungroup it, 3 edit / create its mask
         let mut sub_act: Option<u8> = None;
         // a block under a mask: which of its fields the mask sets; its parameters can be used in expressions
@@ -4962,11 +5220,15 @@ impl ScapeTab {
                 BKind::TransferFcn { num, den } => {
                     for (field, v) in [("num", &*num), ("den", &*den)] {
                         let key = (id, if field == "num" { "num" } else { "den" });
-                        let mut s = self.edits.get(&key).cloned().unwrap_or_else(|| poly_text(v));
+                        let mut s = self.edits.get(&key).cloned().unwrap_or_else(|| coef_text(&b, field, v, &vars));
                         ui.label(if field == "num" { "Numerator" } else { "Denominator" });
                         if ui.add(egui::TextEdit::singleline(&mut s).desired_width(150.0))
-                            .on_hover_text("Coefficients in descending powers of s, e.g. 1 2 5 for s² + 2s + 5").changed() {
+                            .on_hover_text("Coefficients in descending powers of s, e.g. 1 2 5 for s² + 2s + 5. A coefficient can be an expression \
+                                            without spaces, also of parameters: 1 2*z*wn wn^2").changed() {
                             poly_edit = Some((key.1, s.clone()));
+                        }
+                        if let Err(e) = parse_coefs(&s, &vars) {
+                            poly_err = Some(format!("{}: {e}; the block keeps {}", if field == "num" { "Numerator" } else { "Denominator" }, poly_text(v)));
                         }
                         ui.end_row();
                         self.edits.insert(key, s);
@@ -5023,11 +5285,14 @@ impl ScapeTab {
                 BKind::Mpc(m) => {
                     for (field, v) in [("mnum", &m.num), ("mden", &m.den)] {
                         let key = (id, field);
-                        let mut txt = self.edits.get(&key).cloned().unwrap_or_else(|| poly_text(v));
+                        let mut txt = self.edits.get(&key).cloned().unwrap_or_else(|| coef_text(&b, &field[1..], v, &vars));
                         ui.label(if field == "mnum" { "Model numerator" } else { "Model denominator" });
                         if ui.add(egui::TextEdit::singleline(&mut txt).desired_width(150.0))
                             .on_hover_text("The controller's model of the plant G(s), coefficients in descending powers of s").changed() {
                             poly_edit = Some((field, txt.clone()));
+                        }
+                        if let Err(e) = parse_coefs(&txt, &vars) {
+                            poly_err = Some(format!("Model {}: {e}; the block keeps {}", if field == "mnum" { "numerator" } else { "denominator" }, poly_text(v)));
                         }
                         ui.end_row();
                         self.edits.insert(key, txt);
@@ -5054,15 +5319,20 @@ impl ScapeTab {
                 BKind::StateMpc(m) => {
                     let nst = m.b.len();
                     for (field, label, text, tip) in [
-                        ("sA", "Model A", mat_text(&m.a, nst), "x' = A x + B u: A row by row, rows separated by ; (e.g. 0 1; 0 -2)"),
-                        ("sB", "Model B", poly_text(&m.b), "B: one number per state; the number of states n is its length"),
-                        ("sQ", "State weights Q", poly_text(&m.q), "The diagonal of Q: one weight per state (the first state is taken to ref, the others to 0)"),
+                        ("sA", "Model A", mat_text(&coef_texts(&b, "a", &m.a, &vars), nst), "x' = A x + B u: A row by row, rows separated by ; (e.g. 0 1; 0 -2)"),
+                        ("sB", "Model B", coef_text(&b, "b", &m.b, &vars), "B: one number per state; the number of states n is its length"),
+                        ("sQ", "State weights Q", coef_text(&b, "q", &m.q, &vars), "The diagonal of Q: one weight per state (the first state is taken to ref, the others to 0)"),
                     ] {
                         let key = (id, field);
                         let mut txt = self.edits.get(&key).cloned().unwrap_or(text);
                         ui.label(label);
                         if ui.add(egui::TextEdit::singleline(&mut txt).desired_width(170.0)).on_hover_text(tip).changed() {
                             poly_edit = Some((field, txt.clone()));
+                        }
+                        if let Err(e) = parse_nums(&txt.replace(';', " "), &vars) {
+                            poly_err = Some(format!("{label}: {e}; the block keeps its last values"));
+                        } else if field == "sA" && parse_matrix(&txt, &vars).is_none() {
+                            poly_err = Some("Model A: every row needs the same number of entries; the block keeps its last values".into());
                         }
                         ui.end_row();
                         self.edits.insert(key, txt);
@@ -5248,7 +5518,7 @@ impl ScapeTab {
         }
         // N2: the Julia Function block's file, and whether it was written for these ports
         if let BKind::JuliaFcn { n_in, n_out } = &kind {
-            let path = self.julia_fcn_path(&b.name);
+            let path = self.julia_fcn_path(id).unwrap_or_default();
             ui.label(RichText::new(format!("Code: {}", path.display())).small().weak());
             if let Ok(code) = std::fs::read_to_string(&path) {
                 let (ni, no) = ((*n_in).max(1), (*n_out).max(1));
@@ -5266,7 +5536,7 @@ impl ScapeTab {
             }
         }
         if let Some((ni, no, fresh)) = edit_julia {
-            self.open_julia_fcn(&b.name, ni, no, fresh);
+            self.open_julia_fcn(id, ni, no, fresh);
         }
         if let BKind::Subsystem { mask: Some(m), .. } = &kind {
             ui.label(RichText::new("🎭 Masked subsystem").strong());
@@ -5294,24 +5564,31 @@ impl ScapeTab {
                 changed |= self.design_panel(ui, id, &mut kind);
             }
         }
-        if let (Some((field, s)), BKind::Mpc(m)) = (&poly_edit, &mut kind) {
-            if let Some(v) = parse_poly(s) {
-                if *field == "mnum" { m.num = v } else { m.den = v }
+        if let Some((field, s)) = &poly_edit {
+            let new = match *field {
+                "sA" => parse_matrix(s, &vars).map(|v| ("a", v)),
+                "sB" | "sQ" => parse_nums(s, &vars).ok().map(|v| (if *field == "sB" { "b" } else { "q" }, v)),
+                f => parse_coefs(s, &vars).ok().map(|v| (if f.ends_with("num") { "num" } else { "den" }, v)),
+            };
+            if let Some((key, v)) = new {
+                let texts = coef_exprs(&kind, &exprs);
+                let nums: Vec<f64> = v.iter().map(|c| c.0).collect();
+                match (&mut kind, key) {
+                    (BKind::TransferFcn { num, .. }, "num") => *num = nums,
+                    (BKind::TransferFcn { den, .. }, _) => *den = nums,
+                    (BKind::Mpc(m), "num") => m.num = nums,
+                    (BKind::Mpc(m), _) => m.den = nums,
+                    (BKind::StateMpc(m), "a") => m.a = nums,
+                    (BKind::StateMpc(m), "b") => m.b = nums,
+                    (BKind::StateMpc(m), _) => m.q = nums,
+                    _ => {}
+                }
+                set_coef_exprs(&kind, &mut exprs, texts, key, &v);
                 changed = true;
             }
         }
-        if let (Some((field, s)), BKind::StateMpc(m)) = (&poly_edit, &mut kind) {
-            let v = if *field == "sA" { parse_matrix(s) } else { parse_nums(s) };
-            if let Some(v) = v {
-                match *field { "sA" => m.a = v, "sB" => m.b = v, _ => m.q = v }
-                changed = true;
-            }
-        }
-        if let (Some((field, s)), BKind::TransferFcn { num, den }) = (poly_edit, &mut kind) {
-            if let Some(v) = parse_poly(&s) {
-                if field == "num" { *num = v } else { *den = v }
-                changed = true;
-            }
+        if let Some(e) = &poly_err {
+            ui.colored_label(pal().bad, e);
         }
         if let Some(e) = &expr_err {
             ui.colored_label(pal().bad, e);
@@ -5637,7 +5914,7 @@ impl ScapeTab {
                             ui.label("to");
                             lims |= ui.add(egui::DragValue::new(&mut l[1]).speed(sp).max_decimals(6)).changed();
                             if l[1] <= l[0] {
-                                ui.label(RichText::new("⚠ 'to' must be above 'from'").small().color(pal().warn));
+                                ui.label(RichText::new("⚠ 'to' must be above 'from'; the plot fits its data until then").small().color(pal().warn));
                             }
                         } else {
                             ui.label(RichText::new("fitted to the data").weak());
@@ -5740,7 +6017,7 @@ impl ScapeTab {
             });
         });
         // keep the saved style minimal: no empty per-plot entries
-        while st.ylabels.last().is_some_and(|l| l.is_empty()) && st.ylims.len() <= st.ylabels.len() {
+        while st.ylabels.last().is_some_and(|l| l.is_empty()) {
             st.ylabels.pop();
         }
         while st.ylims.last().is_some_and(|l| l.is_none()) {
@@ -5810,7 +6087,7 @@ impl ScapeTab {
                                      rgb: rgb(c), dash: dash(d), width: w_of(n) });
             }
             // y: the fixed limits, else fitted to the data in the time range (plotfig::y_range)
-            let ylim = st.ylims.get(gi).copied().flatten();
+            let ylim = st.ylim(gi);
             let legend = match st.legend {
                 1 => Legend::TopRight,
                 2 => Legend::TopLeft,
@@ -6087,18 +6364,21 @@ impl ScapeTab {
         let n = out.scopes.len();
         // the cursors' tables take a row per signal under each Scope
         let table = if ncur > 0 { out.scopes.iter().map(|s| 18.0 * (s.traces.len() + 1) as f32 + 8.0).sum::<f32>() } else { 0.0 };
-        let h = ((ui.available_height() - 26.0 * n as f32 - 6.0 * nplots as f32 - table) / nplots as f32).max(110.0);
+        let h = ((ui.available_height() - 36.0 * n as f32 - 6.0 * nplots as f32 - table) / nplots as f32).max(110.0);
         egui::ScrollArea::vertical().id_salt("scape_scopes").show(ui, |ui| {
             for (s, groups) in out.scopes.iter().zip(&groups) {
                 let st = self.diagram.scope_styles.get(&s.name).cloned().unwrap_or_default();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(if st.title.is_empty() { &s.name } else { &st.title }).strong());
-                    if ui.button("✎ Edit plot…")
+                // (as high as its buttons, so that the name is centred beside them)
+                let row = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 31.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().button_padding = vec2(9.0, 4.0);
+                    ui.label(RichText::new(if st.title.is_empty() { &s.name } else { &st.title }).strong().size(15.0));
+                    if ui.add(plot_button("✎ Edit plot…"))
                         .on_hover_text("Title, axis labels, y limits, line styles and colours, legend and grid (saved with the model)")
                         .clicked() {
                         act = Some((s.name.clone(), "edit"));
                     }
-                    ui.menu_button("💾 Export plot ▾", |ui| {
+                    egui::containers::menu::MenuButton::from_button(plot_button("💾 Export plot ▾")).ui(ui, |ui| {
                         for (k, text, tip) in SCOPE_EXPORTS {
                             if ui.button(text).on_hover_text(tip).clicked() {
                                 act = Some((s.name.clone(), k));
@@ -6106,8 +6386,9 @@ impl ScapeTab {
                             }
                         }
                         ui.label(RichText::new("The time range as shown; y fitted to the data (or the fixed limits of Edit plot).").small().weak());
-                    }).response.on_hover_text("Save this Scope's plot as a figure (PDF, SVG, PNG) or as a Julia script");
+                    }).0.on_hover_text("Save this Scope's plot as a figure (PDF, SVG, PNG) or as a Julia script");
                 });
+                ui.spacing_mut().interact_size.y = row;
                 let is_ref = |i: usize| s.reference.get(i).copied().unwrap_or(false);
                 // the earlier runs' traces that differ from the current one (an identical trace, e.g. the
                 // setpoint, is drawn once); only the current traces with such a twin carry the run's name
@@ -6139,7 +6420,7 @@ impl ScapeTab {
                     // the y label: as set in Edit plot, else the signal's name and unit when the plot has one
                     // measured signal, else the unit
                     let ylab = st.ylabels.get(gi).filter(|l| !l.is_empty()).cloned().unwrap_or_else(|| default_ylabel(s, g, &st));
-                    let lim = st.ylims.get(gi).copied().flatten();
+                    let lim = st.ylim(gi);
                     // the legend where the data are fewest, or where Edit plot puts it
                     use egui_plot::Corner as C;
                     let corner = match st.legend {
@@ -7682,6 +7963,9 @@ impl ScapeTab {
             }
             if self.history.commit(&self.diagram) {
                 self.dirty = true;
+                self.sync_code(false);
+            } else if self.code_name.as_ref() != Some(&self.name) {
+                self.sync_code(false);
             }
         }
         // the model as opened (WP58): taken once the frame that loaded it is done
@@ -7880,34 +8164,83 @@ fn poly_text(v: &[f64]) -> String {
     v.iter().map(|x| format!("{x}")).collect::<Vec<_>>().join(" ")
 }
 
-/// A matrix as text: rows separated by ; ("0 1; -2 -3").
-fn mat_text(a: &[f64], n: usize) -> String {
-    if n == 0 {
-        return poly_text(a);
-    }
-    a.chunks(n).map(poly_text).collect::<Vec<_>>().join("; ")
+/// Coefficients as text, each as the expression typed for it while that gives its value (`key`: num,
+/// den, a, b or q of block `b`).
+fn coef_texts(b: &scape::Block, key: &str, v: &[f64], vars: &[(String, f64)]) -> Vec<String> {
+    let texts = coef_exprs(&b.kind, &b.exprs);
+    v.iter().enumerate().map(|(i, x)| texts.get(&format!("{key}[{i}]"))
+        .filter(|e| scape::eval_expr_with(e, vars).is_ok_and(|y| (y - x).abs() <= 1e-12 * x.abs().max(1.0)))
+        .map_or_else(|| format!("{x}"), |e| e.replace(' ', ""))).collect()
 }
 
-/// Numbers separated by spaces or commas (zeros allowed).
-fn parse_nums(s: &str) -> Option<Vec<f64>> {
-    let v: Option<Vec<f64>> = s.split(|c: char| c.is_whitespace() || c == ',' || c == '[' || c == ']')
-        .filter(|t| !t.is_empty()).map(|t| t.parse().ok()).collect();
-    v.filter(|v| !v.is_empty())
+fn coef_text(b: &scape::Block, key: &str, v: &[f64], vars: &[(String, f64)]) -> String {
+    coef_texts(b, key, v, vars).join(" ")
+}
+
+/// The expressions of a block's coefficients by field key ("den[1]"): `exprs` has them by label.
+fn coef_exprs(kind: &BKind, exprs: &std::collections::BTreeMap<String, String>) -> std::collections::BTreeMap<String, String> {
+    scape::mask_fields(kind).into_iter().filter(|f| f.key.ends_with(']'))
+        .filter_map(|f| exprs.get(&f.label).map(|e| (f.key, e.clone()))).collect()
+}
+
+/// After the coefficients `key` became `v`: their expressions (and the block's others, `texts`, whose
+/// labels may have changed with the number of states).
+fn set_coef_exprs(kind: &BKind, exprs: &mut std::collections::BTreeMap<String, String>,
+                  mut texts: std::collections::BTreeMap<String, String>, key: &str, v: &[(f64, Option<String>)]) {
+    let list = |l: &str| ["Numerator coefficient", "Denominator coefficient", "Model numerator", "Model denominator", "Model A", "Model B", "State weight q"]
+        .iter().any(|p| l.starts_with(p));
+    exprs.retain(|l, _| !list(l));
+    texts.retain(|k, _| !k.starts_with(&format!("{key}[")));
+    texts.extend(v.iter().enumerate().filter_map(|(i, c)| c.1.clone().map(|e| (format!("{key}[{i}]"), e))));
+    for f in scape::mask_fields(kind) {
+        if let Some(e) = texts.remove(&f.key) {
+            exprs.insert(f.label, e);
+        }
+    }
+}
+
+/// A matrix as text: rows separated by ; ("0 1; -2 -3").
+fn mat_text(a: &[String], n: usize) -> String {
+    a.chunks(n.max(1)).map(|r| r.join(" ")).collect::<Vec<_>>().join("; ")
+}
+
+/// Numbers or expressions (`2*pi`, `K/2`) separated by spaces or commas, zeros allowed: each value,
+/// and its text when it is an expression.
+fn parse_nums(s: &str, vars: &[(String, f64)]) -> Result<Vec<(f64, Option<String>)>, String> {
+    let s: String = s.chars().map(|c| if matches!(c, '[' | ']') { ' ' } else { c }).collect();
+    let read = |parts: Vec<&str>| -> Result<Vec<(f64, Option<String>)>, String> {
+        parts.into_iter().map(str::trim).filter(|t| !t.is_empty()).map(|t| match t.parse::<f64>() {
+            Ok(v) if v.is_finite() => Ok((v, None)),
+            _ => match scape::eval_expr_with(t, vars) {
+                Ok(v) => Ok((v, Some(t.to_string()))),
+                Err(e) => Err(format!("'{t}': {}", e.msg)),
+            },
+        }).collect()
+    };
+    let v = match read(s.split(|c: char| c.is_whitespace() || c == ',').collect()) {
+        // with commas an expression may have spaces in it: 1, K + 1
+        Err(e) if s.contains(',') => read(s.split(',').collect()).map_err(|_| e)?,
+        // "K + 1": three things, not one
+        Err(e) if s.split_whitespace().any(|t| t.chars().all(|c| "+-*/^".contains(c))) =>
+            return Err(format!("{e} (write an expression without spaces, K+1)")),
+        r => r?,
+    };
+    if v.is_empty() { Err("give at least one number".into()) } else { Ok(v) }
 }
 
 /// A matrix typed as rows separated by ; (all rows the same length), row by row.
-fn parse_matrix(s: &str) -> Option<Vec<f64>> {
-    let rows: Option<Vec<Vec<f64>>> = s.split(';').filter(|r| !r.trim().trim_matches(|c| c == '[' || c == ']').trim().is_empty())
-        .map(parse_nums).collect();
+fn parse_matrix(s: &str, vars: &[(String, f64)]) -> Option<Vec<(f64, Option<String>)>> {
+    let rows: Option<Vec<_>> = s.split(';').filter(|r| !r.trim().trim_matches(|c| c == '[' || c == ']').trim().is_empty())
+        .map(|r| parse_nums(r, vars).ok()).collect();
     let rows = rows?;
     let w = rows.first()?.len();
     rows.iter().all(|r| r.len() == w).then(|| rows.concat())
 }
 
-fn parse_poly(s: &str) -> Option<Vec<f64>> {
-    let v: Option<Vec<f64>> = s.split(|c: char| c.is_whitespace() || c == ',' || c == '[' || c == ']')
-        .filter(|t| !t.is_empty()).map(|t| t.parse().ok()).collect();
-    v.filter(|v| !v.is_empty() && v.iter().any(|x| *x != 0.0))
+/// The coefficients of a polynomial: [`parse_nums`], not all 0.
+fn parse_coefs(s: &str, vars: &[(String, f64)]) -> Result<Vec<(f64, Option<String>)>, String> {
+    let v = parse_nums(s, vars)?;
+    if v.iter().all(|c| c.0 == 0.0) { Err("not every coefficient can be 0".into()) } else { Ok(v) }
 }
 
 /// A number field that also takes an expression (`2*pi`, `1/0.5`, `9.81*0.3^2`; see
@@ -7923,21 +8256,22 @@ fn expr_drag(ui: &mut Ui, v: &mut f64, speed: f64, unit: &str, key: &str,
     let stale: Option<(String, f64)> = exprs.get(key).and_then(|e| scape::eval_expr_with(e, vars).ok().filter(|x| !same(*x)).map(|x| (e.clone(), x)));
     let typed = std::cell::RefCell::new(None::<String>);
     let bad = std::cell::RefCell::new(None::<String>);
-    let mut dv = egui::DragValue::new(v).speed(speed).max_decimals(5)
-        .suffix(match unit { "" => String::new(), "°" => "°".into(), u => format!(" {u}") })
-        .custom_parser(|t| match scape::eval_expr_with(t, vars) {
-            Ok(x) => {
-                *typed.borrow_mut() = Some(t.trim().to_string());
-                Some(x)
-            }
-            Err(e) => {
-                *bad.borrow_mut() = Some(format!("{key}: '{}' — {e}", t.trim()));
-                None
-            }
-        });
-    if let Some(e) = stored.clone() {
-        dv = dv.custom_formatter(move |x, _| if same(x) { e.clone() } else { egui::emath::format_with_decimals_in_range(x, 0..=5) });
-    }
+    let dv = egui::DragValue::new(v).speed(speed).max_decimals(5)
+        .suffix(match unit { "" => String::new(), "°" => "°".into(), u => format!(" {u}") });
+    let st = stored.clone();
+    let dv = super::common::exact(dv, move |x, r| match &st {
+        Some(e) if same(x) => e.clone(),
+        _ => super::common::num_text(x, r),
+    }, |t| match scape::eval_expr_with(t, vars) {
+        Ok(x) => {
+            *typed.borrow_mut() = Some(t.trim().to_string());
+            Some(x)
+        }
+        Err(e) => {
+            *bad.borrow_mut() = Some(format!("{key}: '{}' — {e}", t.trim()));
+            None
+        }
+    });
     // a field that holds an expression shows an ƒx badge with the expression (F207)
     let mut r = ui.horizontal(|ui| {
         let r = ui.add(dv);
@@ -9282,6 +9616,9 @@ fn example_name(title: &str) -> String {
     }
     if out.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) { out } else { format!("m_{out}").chars().take(24).collect() }
 }
+
+#[cfg(test)]
+mod saved_work_tests;
 
 #[cfg(test)]
 mod tests {

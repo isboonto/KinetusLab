@@ -123,7 +123,7 @@ impl LinearTab {
         }
         self.simulate(&p, &lin);
         let (num, den) = lin.tf_min(self.io.i_in, self.io.i_out);
-        let zeros = linalg::roots(&linalg::clean_num(&num));
+        let zeros = linalg::roots(&linalg::clean_num(&num, &den));
         self.pz = (lin.poles().iter().map(|z| [z.re, z.im]).collect(), zeros.iter().map(|z| [z.re, z.im]).collect());
         let _ = den;
         shared.status = format!("{}: linearised with mjd_transitionFD (ε = {}, {}; {})", p.name, crate::core::fmt(self.eps),
@@ -209,7 +209,7 @@ impl LinearTab {
         if p.nu() > 0 {
             let (num, den) = lin.tf_min(self.io.i_in, io);
             it.push(Item::H(format!("Transfer function from ${}$ to ${}$", tex::symbol(&p.inputs[self.io.i_in]), tex::symbol(&names[io]))));
-            it.push(tf_item("G(s)", &linalg::clean_num(&num), &den));
+            it.push(tf_item("G(s)", &linalg::clean_num(&num, &den), &den));
             it.push(Item::Tex(r"G(s) = \mathbf{C}\,(s\mathbf{I} - \mathbf{A})^{-1}\mathbf{B} + \mathbf{D}".into()));
             // one pole at a time (PBH), as the whole-diagram page: the Krylov rank of ctrb/obsv is
             // unreliable when A's entries differ a lot in size (review 2026-12-14)

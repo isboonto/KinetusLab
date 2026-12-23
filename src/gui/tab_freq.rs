@@ -221,11 +221,11 @@ impl FreqTab {
                 let b = th.b.column(i_in).into_owned();
                 let c = nalgebra::DVector::from_column_slice(th.output(&p.outputs[i_out].name).unwrap());
                 let (n, d) = linalg::ss2tf_min(&th.a, &b, &c, 0.0);
-                (linalg::clean_num(&n), d, "analytical")
+                (linalg::clean_num(&n, &d), d, "analytical")
             }
             _ => {
                 let (n, d) = lin.tf_min(i_in, i_out);
-                (linalg::clean_num(&n), d, "MuJoCo linearisation")
+                (linalg::clean_num(&n, &d), d, "MuJoCo linearisation")
             }
         };
         let w = logspace(self.w_lo / 2.0, self.w_hi * 2.0, 400);

@@ -120,14 +120,14 @@ impl LtiView {
                 for j in 0..nu {
                     let (num, den) = g.tf(i, j);
                     let lhs = if ny * nu > 1 { format!("G_{{{}{}}}(s)", i + 1, j + 1) } else { "G(s)".into() };
-                    it.push(Item::Tex(tex::tf_in(&lhs, &crate::linalg::clean_num(&num), &den, "s")));
+                    it.push(Item::Tex(tex::tf_in(&lhs, &crate::linalg::clean_num(&num, &den), &den, "s")));
                 }
             }
         } else {
             it.push(Item::Note(format!("{} entries: pick one under Plotted entry to see it.", ny * nu)));
             let (i, j) = self.entry;
             let (num, den) = g.tf(i, j);
-            it.push(Item::Tex(tex::tf_in(&format!("G_{{{}{}}}(s)", i + 1, j + 1), &crate::linalg::clean_num(&num), &den, "s")));
+            it.push(Item::Tex(tex::tf_in(&format!("G_{{{}{}}}(s)", i + 1, j + 1), &crate::linalg::clean_num(&num, &den), &den, "s")));
         }
         // the steady-state gain
         let g0 = g.dc_gain();
@@ -238,7 +238,7 @@ impl LtiView {
         if g.ny() * g.nu() > 1 {
             it.push(Item::P(format!("{} → {}:", names.inputs.get(j).cloned().unwrap_or_default(), names.outputs.get(i).cloned().unwrap_or_default())));
         }
-        it.push(Item::Tex(tex::tf_in(&lhs, &crate::linalg::clean_num(&num), &den, "z")));
+        it.push(Item::Tex(tex::tf_in(&lhs, &crate::linalg::clean_num(&num, &den), &den, "z")));
         // the poles in z and what they mean in s
         let mut zp = gd.poles();
         zp.sort_by(|a, b| b.norm().total_cmp(&a.norm()));
@@ -333,7 +333,7 @@ impl LtiView {
         }, |ui, _| {
             let (zeros, entry_poles): (Vec<Complex64>, Vec<Complex64>) = {
                 let (num, den) = g.tf(i, j);
-                (crate::linalg::roots(&crate::linalg::clean_num(&num)), crate::linalg::roots(&den))
+                (crate::linalg::roots(&crate::linalg::clean_num(&num, &den)), crate::linalg::roots(&den))
             };
             match &gd {
                 None => {
@@ -372,8 +372,8 @@ impl LtiView {
                 }
                 Some(d) => {
                     let pp: Vec<[f64; 2]> = d.poles().iter().map(|p| [p.re, p.im]).collect();
-                    let (num, _) = d.tf(i, j);
-                    let zz: Vec<[f64; 2]> = crate::linalg::roots(&crate::linalg::clean_num(&num)).iter().map(|p| [p.re, p.im]).collect();
+                    let (num, den) = d.tf(i, j);
+                    let zz: Vec<[f64; 2]> = crate::linalg::roots(&crate::linalg::clean_num(&num, &den)).iter().map(|p| [p.re, p.im]).collect();
                     marker_legend(ui, &[(Mark::Cross, pal().bad, "poles in z"), (Mark::Circle, pal().mj, "zeros in z")]);
                     let circle: Vec<[f64; 2]> = (0..=200).map(|k| { let a = k as f64 / 200.0 * std::f64::consts::TAU; [a.cos(), a.sin()] }).collect();
                     Plot::new((salt, "zp")).height((h - 20.0).max(80.0)).data_aspect(1.0).axes().include_y(-1.15).include_y(1.15)
@@ -416,7 +416,7 @@ impl LtiView {
         let bh = (ui.available_height() - 8.0).max(90.0);
         side_split(ui, &format!("{salt}/bode"), 0.5, bh, |ui, w| {
             Plot::new((salt, "mag")).height(bh).width(w).legend(plot_legend()).link_axis(egui::Id::new((salt, "bode")), [true, false])
-                .axes_y().x_grid_spacer(log_marks).x_axis_formatter(log_fmt).x_axis_label("ω [rad/s]").y_axis_label("|G| [dB]")
+                .axes_y().pad_bode(&c.1).x_grid_spacer(log_marks).x_axis_formatter(log_fmt).x_axis_label("ω [rad/s]").y_axis_label("|G| [dB]")
                 .show(ui, |pu| {
                     pu.line(Line::new(format!("{tag}, continuous"), pts(&c.0, &c.1)).color(pal().th).width(1.8).style(LineStyle::dashed_loose()));
                     if let Some(d) = &dcurve {
@@ -426,7 +426,7 @@ impl LtiView {
                 });
         }, |ui, w| {
             Plot::new((salt, "ph")).height(bh).width(w).link_axis(egui::Id::new((salt, "bode")), [true, false])
-                .phase_axis().x_grid_spacer(log_marks).x_axis_formatter(log_fmt).x_axis_label("ω [rad/s]").y_axis_label("∠G [deg]")
+                .phase_axis().pad_bode(&c.2).x_grid_spacer(log_marks).x_axis_formatter(log_fmt).x_axis_label("ω [rad/s]").y_axis_label("∠G [deg]")
                 .show(ui, |pu| {
                     pu.line(Line::new("continuous", pts(&c.0, &c.2)).color(pal().th).width(1.8).style(LineStyle::dashed_loose()));
                     if let Some(d) = &dcurve {

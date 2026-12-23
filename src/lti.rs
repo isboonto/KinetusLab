@@ -61,6 +61,9 @@ impl Lti {
     /// The model at the complex frequency `s` (or `z`): C (sI − A)⁻¹ B + D, ny × nu.
     pub fn eval(&self, s: Complex64) -> CMat {
         let n = self.n();
+        if n == 0 {
+            return cm(&self.d); // gains only: no states
+        }
         let m = CMat::from_fn(n, n, |i, j| if i == j { s - self.a[(i, j)] } else { Complex64::new(-self.a[(i, j)], 0.0) });
         let x = m.lu().solve(&cm(&self.b)).unwrap_or_else(|| CMat::from_element(n, self.nu(), Complex64::new(f64::NAN, 0.0)));
         cm(&self.c) * x + cm(&self.d)
@@ -95,10 +98,13 @@ impl Lti {
         // no pole at s = 0 (z = 1): G there directly, D − C (0·I − A)⁻¹ B
         let s0 = Complex64::new(if self.ts.is_some() { 1.0 } else { 0.0 }, 0.0);
         let n = self.n();
+        if n == 0 {
+            return self.d.clone();
+        }
         let m = Mat::from_fn(n, n, |i, j| if i == j { s0.re } else { 0.0 }) - &self.a;
         let sv = m.clone().svd(false, false).singular_values;
         let (smin, smax) = (sv.iter().cloned().fold(f64::MAX, f64::min), sv.iter().cloned().fold(0.0, f64::max));
-        if n == 0 || smin > 1e-9 * smax.max(1e-300) {
+        if smin > 1e-9 * smax.max(1e-300) {
             let g = self.eval(s0);
             return g.map(|v| v.re);
         }
@@ -123,8 +129,14 @@ impl Lti {
     /// output are one observable pole at 0 and one hidden one (review 2026-12-18, W1).
     pub fn modes(&self) -> Vec<Mode> {
         let n = self.n();
-        let scale = self.a.abs().max().max(self.b.abs().max()).max(self.c.abs().max()).max(1e-12);
-        let tol = 1e-7 * scale;
+        // each state equation (for "seen": each state's column) in units of its own size, which leaves the
+        // rank as it is: beside a fast pole the row of a slow tank is small, not zero (bug hunt B1)
+        let size = |it: &mut dyn Iterator<Item = f64>| it.fold(0.0f64, |m, v| m.max(v.abs()));
+        let all = self.a.abs().max().max(self.b.abs().max()).max(self.c.abs().max()).max(1e-12);
+        let unit = |v: f64| if v > 1e-12 * all { v } else { all };
+        let row: Vec<f64> = (0..n).map(|i| unit(size(&mut self.a.row(i).iter().chain(self.b.row(i).iter()).copied()))).collect();
+        let col: Vec<f64> = (0..n).map(|j| unit(size(&mut self.a.column(j).iter().chain(self.c.column(j).iter()).copied()))).collect();
+        let tol = 1e-7;
         let mut out: Vec<Mode> = self.poles().into_iter().map(|l| {
             let li = CMat::from_fn(n, n, |i, j| Complex64::new(if i == j { l.re } else { 0.0 }, if i == j { l.im } else { 0.0 })) - cm(&self.a);
             let mut pc = CMat::zeros(n, n + self.nu());
@@ -135,6 +147,19 @@ impl Lti {
             po.view_mut((n, 0), (self.ny(), n)).copy_from(&cm(&self.c));
             let smin = |m: CMat| m.singular_values().iter().cloned().fold(f64::MAX, f64::min);
             // rank n ⇔ the n-th singular value is not ~0 (pc is n × (n + m): n singular values)
+            for i in 0..n {
+                pc.row_mut(i).scale_mut(1.0 / row[i]);
+                po.column_mut(i).scale_mut(1.0 / col[i]);
+            }
+            // then the other side, made smaller only (a column that is all noise stays noise)
+            for mut c in pc.column_iter_mut() {
+                let s = c.norm();
+                c.scale_mut(1.0 / s.max(1.0));
+            }
+            for mut r in po.row_iter_mut() {
+                let s = r.norm();
+                r.scale_mut(1.0 / s.max(1.0));
+            }
             let ctrl = smin(pc) > tol;
             let obs = smin(po) > tol;
             Mode { pole: l, controllable: ctrl, observable: obs }
@@ -331,5 +356,28 @@ impl Lti {
     /// The equivalent continuous poles of a discrete model's poles: s = ln(z)/Ts.
     pub fn z_to_s(z: Complex64, ts: f64) -> Complex64 {
         z.ln() / ts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model without states (gains only) answers every question a page asks (bug hunt A2).
+    #[test]
+    fn no_states() {
+        for ts in [None, Some(0.01)] {
+            let g = Lti { a: Mat::zeros(0, 0), b: Mat::zeros(0, 1), c: Mat::zeros(1, 0), d: Mat::from_element(1, 1, 3.0), ts };
+            assert_eq!(g.dc_gain()[(0, 0)], 3.0);
+            assert_eq!(g.freq(5.0)[(0, 0)], Complex64::new(3.0, 0.0));
+            assert_eq!(g.sigma(5.0), [3.0]);
+            assert!(g.poles().is_empty() && g.modes().is_empty());
+            let (num, den) = g.tf(0, 0);
+            assert_eq!(num[0] / den[0], 3.0);
+            g.tzeros();
+            assert!(g.rga().is_ok());
+            g.c2d(0.01, Method::Zoh);
+            assert!(g.step(0, 0, 0.1, 0.01).1.iter().all(|y| *y == 3.0));
+        }
     }
 }

@@ -473,7 +473,15 @@ end
 
 function command(cmd, f)
     if cmd == "PUT"
-        put_code(unescape_string(f[2]))
+        code = unescape_string(f[2])
+        ast = Base.parse_input_line(code)
+        if ast isa Expr && ast.head === :incomplete
+            # Enter would only start a new line at the prompt, and Julia Editor would wait for its end
+            why = "this code is not complete: select the whole block, up to its end, and press F9 (or Ctrl+Enter for the section)"
+            above_prompt(() -> (printstyled("Not run: "; color = :yellow, bold = true); println(why); println("  ", first(split(code, '\n')))))
+            return ctrl("DONE $(f[1]) err " * why)
+        end
+        put_code(code)
         ctrl("SET $(f[1])")
     elseif cmd == "FILE"
         path = dirname(f[2]) == pwd() ? basename(f[2]) : f[2]

@@ -764,7 +764,7 @@ fn default_tf(key: &str) -> (Vec<f64>, Vec<f64>) {
     let b = th.b.column(0).into_owned();
     let c = nalgebra::DVector::from_column_slice(th.output(&p.outputs[p.default_output].name).unwrap());
     let (n, d) = linalg::ss2tf_min(&th.a, &b, &c, 0.0);
-    (linalg::clean_num(&n), d)
+    (linalg::clean_num(&n, &d), d)
 }
 
 #[test]

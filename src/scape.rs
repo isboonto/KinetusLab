@@ -161,10 +161,12 @@ impl Wave {
     /// the same way in the exported Julia code (`rem`), so both give the same numbers.
     pub fn value(self, amp: f64, freq: f64, bias: f64, t: f64) -> f64 {
         let ph = (freq * t) % 1.0;
+        // a jump falls on its sample although freq·t is rounded (2.9999999999999996 periods are 3; B11)
+        let jump = (1e9 * freq * t).round() / 1e9 % 1.0;
         let w = match self {
             Wave::Sine => (2.0 * std::f64::consts::PI * freq * t).sin(),
-            Wave::Square => if ph < 0.5 { 1.0 } else { -1.0 },
-            Wave::Sawtooth => 2.0 * ph - 1.0,
+            Wave::Square => if jump < 0.5 { 1.0 } else { -1.0 },
+            Wave::Sawtooth => 2.0 * jump - 1.0,
             Wave::Triangle => 1.0 - 4.0 * (ph - 0.5).abs(),
         };
         amp * w + bias
@@ -172,10 +174,11 @@ impl Wave {
     /// The same as a Julia expression of t (amp, freq, bias already Julia expressions).
     pub fn julia(self, amp: &str, freq: &str, bias: &str) -> String {
         let ph = format!("rem({freq} * t, 1.0)");
+        let jump = format!("rem(round(1e9 * {freq} * t) / 1e9, 1.0)");
         match self {
             Wave::Sine => format!("{amp} * sin(2pi * {freq} * t) + {bias}"),
-            Wave::Square => format!("({ph} < 0.5 ? {amp} : -{amp}) + {bias}"),
-            Wave::Sawtooth => format!("{amp} * (2 * {ph} - 1) + {bias}"),
+            Wave::Square => format!("({jump} < 0.5 ? {amp} : -({amp})) + {bias}"),
+            Wave::Sawtooth => format!("{amp} * (2 * {jump} - 1) + {bias}"),
             Wave::Triangle => format!("{amp} * (1 - 4 * abs({ph} - 0.5)) + {bias}"),
         }
     }
@@ -1104,6 +1107,12 @@ pub fn expr_names(text: &str) -> Vec<String> {
     v
 }
 
+/// Does an expression name a value (a parameter), not only the constants pi and e? A parameter that is
+/// itself called `e` or `pi` wins over the constant, as in [`eval_expr_with`] (bug hunt B9).
+pub fn names_value(text: &str, vars: &[(String, f64)]) -> bool {
+    expr_names(text).iter().any(|n| (n != "pi" && n != "e") || vars.iter().any(|v| v.0 == *n))
+}
+
 impl std::fmt::Display for ExprError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "{} at character {}", self.msg, self.pos)
@@ -1453,6 +1462,13 @@ pub struct ScopeStyle {
     pub fig_w: f32,
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub fig_h: f32,
+}
+
+impl ScopeStyle {
+    /// The fixed y limits of stacked plot `gi`, when they are a range (else the plot fits its data).
+    pub fn ylim(&self, gi: usize) -> Option<[f64; 2]> {
+        self.ylims.get(gi).copied().flatten().filter(|l| l[1] > l[0])
+    }
 }
 
 /// One signal's look in a Scope: its name in the legend, line style and colour.
@@ -2501,7 +2517,7 @@ fn eval_exprs_in(d: &mut Diagram, vars: &[(String, f64)], pre: &str, ids: &[u32]
         }
         let fields = mask_fields(&b.kind);
         for (label, text) in &b.exprs {
-            if expr_names(text).iter().all(|n| n == "pi" || n == "e") {
+            if !names_value(text, vars) {
                 continue;
             }
             let Some(fi) = fields.iter().find(|f| f.label == *label) else { continue };
@@ -2527,8 +2543,9 @@ fn collect_expr_names(d: &Diagram, out: &mut BTreeSet<String>) {
         for e in b.exprs.values() {
             out.extend(expr_names(e));
         }
-        if let BKind::Subsystem { inner, .. } = &b.kind {
+        if let BKind::Subsystem { inner, mask } = &b.kind {
             collect_expr_names(inner, out);
+            out.extend(mask.iter().flat_map(|m| &m.params).flat_map(|p| expr_names(&p.expr)));
         }
     }
 }
@@ -2571,7 +2588,8 @@ pub fn get_field(kind: &BKind, key: &str) -> Option<f64> {
         return None;
     }
     let mut v = serde_json::to_value(kind).ok()?;
-    field_ptr(&mut v, key)?.as_f64()
+    // the JSON form leaves out a field that is zero (friction, bias, range): there it is 0 (bug hunt B10)
+    field_ptr(&mut v, key).map_or(Some(0.0), |x| x.as_f64())
 }
 
 /// Set a numeric block field; false if the block has no such field.
@@ -2660,7 +2678,7 @@ impl Mask {
             let fields = mask_fields(&b.kind);
             for (label, text) in &b.exprs {
                 // only expressions that name something other than pi and e
-                if expr_names(text).iter().all(|n| n == "pi" || n == "e") {
+                if !names_value(text, &vars) {
                     continue;
                 }
                 let Some(fi) = fields.iter().find(|f| f.label == *label) else {
@@ -2794,6 +2812,8 @@ impl Diagram {
             }
             let mut used = BTreeSet::new();
             collect_expr_names(self, &mut used);
+            // also those another parameter's expression uses
+            used.extend(self.params.iter().flat_map(|p| expr_names(&p.expr)));
             for p in &self.params {
                 if !used.contains(&p.name) {
                     v.push(warn(None, format!("model parameter {} is not used in any expression", p.name)));
@@ -3816,6 +3836,8 @@ pub struct SimOut {
     pub end_state: Option<EndState>,
     /// a run with Arduino blocks: the board and how well the run kept to real time
     pub hw_note: Option<String>,
+    /// its sample time Ts [s]
+    pub hw_ts: Option<f64>,
     /// what the Display, To File and To Workspace blocks received
     pub sinks: Vec<SinkData>,
 }
@@ -4076,6 +4098,8 @@ enum St {
     None,
     Int(f64),
     Pid { i: f64, f: f64, e_prev: Option<f64> },
+    /// a PID fed by a board's input: its D term `d` is computed at the board's samples, every Ts
+    PidTs { i: f64, f: f64, d: f64, started: bool },
     Tf { x: Vec<f64>, a: Vec<f64>, c: Vec<f64>, d: f64 },
     Relay(bool),
     Mpc(Box<MpcState>),
@@ -4216,6 +4240,70 @@ pub fn block_tf(k: &BKind) -> Option<(Vec<f64>, Vec<f64>)> {
 /// Coordinate-descent sweeps of the MPC's QP (it stops earlier when the moves no longer change).
 pub const MPC_ITERS: usize = 200;
 
+/// Minimise ½ Uᵀ h U + gᵀ U within `lim` (row-major h, positive definite) from the start `u`:
+/// coordinate descent, and when that has not settled (a long control horizon or a small R makes h
+/// ill-conditioned, bug hunt B7) an active-set solve, which ends at the exact optimum. The generated
+/// Julia `box_qp!` does the same.
+pub fn box_qp(h: &[f64], g: &[f64], u: &mut [f64], lim: Option<(f64, f64)>) {
+    let n = u.len();
+    for _ in 0..MPC_ITERS {
+        let mut big = 0.0f64;
+        for i in 0..n {
+            let mut acc = g[i];
+            for j in 0..n {
+                acc += h[i * n + j] * u[j];
+            }
+            let mut v = u[i] - acc / h[i * n + i];
+            if let Some((lo, hi)) = lim {
+                v = v.clamp(lo, hi);
+            }
+            big = big.max((v - u[i]).abs());
+            u[i] = v;
+        }
+        if big < 1e-12 {
+            return;
+        }
+    }
+    let (lo, hi) = lim.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+    // the moves held at a limit (−1 the lower, 1 the upper, 0 free)
+    let mut at: Vec<i8> = u.iter().map(|v| if *v <= lo { -1 } else if *v >= hi { 1 } else { 0 }).collect();
+    let tol = 1e-10 * g.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let grad = |u: &[f64]| -> Vec<f64> { (0..n).map(|i| g[i] + (0..n).map(|j| h[i * n + j] * u[j]).sum::<f64>()).collect() };
+    for _ in 0..20 * n + 20 {
+        let free: Vec<usize> = (0..n).filter(|&i| at[i] == 0).collect();
+        if !free.is_empty() {
+            let q = grad(u);
+            let hf = nalgebra::DMatrix::from_fn(free.len(), free.len(), |a, b| h[free[a] * n + free[b]]);
+            let Some(c) = hf.cholesky() else { return };
+            let p = c.solve(&nalgebra::DVector::from_iterator(free.len(), free.iter().map(|&i| -q[i])));
+            // the longest part of the step inside the limits
+            let (mut part, mut stop) = (1.0f64, None);
+            for (a, &i) in free.iter().enumerate() {
+                let (b, side) = if p[a] > 0.0 { (hi, 1) } else { (lo, -1) };
+                if p[a] != 0.0 && (b - u[i]) / p[a] < part {
+                    part = ((b - u[i]) / p[a]).max(0.0);
+                    stop = Some((i, side, b));
+                }
+            }
+            for (a, &i) in free.iter().enumerate() {
+                u[i] = (u[i] + part * p[a]).clamp(lo, hi);
+            }
+            if let Some((i, side, b)) = stop {
+                u[i] = b;
+                at[i] = side;
+                continue;
+            }
+        }
+        // the best within these limits: let go of the limit that costs most, or done
+        let q = grad(u);
+        let worst = (0..n).filter(|&i| at[i] != 0).map(|i| (i, q[i] * f64::from(at[i]))).max_by(|a, b| a.1.total_cmp(&b.1));
+        match worst {
+            Some((i, v)) if v > tol => at[i] = 0,
+            _ => return,
+        }
+    }
+}
+
 /// The MPC's offline part: the discretised model and the condensed QP (see [`MpcSpec`]).
 #[derive(Clone, Debug)]
 pub struct MpcDesign {
@@ -4349,24 +4437,7 @@ impl MpcState {
                     self.uu[i] = self.uu[i].clamp(p.lo, p.hi);
                 }
             }
-            for _ in 0..MPC_ITERS {
-                let mut big = 0.0f64;
-                for i in 0..nc {
-                    let mut acc = g[i];
-                    for j in 0..nc {
-                        acc += p.h[i * nc + j] * self.uu[j];
-                    }
-                    let mut v = self.uu[i] - acc / p.h[i * nc + i];
-                    if p.lo < p.hi {
-                        v = v.clamp(p.lo, p.hi);
-                    }
-                    big = big.max((v - self.uu[i]).abs());
-                    self.uu[i] = v;
-                }
-                if big < 1e-12 {
-                    break;
-                }
-            }
+            box_qp(&p.h, &g, &mut self.uu, (p.lo < p.hi).then_some((p.lo, p.hi)));
             let u = self.uu[0];
             let mut xn = vec![0.0; n];
             for i in 0..n {
@@ -4652,24 +4723,7 @@ impl SMpcState {
                     self.uu[i] = self.uu[i].clamp(p.vlo, p.vhi);
                 }
             }
-            for _ in 0..MPC_ITERS {
-                let mut big = 0.0f64;
-                for i in 0..nc {
-                    let mut acc = g[i];
-                    for j in 0..nc {
-                        acc += p.h[i * nc + j] * self.uu[j];
-                    }
-                    let mut v = self.uu[i] - acc / p.h[i * nc + i];
-                    if lim {
-                        v = v.clamp(p.vlo, p.vhi);
-                    }
-                    big = big.max((v - self.uu[i]).abs());
-                    self.uu[i] = v;
-                }
-                if big < 1e-12 {
-                    break;
-                }
-            }
+            box_qp(&p.h, &g, &mut self.uu, lim.then_some((p.vlo, p.vhi)));
             let v = self.uu[0];
             let mut u = v;
             if p.tube {
@@ -4795,6 +4849,8 @@ impl Diagram {
     fn feedthrough(k: &BKind) -> bool {
         match k {
             BKind::Integrator { .. } => false,
+            // Ki only: the output is the integral so far
+            BKind::Pid { kp, kd, .. } => *kp != 0.0 || *kd != 0.0,
             BKind::TransferFcn { .. } | BKind::LeadLag { .. } => block_tf(k).and_then(|(n, d)| tf_ss(&n, &d).ok()).map(|(_, _, d)| d != 0.0).unwrap_or(true),
             _ => true,
         }
@@ -4868,6 +4924,17 @@ impl Diagram {
                                                         b.name, o.name)));
                 }
                 used.push((pin, ro, b));
+            }
+        }
+        // what the sketch has room for: 16 channels (one per block), 2 encoders
+        let io: Vec<&Block> = sig.iter().filter(|b| matches!(b.kind, BKind::ArduinoAnalogIn { .. } | BKind::ArduinoDigitalIn { .. }
+            | BKind::ArduinoDigitalOut { .. } | BKind::ArduinoPwm { .. } | BKind::ArduinoEncoder { .. } | BKind::ArduinoMotor { .. }
+            | BKind::ArduinoImu { .. })).copied().collect();
+        let encs: Vec<&Block> = io.iter().filter(|b| matches!(b.kind, BKind::ArduinoEncoder { .. })).copied().collect();
+        for (list, most, what) in [(&io, crate::arduino::MAX_CHANNELS, "Arduino blocks"), (&encs, crate::arduino::MAX_ENCODERS, "Encoder blocks")] {
+            if list.len() > most {
+                errors.push(err(Some(list[most].id), format!("the model has {} {what}, and the board's sketch takes at most {most}: remove {} ({} is \
+                                                               the first too many)", list.len(), list.len() - most, list[most].name)));
             }
         }
         // the motion sensor's two wires carry nothing else
@@ -4982,7 +5049,7 @@ impl Diagram {
             let names: Vec<String> = left.iter().map(|i| self.block(*i).unwrap().name.clone()).collect();
             let through_circuit = left.iter().any(|i| self.block(*i).is_some_and(|b| b.kind.btype().is_electrical()));
             let mut e = err(left.first().copied(), format!("algebraic loop through {} (outlined in red) — put an Integrator, a Transfer Fcn \
-                with more poles than zeros or a PID with ki only in the loop{}", names.join(" → "),
+                with more poles than zeros or a PID with Ki only (Kp = Kd = 0) in the loop{}", names.join(" → "),
                 if through_circuit { "; in a circuit, an inductor or capacitor between the source and the sensor also breaks it" } else { "" }));
             e.blocks = left;
             return (vec![e], warnings, vec![]);
@@ -5204,6 +5271,12 @@ impl Diagram {
         let dt = model.timestep();
         let rk4 = self.integrator == Integrator::Rk4;
         let n = steps_for(self.stop_time, dt);
+        let t_last = (n - 1) as f64 * dt;
+        if n == MAX_STEPS && t_last < self.stop_time - 0.6 * dt {
+            warnings.push(warn(None, format!("the run ends at t = {} s, not at the stop time {} s: with h = {} s that is the most a run \
+                can have (2 million steps). Make the stop time shorter or the time step h longer",
+                crate::core::fmt(t_last), crate::core::fmt(self.stop_time), crate::core::fmt(dt))));
+        }
         let nq = model.nq();
         let mut out = SimOut { nq, xml: ph.xml.clone(), h: dt, integrator: if rk4 { "rk4".into() } else { model.integrator_name().into() },
                                ..Default::default() };
@@ -5260,13 +5333,34 @@ impl Diagram {
             }
         }
         let hw_on = !chans.is_empty() && hw.is_some();
+        // B3: a board's input is held between its samples, a staircase: the D term of a PID that follows one is
+        // computed once per sample with Ts, or it would see a jump of Ts·ė in one step h (ten times ė). P and
+        // I stay at h: a filter between the board and the PID ripples within Ts, and the PID needs its mean
+        if hw_on {
+            let mut fed: BTreeSet<u32> = blocks.iter().zip(&hw_in_idx).filter(|(_, i)| i.is_some()).map(|(b, _)| b.id).collect();
+            loop {
+                let more: Vec<u32> = blocks.iter().filter(|b| !fed.contains(&b.id) && b.kind.ports().iter()
+                    .any(|p| p.kind == PortKind::In && self.source_of(&PortRef::new(b.id, &p.name)).is_some_and(|r| fed.contains(&r.block))))
+                    .map(|b| b.id).collect();
+                if more.is_empty() {
+                    break;
+                }
+                fed.extend(more);
+            }
+            for (b, st) in blocks.iter().zip(states.iter_mut()) {
+                if matches!(b.kind, BKind::Pid { kd, .. } if kd != 0.0) && fed.contains(&b.id) {
+                    *st = St::PidTs { i: 0.0, f: 0.0, d: 0.0, started: false };
+                }
+            }
+        }
+        let ts_io = io_every as f64 * dt;
         let mut hw_vals: Vec<f64> = vec![0.0; hw_in_idx.iter().flatten().count()];
         let wall0 = std::time::Instant::now();
         let (mut late_max, mut late_n, mut io_n, mut flushed) = (0.0f64, 0usize, 0usize, 0usize);
         let mut hw_err: Option<String> = None;
 
         for step in 0..n {
-            let t = d.time();
+            let t = crate::core::snap_time(step as f64 * dt);
             let io_step = hw_on && step % io_every == 0;
             if io_step {
                 let h = hw.as_mut().unwrap();
@@ -5368,9 +5462,31 @@ impl Diagram {
                     if let Some(o) = outs[k] { val[o] = m.step(u0, &u[1..]); }
                     continue;
                 }
+                if let (BKind::Pid { kp, ki, kd, n, lo, hi }, St::PidTs { i, f, d: dt_term, started }) = (&b.kind, &mut states[k]) {
+                    let e = u0;
+                    if io_step {
+                        // D = Kd·N/(1 + N·Ts)·(e − f), f the filtered e (backward Euler: exact for a ramp;
+                        // N = 0: Kd·Δe/Ts, 0 at the first sample as there is none before it)
+                        if *n <= 0.0 && !*started {
+                            *f = e;
+                        }
+                        *started = true;
+                        *dt_term = if *n > 0.0 { kd * n / (1.0 + n * ts_io) } else { kd / ts_io } * (e - *f);
+                        *f = if *n > 0.0 { (*f + n * ts_io * e) / (1.0 + n * ts_io) } else { e };
+                    }
+                    let v = kp * e + ki * *i + *dt_term;
+                    // anti-windup as below: hold the integral while limited and e pushes further
+                    if !(lo < hi && ((v > *hi && e * ki > 0.0) || (v < *lo && e * ki < 0.0))) {
+                        *i += e * dt;
+                    }
+                    if let Some(o) = outs[k] {
+                        val[o] = if lo < hi { v.clamp(*lo, *hi) } else { v };
+                    }
+                    continue;
+                }
                 let y = match (&b.kind, &states[k]) {
                     (BKind::Constant { v }, _) => *v,
-                    (BKind::Step { t0, y0, y1 }, _) => if t >= *t0 { *y1 } else { *y0 },
+                    (BKind::Step { t0, y0, y1 }, _) => if t >= crate::core::snap_time(*t0) { *y1 } else { *y0 },
                     (BKind::Sine { amp, freq, phase, bias }, _) => amp * (2.0 * std::f64::consts::PI * freq * t + phase.to_radians()).sin() + bias,
                     (BKind::Ramp { t0, slope }, _) => if t >= *t0 { slope * (t - t0) } else { 0.0 },
                     (BKind::SigGen { wave, amp, freq, bias }, _) => wave.value(*amp, *freq, *bias, t),
@@ -5505,7 +5621,7 @@ impl Diagram {
             }
             if let Some(k) = (0..blocks.len()).find(|&k| match &states[k] {
                 St::Int(x) => bad_signal(*x),
-                St::Pid { i, f, .. } => bad_signal(*i) || bad_signal(*f),
+                St::Pid { i, f, .. } | St::PidTs { i, f, .. } => bad_signal(*i) || bad_signal(*f),
                 St::Tf { x, .. } => x.iter().any(|v| bad_signal(*v)),
                 _ => false,
             }) {
@@ -5566,6 +5682,7 @@ impl Diagram {
                     every output switched off", crate::core::fmt(out.stopped_at.unwrap_or(0.0)))));
             }
             out.hw_note = Some(note);
+            out.hw_ts = Some(ts);
         }
         if out.unstable_at.is_none() && out.stopped_at.is_none() {
             let mut mech = d.qpos().to_vec();
@@ -5715,9 +5832,13 @@ pub fn badctrl_text(t: f64) -> String {
 
 /// Samples of a run to `stop` at step `dt`: t = 0, dt, … up to the last t ≤ stop + dt/2 (so a
 /// stop time that is not a multiple of the step ends at the nearest step: 5 s at 0.3 s → 5.1 s).
+/// At most [`MAX_STEPS`]; the run then says that it ends early.
 pub fn steps_for(stop: f64, dt: f64) -> usize {
-    ((stop.max(dt) / dt + 0.5 - 1e-9).floor() as usize + 1).min(2_000_000)
+    ((stop.max(dt) / dt + 0.5 - 1e-9).floor() as usize + 1).min(MAX_STEPS)
 }
+
+/// The most samples of a run (every one is kept, for the Scopes and the 3-D replay).
+pub const MAX_STEPS: usize = 2_000_000;
 
 // =====================================================================================
 // The signal blocks as a Julia controller (Julia Editor runs the same loop as ▶ Run here)
@@ -5725,12 +5846,24 @@ pub fn steps_for(stop: f64, dt: f64) -> usize {
 
 /// Julia names a block name must not take in the generated code.
 const JL_TAKEN: &[&str] = &[
-    "t", "y", "s", "u", "f", "e", "v", "p", "Ts", "nu", "clamp", "zeros", "exp", "sin", "pi", "isnan", "outs", "ins",
-    "out_index", "in_index", "BlockController", "tf_rk4!", "Plant", "Data", "qpos", "qvel", "joint_names",
+    // the file's own names
+    "t", "y", "s", "u", "f", "e", "v", "p", "pr", "k", "n", "m", "d", "i", "j", "Ts", "nu", "cu", "s0", "outs", "ins", "probes", "params", "defaults", "P", "mech", "mech0",
+    "out_index", "in_index", "quat_euler", "jf_out", "A_c", "B_c", "C_c", "D_c", "Ad_c", "Bd_c", "qpos", "qvel", "qpos0", "qvel0",
+    "jn", "qa", "va", "tf_rk4!", "make",
+    // Julia's and KinetusLab.jl's that it uses
+    "KinetusLab", "BlockController", "Plant", "Data", "Dict", "Symbol", "Any", "Float64", "Int", "Real", "Tuple", "RoundNearestTiesAway",
+    "Inf", "NaN", "pi", "nothing", "joint_names", "input_labels", "output_labels", "include", "joinpath", "error", "clamp", "zeros",
+    "isnan", "sum", "length", "abs", "max", "min", "round", "rem", "reshape", "permutedims", "deg2rad", "copy", "findfirst", "collect", "join", "atan",
+    // reserved words
     "baremodule", "begin", "break", "catch", "const", "continue", "do", "else", "elseif", "end", "export", "false",
     "finally", "for", "function", "global", "if", "import", "let", "local", "macro", "module", "quote", "return",
     "struct", "true", "try", "using", "while", "abstract", "mutable", "primitive", "type", "where", "in", "isa",
 ];
+
+/// `name` with every character a Julia identifier cannot have as `_`.
+fn jl_ident(name: &str) -> String {
+    name.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect()
+}
 
 /// A Julia number literal (always with a decimal point or exponent, so it is a Float64).
 fn jf(x: f64) -> String {
@@ -5740,6 +5873,56 @@ fn jf(x: f64) -> String {
     let s = format!("{x:?}");
     if s.contains(['.', 'e', 'E']) { s } else { format!("{s}.0") }
 }
+
+/// The MPC's QP in Julia: the same steps as [`box_qp`].
+const QP_JL: &str = "    # min ½UᵀHU + gᵀU, lo ≤ U ≤ hi; see KinetusLab's box_qp
+    function box_qp!(H, g, U, lo, hi)
+        n = length(U)
+        for it in 1:200                          # coordinate descent
+            big = 0.0
+            for i in 1:n
+                acc = g[i]
+                for j in 1:n
+                    acc += H[i, j] * U[j]
+                end
+                v = clamp(U[i] - acc / H[i, i], lo, hi)
+                big = max(big, abs(v - U[i]))
+                U[i] = v
+            end
+            big < 1e-12 && return U
+        end
+        # not settled: an active-set solve, exact (at: -1 at the lower limit, 1 at the upper, 0 free)
+        at = [v <= lo ? -1 : v >= hi ? 1 : 0 for v in U]
+        tol = 1e-10 * maximum(abs, g)
+        for it in 1:20n+20
+            F = findall(==(0), at)
+            if !isempty(F)
+                p = H[F, F] \\ -(g + H * U)[F]
+                part, stop = 1.0, 0
+                for (a, i) in enumerate(F)
+                    b = p[a] > 0 ? hi : lo
+                    if p[a] != 0 && (b - U[i]) / p[a] < part
+                        part, stop = max((b - U[i]) / p[a], 0.0), i
+                    end
+                end
+                side = stop == 0 ? 0 : p[findfirst(==(stop), F)] > 0 ? 1 : -1
+                for (a, i) in enumerate(F)
+                    U[i] = clamp(U[i] + part * p[a], lo, hi)
+                end
+                if stop != 0
+                    U[stop] = side > 0 ? hi : lo
+                    at[stop] = side
+                    continue
+                end
+            end
+            q = (g + H * U) .* at                # let go of the limit that costs most, or done
+            v, i = findmax(q)
+            v > tol || return U
+            at[i] = 0
+        end
+        U
+    end
+";
 
 /// The MPC's online step in Julia: line for line the same arithmetic as [`MpcState::step`], so a
 /// Julia run matches ▶ Run. `s[k …]` holds the model state, the last move, the moves and the counter.
@@ -5769,22 +5952,8 @@ const MPC_JL: &str = "    # MPC (model predictive control): one physics step; se
                     s[k + n + i] = clamp(s[k + n + i], P.lo, P.hi)
                 end
             end
-            for it in 1:200                      # QP min ½UᵀHU + gᵀU, lo ≤ U ≤ hi (coordinate descent)
-                big = 0.0
-                for i in 1:nc
-                    acc = g[i]
-                    for j in 1:nc
-                        acc += P.h[i, j] * s[k + n + j]
-                    end
-                    v = s[k + n + i] - acc / P.h[i, i]
-                    if P.lo < P.hi
-                        v = clamp(v, P.lo, P.hi)
-                    end
-                    big = max(big, abs(v - s[k + n + i]))
-                    s[k + n + i] = v
-                end
-                big < 1e-12 && break
-            end
+            # QP min ½UᵀHU + gᵀU, lo ≤ U ≤ hi
+            box_qp!(P.h, g, view(s, k+n+1:k+n+nc), P.lo < P.hi ? P.lo : -Inf, P.lo < P.hi ? P.hi : Inf)
             u = s[k + n + 1]                     # apply the first move (receding horizon)
             xn = zeros(n)
             for i in 1:n
@@ -5836,22 +6005,8 @@ const SMPC_JL: &str = "    # State MPC (tube MPC when P.tube): one physics step;
                     s[iU + i - 1] = clamp(s[iU + i - 1], P.vlo, P.vhi)
                 end
             end
-            for it in 1:200                      # QP min ½UᵀHU + gᵀU within the limits (coordinate descent)
-                big = 0.0
-                for i in 1:nc
-                    acc = g[i]
-                    for j in 1:nc
-                        acc += P.h[i, j] * s[iU + j - 1]
-                    end
-                    v = s[iU + i - 1] - acc / P.h[i, i]
-                    if lim
-                        v = clamp(v, P.vlo, P.vhi)
-                    end
-                    big = max(big, abs(v - s[iU + i - 1]))
-                    s[iU + i - 1] = v
-                end
-                big < 1e-12 && break
-            end
+            # QP min ½UᵀHU + gᵀU within the limits
+            box_qp!(P.h, g, view(s, iU:iU+nc-1), lim ? P.vlo : -Inf, lim ? P.vhi : Inf)
             v = s[iU]
             u = v
             if P.tube                            # ancillary feedback, then the nominal state moves on
@@ -5962,6 +6117,10 @@ impl LoopLinear {
     pub fn freq(&self, w: f64) -> Vec<num_complex::Complex64> {
         use num_complex::Complex64;
         let n = self.a.nrows();
+        if n == 0 {
+            // gains only: no states, y = D u at every frequency
+            return (0..self.d.len()).map(|i| Complex64::new(self.d[i], 0.0)).collect();
+        }
         let m = nalgebra::DMatrix::<Complex64>::from_fn(n, n, |i, j| {
             Complex64::new(-self.a[(i, j)], if i == j { w } else { 0.0 })
         });
@@ -6046,11 +6205,20 @@ impl Diagram {
         // a Julia variable per signal output
         let mut used: Vec<String> = vec![];
         let mut var: HashMap<PortRef, String> = HashMap::new();
+        // the other names the file makes from the diagram's: a signal must not be called the same
+        let mut made: Vec<String> = ph.actuators.iter().map(|(_, _, an)| format!("j_{}", jl_ident(an))).collect();
+        made.extend(pe.free.iter().map(|p| &p.0).chain(pe.derived.iter().map(|p| &p.0)).map(|n| format!("P_{n}")));
+        for b in self.blocks.iter().filter(|b| matches!(b.kind, BKind::JuliaFcn { .. })) {
+            made.extend(["jfn_", "st_jfn_"].map(|p| format!("{p}{}", julia_fcn_ident(&b.name))));
+        }
+        // … and those made from a signal's variable (a_<signal>, c_<signal> … of a Transfer Fcn)
+        const DERIVED: [&str; 6] = ["a_", "c_", "d_", "i_", "mpc_", "smpc_"];
         for b in &self.blocks {
             for p in b.kind.ports().into_iter().filter(|p| p.kind == PortKind::Out) {
                 let r = PortRef::new(b.id, &p.name);
                 let mut n = self.signal_name(&r).replace('.', "_");
-                while JL_TAKEN.contains(&n.as_str()) || used.contains(&n) {
+                while JL_TAKEN.contains(&n.as_str()) || EXPR_FUNCS.contains(&n.as_str()) || used.contains(&n) || made.contains(&n)
+                    || DERIVED.iter().any(|p| n.strip_prefix(p).is_some_and(|r| used.iter().any(|u| u == r)) || used.contains(&format!("{p}{n}"))) {
                     n.push('_');
                 }
                 used.push(n.clone());
@@ -6075,6 +6243,7 @@ impl Diagram {
         let mut s0_note: Vec<String> = vec![];
         let mut mpc_fn = false; // the mpc_step! helper is written once
         let mut smpc_fn = false; // and smpc_step!
+        let mut jf_fn = false; // and jf_out
 
         // plant outputs the blocks read (sensors)
         let mut sensed = String::new();
@@ -6107,7 +6276,7 @@ impl Diagram {
         let mut drive = String::new();
         for (b, p, an) in &ph.actuators {
             let src = input(*b, p);
-            let id: String = an.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
+            let id = jl_ident(an);
             head += &format!("    j_{id} = in_index(\"{an}\")\n");
             drive += &format!("        u[j_{id}] = {src}\n");
         }
@@ -6173,8 +6342,9 @@ impl Diagram {
                 // `y, = (1.0,)` takes the one number out of the tuple
                 let line = format!("{}{} = jf_out({f}(t, Float64[{}], st_{f}), {no}, \"{}\")", outv.join(", "),
                                    if no == 1 { "," } else { "" }, ins.join(", "), b.name);
-                if !mpc_fn && !head.contains("jf_out(") {
+                if !jf_fn {
                     head += JF_OUT_JL;
+                    jf_fn = true;
                 }
                 outs += &format!("        {line:<60} # Julia Function\n");
                 continue;
@@ -6186,7 +6356,10 @@ impl Diagram {
             let lim = |x: String, lo: f64, hi: f64| if lo < hi { format!("clamp({x}, {}, {})", f("lo", lo), f("hi", hi)) } else { x };
             let line = match &b.kind {
                 BKind::Constant { v: c } => format!("{v} = {}", f("v", *c)),
-                BKind::Step { t0, y0, y1 } => format!("{v} = t >= {} ? {} : {}", f("t0", *t0), f("y1", *y1), f("y0", *y0)),
+                BKind::Step { t0, y0, y1 } => {
+                    let at = if has(bid, "t0") { format!("KinetusLab.snap_time({})", f("t0", *t0)) } else { jf(crate::core::snap_time(*t0)) };
+                    format!("{v} = t >= {at} ? {} : {}", f("y1", *y1), f("y0", *y0))
+                }
                 BKind::Sine { amp, freq, phase, bias } => {
                     let ph = if has(bid, "phase") { format!("deg2rad{}", f("phase", *phase)) } else { jf(phase.to_radians()) };
                     format!("{v} = {} * sin(2pi * {} * t + {ph}) + {}", f("amp", *amp), f("freq", *freq), f("bias", *bias))
@@ -6275,7 +6448,15 @@ impl Diagram {
                     }
                     u += &format!("            s[{ep}] = e\n        end\n");
                     upd += &u;
-                    format!("{v} = let e = {u0}; {}; end", lim(raw, *lo, *hi))
+                    if Self::feedthrough(&b.kind) {
+                        format!("{v} = let e = {u0}; {}; end", lim(raw, *lo, *hi))
+                    } else {
+                        // Ki only: evaluated before its input may be known
+                        if has(bid, "kp") || has(bid, "kd") {
+                            head += &format!("    {fkp} == 0 && {fkd} == 0 || error(\"make: {}'s Kp and Kd are 0 in this file and must stay 0: use lab_design\")\n", b.name);
+                        }
+                        format!("{v} = {}", lim(format!("{fki} * s[{i}]"), *lo, *hi))
+                    }
                 }
                 BKind::Relay { on, off, y_on, y_off } => {
                     let k = s0.len() + 1;
@@ -6296,6 +6477,9 @@ impl Diagram {
                     s0.extend(std::iter::repeat_n(0.0, p.n + p.nc + 2));
                     s0_note.push(format!("{}: model x1..x{}, u, U1..U{}, counter", b.name, p.n, p.nc));
                     if !mpc_fn {
+                        if !smpc_fn {
+                            head += QP_JL;
+                        }
                         head += MPC_JL;
                         mpc_fn = true;
                     }
@@ -6313,6 +6497,9 @@ impl Diagram {
                     s0.extend(std::iter::repeat_n(0.0, p.n + p.nc + 4));
                     s0_note.push(format!("{}: z1..z{}, started, v, u, U1..U{}, counter", b.name, p.n, p.nc));
                     if !smpc_fn {
+                        if !mpc_fn {
+                            head += QP_JL;
+                        }
                         head += SMPC_JL;
                         smpc_fn = true;
                     }
@@ -6784,9 +6971,35 @@ pub fn julia_fcn_ident(block: &str) -> String {
     s
 }
 
-/// The file of a Julia Function block's code: `<model>_<block>.jl`, next to `<model>_controller.jl`.
+/// The file of a Julia Function block's code: `<model>_<block>.jl`, next to `<model>_controller.jl`
+/// (`<model>_<block>_fcn.jl` when KinetusLab writes a file of the plain name itself).
+/// `block`: the name in the flattened diagram ("Ctl_Fn" for Fn in the subsystem Ctl).
 pub fn julia_fcn_file(model: &str, block: &str) -> String {
-    format!("{model}_{}.jl", julia_fcn_ident(block))
+    let f = julia_fcn_ident(block);
+    if is_generated_suffix(&f) { format!("{model}_{f}_fcn.jl") } else { format!("{model}_{f}.jl") }
+}
+
+/// Whether KinetusLab writes `<model>_<s>.jl` itself (Windows file names ignore case).
+fn is_generated_suffix(s: &str) -> bool {
+    let s = s.to_lowercase();
+    ["controller", "run", "workspace", "response", "bode", "linear"].contains(&s.as_str())
+        || s.starts_with("response_controller_") || s.starts_with("bode_controller_")
+}
+
+/// `name`, or `name2`, `name3`, … when `files` (the Julia scripts folder) hold the code of a Julia
+/// Function block of an earlier model called that: a new model must not take over its code.
+pub fn free_model_name(name: &str, files: &[String]) -> String {
+    let taken = |n: &str| {
+        let pre = format!("{}_", n.to_lowercase());
+        files.iter().any(|f| f.to_lowercase().strip_prefix(&pre).and_then(|r| r.strip_suffix(".jl"))
+            // (<model>_<scope>_plot.jl is an exported Scope)
+            .is_some_and(|r| !is_generated_suffix(r) && !r.ends_with("_plot")))
+    };
+    (1..).map(|k| if k == 1 { name.to_string() } else {
+        // a model name has at most 24 characters
+        let k = k.to_string();
+        format!("{}{k}", name.chars().take(24 - k.len()).collect::<String>())
+    }).find(|n| !taken(n)).unwrap()
 }
 
 /// The template a new Julia Function block's file starts from: its function with the block's
@@ -7181,10 +7394,14 @@ pub fn scope_meta(out: &SimOut, model: &str, ran: Option<&Diagram>, label: Optio
         model: model.to_string(),
         xml: out.xml.clone(),
         h: out.h,
-        ts: None,
+        ts: out.hw_ts,
         integrator: out.integrator.clone(),
         record: "every step".into(),
-        note: Some("KinetusLab Scopes: the blocks are evaluated at every physics step h".into()),
+        note: Some(if out.hw_ts.is_some() {
+            "KinetusLab Scopes: a run with an Arduino, read and written every Ts; the other blocks are evaluated at every step h"
+        } else {
+            "KinetusLab Scopes: the blocks are evaluated at every physics step h"
+        }.into()),
         diagram: ran.map(|d| to_json(model, d)),
         label: label.map(str::to_string),
         columns: Some("t [s], then each Scope's signals in port order (Scope: signal [unit])".into()),
@@ -7228,26 +7445,39 @@ impl Block {
 /// Undo/redo history (one finished edit = one step; see `builder::History`).
 #[derive(Clone, Debug)]
 pub struct History {
-    undo: Vec<Diagram>,
-    redo: Vec<Diagram>,
+    undo: Vec<(Diagram, u32)>,
+    redo: Vec<(Diagram, u32)>,
     base: Diagram,
+    base_doc: u32,
+    /// which opened model the diagram being edited is: an undo can go back past an Open, and the
+    /// window then needs that model's name and file again
+    pub doc: u32,
 }
 
 impl History {
     pub const LIMIT: usize = 200;
 
     pub fn new(d: &Diagram) -> History {
-        History { undo: vec![], redo: vec![], base: d.clone() }
+        History { undo: vec![], redo: vec![], base: d.clone(), base_doc: 0, doc: 0 }
     }
     /// The last committed state (before this frame's edits).
     pub fn base(&self) -> &Diagram {
         &self.base
     }
+    fn same(&self, d: &Diagram) -> bool {
+        self.doc == self.base_doc && *d == self.base
+    }
+    /// Make `d` (of model `doc`) the current state; returns the one before.
+    fn step(&mut self, d: Diagram, doc: u32) -> (Diagram, u32) {
+        self.doc = doc;
+        (std::mem::replace(&mut self.base, d), std::mem::replace(&mut self.base_doc, doc))
+    }
     pub fn commit(&mut self, d: &Diagram) -> bool {
-        if *d == self.base {
+        if self.same(d) {
             return false;
         }
-        self.undo.push(std::mem::replace(&mut self.base, d.clone()));
+        let before = self.step(d.clone(), self.doc);
+        self.undo.push(before);
         if self.undo.len() > Self::LIMIT {
             self.undo.remove(0);
         }
@@ -7256,24 +7486,26 @@ impl History {
     }
     pub fn undo(&mut self, current: &Diagram) -> Option<Diagram> {
         self.commit(current);
-        let prev = self.undo.pop()?;
-        self.redo.push(std::mem::replace(&mut self.base, prev.clone()));
+        let (prev, doc) = self.undo.pop()?;
+        let after = self.step(prev.clone(), doc);
+        self.redo.push(after);
         Some(prev)
     }
     pub fn redo(&mut self, current: &Diagram) -> Option<Diagram> {
-        if *current != self.base {
+        if !self.same(current) {
             self.commit(current);
             return None;
         }
-        let next = self.redo.pop()?;
-        self.undo.push(std::mem::replace(&mut self.base, next.clone()));
+        let (next, doc) = self.redo.pop()?;
+        let before = self.step(next.clone(), doc);
+        self.undo.push(before);
         Some(next)
     }
     pub fn can_undo(&self, current: &Diagram) -> bool {
-        !self.undo.is_empty() || *current != self.base
+        !self.undo.is_empty() || !self.same(current)
     }
     pub fn can_redo(&self, current: &Diagram) -> bool {
-        !self.redo.is_empty() && *current == self.base
+        !self.redo.is_empty() && self.same(current)
     }
 }
 
@@ -10351,10 +10583,10 @@ pub fn car_lane_change_mpc() -> Diagram {
                    limits; Tube MPC's tightening and feedback factor ρ.",
                   "Lane_position: the path and both cars [m]; Error_and_steering: each car's distance from the path [m] and its \
                    steering [deg]. The 3-D view follows the cars and their cones.",
-                  "On a dry road with no wind (grip 1, wind 0) the two cars drive alike (RMS distance from the path 0.037 m). On the \
+                  "On a dry road with no wind (grip 1, wind 0) the two cars drive alike (RMS distance from the path 0.035 m). On the \
                    wet road both stay within 0.11 m of the path through the lane change. Then the gust: the MPC car drifts 0.12 m off the \
                    path and stays 0.117 m off (its model knows no wind, and MPC has no integral action); tube MPC's feedback −K(x − z) \
-                   halves that (at most 0.064 m, 0.063 m at the end). Over the whole run: RMS 0.078 m (MPC) against 0.049 m (tube MPC). \
+                   halves that (at most 0.064 m, 0.063 m at the end). Over the whole run: RMS 0.077 m (MPC) against 0.047 m (tube MPC). \
                    Both steer at most 6.9°.");
     d.apply_params();
     d
@@ -10387,6 +10619,9 @@ pub struct JuliaProgram {
     pub controller: String,
     /// `<name>.jl`: load both, simulate over the stop time, and plot every Scope as the Scopes window does
     pub script: String,
+    /// the Julia Function blocks (flattened name, inputs, outputs) and the file the controller includes
+    /// for each: the caller copies their code there
+    pub code: Vec<(String, u8, u8, String)>,
 }
 
 /// The diagram as a Julia program named `name` (files `<name>.xml`, `<name>_controller.jl`,
@@ -10400,12 +10635,21 @@ pub fn julia_program(d: &Diagram, name: &str, project: Option<&str>) -> Result<J
     // the Scopes and their signals (names, units, references): a run of two steps tells them
     let mut probe = d.clone();
     probe.stop_time = 2.0 * d.timestep;
-    let scopes = probe.simulate(name).map(|o| o.scopes).unwrap_or_default();
+    // (a model with a Julia Function block does not simulate here: its Scopes as the diagram has them)
+    let scopes = probe.simulate(name).map(|o| o.scopes).unwrap_or_else(|_| probe.empty_scopes());
+    let (flat, _) = d.flatten();
+    let code: Vec<(String, u8, u8, String)> = flat.blocks.iter().filter_map(|b| match b.kind {
+        BKind::JuliaFcn { n_in, n_out } => Some((b.name.clone(), n_in, n_out, julia_fcn_file(name, &b.name))),
+        _ => None,
+    }).collect();
     let mut s = String::new();
     s += &format!("# {name}: a KinetusLab model as Julia code (KinetusLab {}).\n", env!("CARGO_PKG_VERSION"));
     s += "# It runs without the KinetusLab program: only the Julia package KinetusLab.jl, and GLMakie for the plots.\n";
     s += &format!("#   {name}.xml             the mechanism (MuJoCo MJCF), from the diagram's MuJoCo blocks\n");
     s += &format!("#   {name}_controller.jl   the signal blocks (sources, controllers, the Scopes' signals) in Julia\n");
+    for c in &code {
+        s += &format!("#   {}   the code of the Julia Function block {}\n", c.3, c.0);
+    }
     s += &format!("#   {name}.jl              this script: simulate, then plot each Scope as KinetusLab does\n");
     s += "# The run is the same as ▶ Run in KinetusLab: the same physics step, the controller evaluated every step.\n";
     if d.params.iter().any(|p| p.expr.trim().is_empty()) {
@@ -10449,7 +10693,7 @@ pub fn julia_program(d: &Diagram, name: &str, project: Option<&str>) -> Result<J
     s += "## Plots: each Scope in its own window, one axis per unit (as KinetusLab's Scopes window)\n";
     if scopes.is_empty() {
         s += "# (the model has no Scope: plot r.qpos, the joint positions, for example lines(t, r.qpos[1:length(t), 1]))\n";
-        return Ok(JuliaProgram { xml: ph.xml, controller, script: s });
+        return Ok(JuliaProgram { xml: ph.xml, controller, script: s, code });
     }
     s += "using GLMakie\nset_theme!(theme_latexfonts())\nfigs = Dict{String, Figure}()\n";
     for (k, sc) in scopes.iter().enumerate() {
@@ -10498,7 +10742,7 @@ pub fn julia_program(d: &Diagram, name: &str, project: Option<&str>) -> Result<J
     s += "\n## Save the figures as vector PDF next to this script: uncomment\n";
     s += "# (CairoMakie is not in this folder's environment: add it once with  using Pkg; Pkg.add(\"CairoMakie\"))\n";
     s += "# using CairoMakie\n# for (n, f) in figs\n#     save(joinpath(@__DIR__, n * \".pdf\"), f; backend = CairoMakie)\n# end\n";
-    Ok(JuliaProgram { xml: ph.xml, controller, script: s })
+    Ok(JuliaProgram { xml: ph.xml, controller, script: s, code })
 }
 
 /// The Julia environment of an exported folder: the Project.toml and Manifest.toml of the KinetusLab.jl
@@ -12143,7 +12387,7 @@ impl Diagram {
         let nm = 2 * ni + na;
         let n = nm + lb.x0.len();
         // f(x, r) → (ẋ, y, the signal values)
-        let mut f = |x: &[f64], r: f64| -> (Vec<f64>, Vec<f64>, HashMap<PortRef, f64>) {
+        let mut f = |lb: &LinBlocks, x: &[f64], r: f64| -> (Vec<f64>, Vec<f64>, HashMap<PortRef, f64>) {
             let t = match &cl {
                 Some(c) => Some(c.set(&mut d, &x[..ni], &x[ni..2 * ni])),
                 None => {
@@ -12162,7 +12406,7 @@ impl Diagram {
                     val.insert(p.clone(), sensor_read(sd, *a, *c));
                 }
             }
-            let dxb = self.lin_eval(&lb, &x[nm..], &mut val, input.map(|i| (i, v0 + r)));
+            let dxb = self.lin_eval(lb, &x[nm..], &mut val, input.map(|i| (i, v0 + r)));
             for (src, id) in &acts {
                 d.ctrl()[*id] = src.as_ref().and_then(|s| val.get(s).copied()).unwrap_or(0.0);
             }
@@ -12212,7 +12456,7 @@ impl Diagram {
         let ny = outs.len();
         // a pure derivative's filter rests at its input (twice: one PID's input may read another's output)
         for _ in 0..if pure_d.is_empty() { 0 } else { 2 } {
-            let (_, _, v) = f(&x0, 0.0);
+            let (_, _, v) = f(&lb, &x0, 0.0);
             for (k, b) in lb.blocks.iter().enumerate().filter(|(_, b)| pure_d.contains(&b.id)) {
                 if let BKind::Pid { ki, .. } = &b.kind {
                     x0[nm + lb.off[k] + usize::from(*ki != 0.0)] =
@@ -12220,10 +12464,11 @@ impl Diagram {
                 }
             }
         }
-        let (dx0, y_op, val0) = f(&x0, 0.0);
+        let (dx0, y_op, val0) = f(&lb, &x0, 0.0);
         // WP55: a Saturation's input or a PID's unlimited output beyond its limits at the operating
         // point: that block passes no change, so the loop is open there in the linear model
         let mut active_limits = vec![];
+        let mut opened: Vec<(usize, Block)> = vec![];
         for (k, b) in lb.blocks.iter().enumerate() {
             let inp = |p: &str| self.source_of(&PortRef::new(b.id, p)).and_then(|r| val0.get(r).copied()).unwrap_or(0.0);
             let xs = &x0[nm + lb.off[k]..];
@@ -12238,10 +12483,32 @@ impl Diagram {
                 _ => continue,
             };
             let tol = 1e-6 * lo.abs().max(hi.abs()).max(1e-9);
-            if v > hi + tol || v < lo - tol {
-                active_limits.push(b.name.clone());
+            let mut b2 = (*b).clone();
+            if let BKind::Saturation { lo: l, hi: h } | BKind::Pid { lo: l, hi: h, .. } = &mut b2.kind {
+                if v > hi + tol {
+                    active_limits.push(b.name.clone());
+                    *l = hi.next_down(); // stays at the limit, however small the difference step
+                } else if v < lo - tol {
+                    active_limits.push(b.name.clone());
+                    *h = lo.next_up();
+                } else {
+                    // B2: linear inside its limits. Exactly on one (a heater's 0 … 100 % at rest) the central
+                    // difference saw the limit on one side only: half the loop gain
+                    (*l, *h) = (0.0, 0.0);
+                    if v > hi - tol || v < lo + tol {
+                        left_out.push(format!("{} rests exactly on its limit ({}): the linear model is for the side inside the limits; \
+                                               towards the other side the block passes nothing.", b.name,
+                                              crate::core::fmt(if v > hi - tol { hi } else { lo })));
+                    }
+                }
             }
+            opened.push((k, b2));
         }
+        // the blocks as the linear model takes them (a limited block without its limits, or held at one)
+        let lin = LinBlocks {
+            blocks: lb.blocks.iter().enumerate().map(|(k, b)| opened.iter().find(|o| o.0 == k).map_or(*b, |o| &o.1)).collect(),
+            off: lb.off.clone(), tfs: lb.tfs.clone(), owner: lb.owner.clone(), x0: lb.x0.clone(), circ: lb.circ.clone(), coff: lb.coff,
+        };
         let qacc_norm = dx0[ni..2 * ni].iter().map(|v| v * v).sum::<f64>().sqrt();
         // at rest in the run only because friction or an end stop holds it: say so
         if qacc_norm > REST_QACC && cl.is_none() && !full.nonsmooth().is_empty() {
@@ -12271,7 +12538,7 @@ impl Diagram {
             } else {
                 (e, -e)
             };
-            let ((fp, yp, _), (fm, ym, _)) = (f(&xp, rp), f(&xm, rm));
+            let ((fp, yp, _), (fm, ym, _)) = (f(&lin, &xp, rp), f(&lin, &xm, rm));
             for i in 0..n {
                 let v = (fp[i] - fm[i]) / (2.0 * e);
                 if j < n { a[(i, j)] = v } else { bm[(i, 0)] = v }

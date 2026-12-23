@@ -132,7 +132,7 @@ after where it goes (`Hinge_t`); In1 / Out1 only when that name is taken. (Editi
 selected blocks with the wires among them, also into another model or another KinetusLab window, see *Two models at once*; **⇄ Flip** (Ctrl+I) mirrors a block so its
 inputs are on the right, e.g. a feedback gain; number fields take expressions such as `2*pi`, `1/0.5` or
 `9.81*0.3^2` (`+ − * / ^ ( )`, `pi`, `e`, `sqrt exp log log10 abs sin cos tan asin acos atan`, the model parameters and under a mask also its parameters, see below), which stay in the
-field and are saved, and a wrong one is reported with its position.) Every wire that crossed the selection's
+field and are saved, and a wrong one is reported with its position. The coefficient lists of the Transfer Fcn and the MPC blocks take them too, written without spaces: `1 2*z*wn wn^2`.) Every wire that crossed the selection's
 boundary goes through a new port block inside it (one port per outside source: a World that fed two of the blocks
 comes in through one Connection Port): an *Inport* (an input port of the subsystem), an *Outport* (an output port)
 or a *Connection Port* (a frame port), so the subsystem block shows its input, output and frame ports by name (named
@@ -156,7 +156,7 @@ blocks under the mask (*➕ Promote a block field…*, *+ link a field*; a maske
 through its own parameters). The masked block then shows its icon instead of its contents; double-click it for
 *Block Parameters* (also in the side panel), Ctrl+U (*Look under mask*) opens its blocks, and editing a promoted
 field there changes the mask parameter. Before simulation (and on Ungroup) the parameter values are written into
-the promoted fields; a link to a block or field that no longer exists is reported as a warning. **Fields under a
+the promoted fields (a parameter you call `e` or `pi` is used instead of the constant); a link to a block or field that no longer exists is reported as a warning. **Fields under a
 mask can use its parameters** in expressions: look under the mask and type `-L/2` into a Rigid Transform's
 Translation z and `L` into the Solid's length, and changing L in the mask's dialog moves and resizes both (the
 block's dialog lists the names it can use). A field is either promoted or an expression, not both (reported); an
@@ -261,6 +261,9 @@ orange, the Scopes light green, Julia Editor light purple and the floating 3-D v
 without saving* or *Keep Julia Editor open*), the MuJoCo viewers KinetusLab opened, and the Julia processes. Closing
 another window only closes it; Julia Editor's own ✕ asks the same question when a script is unsaved. They can sit on another monitor, and
 each has its own 3-D preview. Every window opens full screen (maximized); sizes are not remembered.
+
+A script open in Julia Editor that another program changes is loaded again; when it was changed in Julia Editor too,
+saving first asks which text to keep.
 
 **Built-in systems:** mass-damper, mass-spring-damper, damped pendulum, two-mass system, cart-pole, **Furuta
 pendulum** (rotary inverted pendulum: a motor turns a horizontal arm, the pendulum swings across its tip; θ = 0
@@ -486,7 +489,8 @@ To set it up by hand:
 How a run works:
 - ▶ Run then runs **in real time** for the stop time. Every Ts it reads the board's inputs, runs the blocks and
   writes the outputs, which the board holds until the next sample. Between samples the time step h steps the
-  mechanics and the other blocks as usual.
+  mechanics and the other blocks as usual. The D term of a PID that follows a board's input is computed
+  once per Ts, so it is right for the sampled signal.
 - The Scopes and the 3-D view follow the run as it goes ("● live from the Arduino"). The status line then says how
   late the samples were.
 - **Safety:** every output is switched off when a run ends, is stopped, or the board stops answering (the run then
@@ -494,7 +498,9 @@ How a run works:
   crashed PC, an unplugged cable). With a sample time Ts longer than that the PC keeps in touch between the samples,
   so the outputs hold.
 - Pins are checked before a run: a PWM on a pin without PWM, or an output or encoder pin that another block also
-  uses, is an error.
+  uses, is an error. So are more than 16 Arduino blocks or more than 2 Encoder blocks, the most the sketch takes.
+- A byte lost on the cable does not end the run: KinetusLab asks the board once more. A board that restarts during a run
+  (its reset button, or a supply voltage that drops when a motor starts) ends it with a message that says so.
 
 Nine examples are in *New ▸ New model or example ▸ Arduino (Connected IO)*:
 - **Blink an LED and read a knob**: the board's LED on D13 blinks at 1 Hz, and A0 is shown in volts. It needs only
@@ -586,9 +592,9 @@ parallel roads with cones, one steered by plain MPC and one by tube MPC, both wi
 x = (y, ẏ, ψ, r), a 0.4 s look-ahead on the path and ±10° steering. MuJoCo moves each car in the road plane (a
 slider along the road at constant speed, a lateral slider, a yaw hinge); linear tyres (axle side force = grip ×
 cornering stiffness × slip angle) are signal blocks under the car's mask. The model parameters *grip* (1 dry, 0.5
-wet) and *wind* (a side gust from t = 9 s, 3 kN) set the scenario: dry and calm, the two cars drive alike (RMS 0.037
-m from the path); wet with the gust, the MPC car is left 0.117 m off the path and tube MPC halves that (RMS 0.078 m
-against 0.049 m). The numbers in the lab cards are checked in `tests/scape.rs`
+wet) and *wind* (a side gust from t = 9 s, 3 kN) set the scenario: dry and calm, the two cars drive alike (RMS 0.035
+m from the path); wet with the gust, the MPC car is left 0.117 m off the path and tube MPC halves that (RMS 0.077 m
+against 0.047 m). The numbers in the lab cards are checked in `tests/scape.rs`
 (`gallery_models_do_what_their_cards_say`), and every model of this window runs the same in Julia
 (`tests/scape_julia.rs`, `every_gallery_model_runs_the_same_in_julia`: the MJCF plant plus the generated Julia
 controller give the same motion and Scope signals, to 1e-6).
@@ -598,7 +604,10 @@ Julia, with 1–8 inputs u1 … un and 1–8 outputs y1 … ym (set in its param
 code, `<model>_<block>.jl` next to the model's `<model>_controller.jl`; a new file starts from a template with those
 ports: `function <block>(t, u, s)` gets the time, the inputs as a vector and a `Dict` for its own state (empty at the
 start of each run), and returns one number or a tuple of m. When the ports change, the parameters say so and offer a
-new template (the old file is kept as `.bak`). KinetusLab's own simulator does not run Julia, so ▶ Run of a model
+new template (the old file is kept as `.bak`). A block in a subsystem has the subsystem's name in front
+(`<model>_Ctl_Fn.jl`), and a block named like a file KinetusLab writes gets `_fcn` (`<model>_Controller_fcn.jl`). The
+code follows its block: rename the block or the model, group it, or *Save as…*, and the file is copied to the new name;
+a new model never takes over the code of an earlier one (it is then named `my_model2`). KinetusLab's own simulator does not run Julia, so ▶ Run of a model
 with this block writes `<model>_run.jl` and runs it in Julia Editor (starting it if needed); the diagram's 3-D view and
 Scopes follow the run live. The generated controller calls the function at every sample Ts.
 
@@ -641,7 +650,7 @@ digits). An MPC sample time that is not a multiple of the step is run at the nea
 The MPC Controller holds an internal model G(s) (numerator/denominator), discretised with a zero-order hold at its
 sample time; every sample it predicts the output over the prediction horizon Np, chooses Nc input moves that
 minimise Q·Σ(ref − ŷ)² + R·ΣΔu² subject to the input limits (a box-constrained QP solved by warm-started coordinate
-descent), applies the first move and holds it until the next sample; the difference between the measured output and
+descent, finished by an active-set solve when that has not settled, so the moves are the optimum), applies the first move and holds it until the next sample; the difference between the measured output and
 the model is treated as a constant output disturbance, so there is no steady-state offset when the model is not
 exact. Its inputs are *ref* and the measured output *mo*. The generated Julia controller does the same arithmetic,
 so Julia and ▶ Run agree.
@@ -773,7 +782,8 @@ selected its dialog gets the height of the right panel (with a scrollbar) and th
 selected the preview opens again. The Name fields are as wide as their text (at least 16 characters).
 
 The **problem list** reports the signal blocks' problems (algebraic loop, unconnected inputs, bad parameters) first
-and independently of the mechanics, then the mechanics' (a floating Solid and an algebraic loop are both listed).
+and independently of the mechanics (an algebraic loop needs a block with a state in it: an Integrator, a Transfer Fcn with
+more poles than zeros, or a PID with Ki only), then the mechanics' (a floating Solid and an algebraic loop are both listed).
 
 Labs: Lab 1a cruise control open loop (gain 100, hill at 40 s), Lab 1b cruise control with proportional feedback
 (Kp 500), Lab 2 first-order vehicle model (MuJoCo vs 1/(ms+b)), Lab 3 motor position PID (90° step, gains to tune),
@@ -819,7 +829,7 @@ system list* keeps it; *File ▸ Open the MJCF in the Model Editor* opens the ge
 code…** writes the whole model as Julia that runs without KinetusLab, in a folder `<name>_julia` inside the folder
 you choose, and opens it in Julia Editor: `<name>.xml` (the mechanism, MuJoCo MJCF), `<name>_controller.jl` (the
 signal blocks; the model parameters are its keywords, `make(p, Ts; k = 20)`, and `<name>.jl` lists them in
-`params = (…)` to edit) and `<name>.jl`, which loads both with KinetusLab.jl, simulates over
+`params = (…)` to edit), the code file of each Julia Function block, and `<name>.jl`, which loads both with KinetusLab.jl, simulates over
 the stop time with the same physics step and plots every Scope in its own GLMakie window (one axis per unit; saving
 them as PDF is one uncommented block). Its Scope signals match ▶ Run exactly (`exported_julia_program_runs_and_matches`
 in `tests/scape_julia.rs`). With other parameter values, `make` sets the signal-block fields that use them (written
@@ -834,7 +844,9 @@ version other than the Manifest's `julia_version`, `Pkg.resolve()` instead). *�
 model it asks where, as *Save as…*, Ctrl+Shift+S) and writes a `.kinetus` file; a changed model shows "•" on its
 tab and on *💾 Save •*. Opening another model, an example or a lab, or quitting, first asks *Save changes?* (Save,
 Don't save, Cancel). A changed model is also autosaved every 2 minutes to `%APPDATA%\KinetusLab\autosave` (never over
-your file); if KinetusLab did not close properly, the next start offers to recover it.
+your file); if KinetusLab did not close properly, the next start offers to recover it (*Later*, or Esc, keeps the copies
+and asks again at the next start). Opening another model stops a run in progress, also on an Arduino. Ctrl+Z can go back
+to the model opened before, with its own name and file.
 
 **Two models at once.** *File ▸ Open in new window…* (Ctrl+Shift+O) opens a second model in a KinetusLab window of its
 own, and *File ▸ New model in new window* (Ctrl+Shift+N) starts a new one, e.g. to build a model from parts of an old one:
@@ -878,7 +890,8 @@ the side panel lists them (click a name to edit that block) with *Group into sub
 ### Model Editor (own window)
 
 MJCF editor with syntax colouring and line numbers; the line a compile error points at is tinted red. Compile and
-preview, then *Add to system list* to analyse the model in the Analysis window. A file opened here takes the name in
+preview, then *Add to system list* to analyse the model in the Analysis window (a diagram saved under the same name is
+kept as `<name>.kinetus.bak`). A file opened here takes the name in
 `<mujoco model="…">`. When the XML does not compile, the preview is cleared and the error comes first in plain
 words for the common mistakes (a moving body without mass, a tag not closed, a misspelt attribute or element, a bad
 keyword or number, a repeated name, an actuator on a missing joint, a missing mesh file, unphysical inertia, a zero
@@ -982,9 +995,11 @@ take it as the measured output). They act without contacts. Linearisation leaves
 Julia's `linearize` print "Coulomb friction, joint limits and actuator force limits are not in the linear model."
 (only the parts the model has). The whole-diagram linear model leaves them out too. It is taken where the diagram
 rests with its sources held: at the joints' initial positions when nothing moves, else where it settles; a diagram
-that never settles is taken with every joint at 0, and the page says so. A PID with N = 0 gets a filter N = 2/h there. The new fields are left out of the file when not used, so older files read and
+that never settles is taken with every joint at 0, and the page says so. A PID with N = 0 gets a filter N = 2/h there. A PID or Saturation that rests exactly on a limit (a heater's 0 … 100 %)
+is taken without it: the linear model is for the side inside the limits, and the page says so. The new fields are left out of the file when not used, so older files read and
 write back unchanged. A run ends at the last step with t ≤ stop time + h/2 (stop 5 s at
-h = 0.3 s ends at 5.1 s). The *PID Controller* block differentiates the error (D on error, Simulink's form:
+h = 0.3 s ends at 5.1 s) and has at most 2 million steps h (2000 s at h = 1 ms); a warning says when it ends before
+the stop time. The *PID Controller* block differentiates the error (D on error, Simulink's form:
 a reference step kicks u); KinetusLab.jl's `PID` differentiates the measurement by default. A model of signal blocks
 only (Step → Transfer Fcn → Scope) runs without a World Frame. An algebraic loop is reported with the blocks on
 the loop outlined in red (click the message to select them). The Sine Wave block takes f in Hz and the phase in
@@ -1030,7 +1045,7 @@ N, N·m, and V for an actuator named *voltage*; a Constant, Step, Sine or Gain b
 that labels the Scopes' y axis, e.g. [mph] in Lab 1a). In the Scopes a reference (a Step or Constant source, or a
 block named …reference, …setpoint or …target) is dashed in the reference colour, as on the Analysis window's pages,
 and the measured signals are solid; a Scope whose signals have different units draws one plot per unit, stacked,
-with one time axis and cursor (the y label is the signal and unit, or the unit when a plot has several signals);
+with one time axis and cursor (y limits set in *Edit plot* count only when *to* is above *from*; the y label is the signal and unit, or the unit when a plot has several signals);
 the time axis ends on a labelled stop time, and the cursor's time is written
 at the plot edge away from the legend. **Numbers** follow one rule everywhere (`core::fmt_num`): 4 significant
 digits, a true minus sign (−26), no space before ° (60°), and ×10ⁿ below 10⁻³ or from 10⁶ on (2×10⁻⁵,
@@ -1057,7 +1072,7 @@ across every plot that you drag along time (the pointer turns into ↔ over it);
 where the cursor crosses it, and a table under each Scope lists t and every signal's value [unit]. *Two (Δ)* adds a
 second, dashed cursor and the differences Δt (with 1/Δt in Hz) and Δy: read a period, a rise time or an overshoot.
 
-**Edit and export a Scope's plot.** *✎ Edit plot…* beside each Scope's name (also *File ▸ Scope plot: <name>* in
+**Edit and export a Scope's plot.** *✎ Edit plot…* and *💾 Export plot ▾* are the two blue buttons beside each Scope's name. *Edit plot* (also *File ▸ Scope plot: <name>* in
 the Scopes window and in KinetusLab) sets its title, the time-axis label, each
 plot's y label and fixed y limits, the line width, grid and legend place, and each signal's name in the legend, line
 style (solid, dashed, dotted or dash-dot, as MATLAB's `-`, `--`, `:`, `-.`), line width (its own, or the plot's) and
@@ -1149,7 +1164,7 @@ Ctrl+R history (kept between starts), the `?` help, `]` package and `;` shell mo
 progress bars. Shift+Enter starts a new line, Ctrl+C stops the running code (or copies, when text is selected),
 Ctrl+V pastes (code copied from a REPL loses its `julia>` prompts), `clc` clears. **▶ Run** (F5) saves and runs the file, *▾ ▸ Run section* (Ctrl+Enter; the drop-down beside ▶ Run) runs the `##` section the
 cursor is in (line numbers in errors stay right), *▾ ▸ Run selection / line* (F9) runs the selection or the current
-line. Errors show in red with the student's own stack frames; **■ Stop** sends Ctrl+C (the
+line; code that is not complete (F9 on `for i in 1:3`) is not run, and the Command Window says so. Errors show in red with the student's own stack frames; **■ Stop** sends Ctrl+C (the
 variables stay); pressed again it restarts Julia (the workspace is cleared), for code that does not stop.
 `using KinetusLab` is loaded before the first prompt. ControlSystemsBase and GLMakie then load on Julia's second
 thread, and a first figure is compiled, while you work (about 20 s; the status bar shows the step). Code that needs
@@ -1299,14 +1314,15 @@ log/exp, polynomial roots, `ss2tf` and the TeX parser (every built-in equation m
 - one read and one write per sample, and the outputs switched off at the end;
 - the pin checks, and that analyses and the Julia export refuse such models;
 - a board that stops answering mid-run;
+- the limits of 16 blocks and 2 encoders (`tests/results.rs`);
 - Arduino blocks inside a subsystem, the live buffer and the file round trip;
 - real-time pacing, and rounding Ts to a multiple of h.
 - the two Arduino examples do what their cards say (the LED blinks at 1 Hz; the motor reaches 15 rad/s with about
   5 % overshoot and a duty near 128);
 - the motor block's volts both ways, the motion sensor's units, the Mega's pins and the MinSeg examples.
 
-The unit tests in `src/arduino.rs` cover the framing (noise, false starts and bad checksums) and the output limits.
-`tests/scape_julia.rs` runs fifteen Builder models (PID, MPC, LQR, relay and lead-lag loops, examples and labs, the
+The unit tests in `src/arduino.rs` cover the framing (noise, false starts and bad checksums), a lost byte, a board that restarts, and the output limits.
+`tests/scape_julia.rs` runs the Builder models (PID, MPC, LQR, relay and lead-lag loops, examples and labs, the
 rotary pendulum and the ball and beam) in KinetusLab.jl with the generated controller and checks that the motion and
 every Scope signal equal KinetusLab's own run (skipped without Julia). The tests in `tests/scape.rs` check the
 KinetusLab: the LQR design equals ControlSystemsBase's `lqr` (to 1e-6) and names what is miswired, the MPC model

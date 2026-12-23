@@ -322,3 +322,30 @@ fn code_sent_at_once_runs() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// C6: F9 on the first line of a block (not complete) is not run and says why; Julia stays ready and keeps
+/// its variables.
+#[test]
+fn incomplete_code_does_not_hang() {
+    let Some((mut r, dir)) = rig("incomplete") else { return };
+    r.send("PUT 1\tkept = 41");
+    r.until("IDLE", 30, |r| r.ctrl.iter().any(|l| l == "IDLE ok"));
+    for (i, code) in ["for i in 1:3", "function f(x)", "A = [1 2;", "x = \\\"abc"].iter().enumerate() {
+        r.ctrl.clear();
+        r.send(&format!("PUT {}\t{code}", i + 2));
+        let id = format!("DONE {} err", i + 2);
+        r.until("a reason", 20, |r| r.ctrl.iter().any(|l| l.starts_with(&id) && l.contains("not complete")));
+        assert!(!r.ctrl.iter().any(|l| l.starts_with("SET") || l.starts_with("BUSY")), "{:?}", r.ctrl);
+    }
+    r.until("the message", 20, |r| r.screen().contains("Not run: this code is not complete"));
+    r.ctrl.clear();
+    r.send("PUT 9\tprintln(kept + 1)");
+    r.until("IDLE", 30, |r| r.ctrl.iter().any(|l| l == "IDLE ok"));
+    r.until("value", 20, |r| r.screen().contains("\n42"));
+    // code that is wrong, not incomplete, still runs and gives Julia's own error
+    r.ctrl.clear();
+    r.send("PUT 10\t1 +* 2");
+    r.until("an error", 30, |r| r.ctrl.iter().any(|l| l.starts_with("IDLE err")));
+    drop(r);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -2288,11 +2288,12 @@ fn gallery_models_do_what_their_cards_say() {
         (rms(&e1), rms(&e2), mx(&e1[..g9]), mx(&e2[..g9]), mx(&e1[g9..]), mx(&e2[g9..]), last(&e1), last(&e2), mx(&s1).max(mx(&s2)))
     };
     let (r1, r2, ..) = car(1.0, 0.0);
-    assert!((r1 - 0.037).abs() < 0.002 && (r2 - 0.037).abs() < 0.002);
+    // (the MPC's exact optimum; coordinate descent run until it settles gives the same to 8 digits)
+    assert!((r1 - 0.0353).abs() < 5e-4 && (r2 - 0.0351).abs() < 5e-4);
     let (r1, r2, b1, b2, a1, a2, z1, z2, st) = car(0.5, 3000.0);
-    assert!((r1 - 0.078).abs() < 0.002 && (r2 - 0.049).abs() < 0.002 && b1 < 0.11 && b2 < 0.11);
+    assert!((r1 - 0.0774).abs() < 5e-4 && (r2 - 0.0475).abs() < 5e-4 && b1 < 0.11 && b2 < 0.11);
     assert!((a1 - 0.12).abs() < 0.005 && (a2 - 0.064).abs() < 0.002 && (z1 - 0.117).abs() < 0.002 && (z2 - 0.063).abs() < 0.002);
-    assert!(st < 6.9 && st > 6.5);
+    assert!((st - 6.937).abs() < 0.01);
     for (sec, name, d) in scape::gallery() {
         let filled = d.card.as_ref().is_some_and(|c| !c.expect.contains("@CHECK@"));
         assert!(filled || !(sec.starts_with("Control") || sec.starts_with("Process")), "{name}: card not filled");

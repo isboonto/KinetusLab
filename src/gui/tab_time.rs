@@ -320,7 +320,7 @@ impl TimeTab {
                     let (num, den) = linalg::ss2tf_min(&th.a, &b, &c, 0.0);
                     it.push(Item::P(format!("Transfer function from ${}$ to ${}$:",
                         tex::symbol(&p.inputs.get(self.io.i_in).cloned().unwrap_or_default()), tex::symbol(&r.out_name))));
-                    it.push(tf_item("G(s)", &linalg::clean_num(&num), &den));
+                    it.push(tf_item("G(s)", &linalg::clean_num(&num, &den), &den));
                 }
             }
         } else {

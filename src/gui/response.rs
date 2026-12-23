@@ -191,12 +191,20 @@ impl DiagramResponse {
     /// Keep up with the KinetusLab diagram. True when the page can analyse it (a diagram with a
     /// source block and a Scope signal, shown in the Analysis window).
     pub fn available(&mut self, shared: &Shared) -> bool {
-        let reg = &shared.registry;
-        if shared.model.sel != SysSel::Builder {
+        self.follow(&shared.registry, &shared.model.sel)
+    }
+
+    fn follow(&mut self, reg: &super::common::Registry, sel: &SysSel) -> bool {
+        if *sel != SysSel::Builder {
             return false;
         }
         if reg.live_diagram_version != self.seen {
             self.seen = reg.live_diagram_version;
+            // the measured points (and a sweep still running) belong to the diagram before
+            if let Some(j) = self.bode.job.take() {
+                j.cancel.store(true, Ordering::Relaxed);
+            }
+            self.bode.sweeps.clear();
             self.setup = reg.live_diagram.as_ref().zip(reg.live.as_ref()).map(|(d, (name, _))| {
                 let flat = d.flat();
                 let (_, names) = d.flat_names();
@@ -866,7 +874,7 @@ impl DiagramResponse {
     /// The measured points of input `input` to output `k`: (ω, gain, phase [deg]).
     fn measured(&self, input: &str, k: usize) -> Vec<(f64, f64, f64)> {
         self.bode.sweeps.iter().filter(|s| s.input == input).flat_map(|s| &s.points)
-            .filter_map(|p| p.res.as_ref().ok().map(|v| (p.w, v[k].0, v[k].1))).collect()
+            .filter_map(|p| p.res.as_ref().ok().and_then(|v| v.get(k)).map(|v| (p.w, v.0, v.1))).collect()
     }
 
     /// The σ curves of the ticked inputs × outputs: the linear model's (ω, σ1 … σmin in dB) and the
@@ -875,7 +883,7 @@ impl DiagramResponse {
         let shown = self.shown();
         let on = self.on();
         let lins = self.lins();
-        let lin = (lins.len() == on.len() && !shown.is_empty()).then(|| {
+        let lin = (lins.len() == on.len() && !on.is_empty() && !shown.is_empty()).then(|| {
             let ws = logspace(self.bode.lo, self.bode.hi, 300);
             let mut sv: Vec<Vec<f64>> = vec![vec![]; shown.len().min(on.len())];
             for &w in &ws {
@@ -891,7 +899,7 @@ impl DiagramResponse {
         });
         // measured: every entry of G at a frequency
         let mut meas = vec![];
-        if self.bode.sweeps.len() == on.len() && !on.is_empty() {
+        if self.bode.sweeps.len() == on.len() && !on.is_empty() && !shown.is_empty() {
             let nw = self.bode.sweeps[0].points.len();
             for i in 0..nw {
                 let w = self.bode.sweeps[0].points[i].w;
@@ -899,7 +907,7 @@ impl DiagramResponse {
                 let mut ok = true;
                 for (c, inp) in on.iter().enumerate() {
                     match self.bode.sweeps.iter().find(|s| s.input == inp.name).and_then(|s| s.points.get(i)).map(|p| &p.res) {
-                        Some(Ok(v)) => {
+                        Some(Ok(v)) if shown.iter().all(|&k| k < v.len()) => {
                             for (r, &k) in shown.iter().enumerate() {
                                 g[(r, c)] = Complex64::from_polar(v[k].0, v[k].1.to_radians());
                             }
@@ -1187,6 +1195,9 @@ impl DiagramResponse {
         if legend {
             p = p.legend(plot_legend());
         }
+        if let Some((_, g, ph)) = &curve {
+            p = p.pad_bode(if mag { g } else { ph });
+        }
         p = if mag { p.axes_y().y_axis_label("|G| [dB]") } else { p.phase_axis().x_axis_label("ω [rad/s]").y_axis_label("∠G [deg]") };
         p.show(ui, |pu| {
             if let Some((w, g, ph)) = &curve {
@@ -1220,6 +1231,9 @@ impl DiagramResponse {
         let mut p = Plot::new(("resp_cell", rc.0, rc.1)).height(h).width(w)
             .link_axis("resp_bode", [true, false]).link_cursor("resp_bode", [true, false])
             .x_grid_spacer(log_marks).x_axis_formatter(log_fmt);
+        if let Some((_, g, ph)) = &curve {
+            p = p.pad_bode(if mag { g } else { ph });
+        }
         p = if mag { p.axes_y() } else { p.phase_axis() };
         if edge.1 {
             let u = if unit.is_empty() { String::new() } else { format!(" [{unit}]") };
@@ -1245,6 +1259,9 @@ impl DiagramResponse {
             .axes_y().x_axis_label("ω [rad/s]").y_axis_label("σ(G(jω)) [dB]");
         if let Some(w) = w {
             p = p.width(w);
+        }
+        if let Some((_, sv)) = &lin {
+            p = p.pad_bode(&sv.concat());
         }
         p.show(ui, |pu| {
             if let Some((ws, sv)) = &lin {
@@ -1439,4 +1456,82 @@ fn round125(x: f64, up: bool) -> f64 {
 /// A phase [deg] moved by whole turns to lie within 180° of `near`.
 fn near_deg(ph: f64, near: f64) -> f64 {
     ph - 360.0 * ((ph - near) / 360.0).round()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scape::{BKind, Diagram, PortRef, Wire};
+
+    /// Step → `outs` lags → Scope.
+    fn model(outs: usize) -> Diagram {
+        let mut d = Diagram { stop_time: 1.0, ..Default::default() };
+        let r = d.add_named("Ref", BKind::Step { t0: 0.1, y0: 0.0, y1: 1.0 }, [0.0, 0.0]);
+        let sc = d.add_named("Scope", BKind::Scope { n: outs as u8 }, [400.0, 0.0]);
+        for k in 0..outs {
+            let g = d.add_named(&format!("Lag{k}"), BKind::TransferFcn { num: vec![1.0], den: vec![0.2, 1.0 + k as f64] }, [200.0, 100.0 * k as f32]);
+            d.wires.push(Wire::new(PortRef::new(r, "y"), PortRef::new(g, "u")));
+            d.wires.push(Wire::new(PortRef::new(g, "y"), PortRef::new(sc, &format!("in{}", k + 1))));
+        }
+        d
+    }
+
+    /// The page after the diagram changed to `d`, as `available` sees it.
+    fn show(r: &mut DiagramResponse, reg: &mut Registry, model: &mut SharedModel, d: &Diagram) {
+        reg.live = Some(("m".into(), String::new()));
+        reg.live_diagram = Some(d.clone());
+        reg.live_diagram_version += 1;
+        model.sel = SysSel::Builder;
+        r.follow(reg, &model.sel);
+    }
+
+    /// Adding a Scope signal after a sweep, and ticking no input at all: no crash (A8, A9).
+    #[test]
+    fn bode_after_a_change_of_the_diagram() {
+        let mut reg = Registry::new(std::env::temp_dir());
+        let mut model_ = SharedModel::new();
+        let mut r = DiagramResponse::new();
+        show(&mut r, &mut reg, &mut model_, &model(1));
+        r.view = View::Bode;
+        r.ensure_lin();
+        (r.bode.n, r.bode.settle) = (3, 1.0);
+        r.start_bode();
+        let sw = r.bode.job.as_ref().unwrap().rx.recv().unwrap();
+        r.bode.job = None;
+        r.bode.sweeps = sw;
+        assert_eq!(r.bode.sweeps[0].points.len(), 3);
+        r.start_bode();
+        let cancel = r.bode.job.as_ref().unwrap().cancel.clone();
+        show(&mut r, &mut reg, &mut model_, &model(2));
+        assert!(r.bode.sweeps.is_empty() && r.bode.job.is_none() && cancel.load(Ordering::Relaxed), "the points were the old diagram's");
+        r.ensure_lin();
+        r.outputs = r.setup.as_ref().unwrap().outputs.iter().map(|o| o.0.clone()).collect();
+        assert_eq!(r.shown().len(), 2);
+        assert!(!r.bode_summary().is_empty());
+        r.ins.iter_mut().for_each(|i| i.on = false);
+        let (lin, meas) = r.sigma();
+        assert!(lin.is_none() && meas.is_empty());
+        r.bode_summary();
+    }
+
+    /// Gains only: no states, a flat response (A2).
+    #[test]
+    fn a_model_without_states_has_a_response() {
+        let mut d = Diagram { stop_time: 1.0, ..Default::default() };
+        let r = d.add_named("R", BKind::Step { t0: 0.0, y0: 0.0, y1: 1.0 }, [0.0, 0.0]);
+        let g = d.add_named("K", BKind::Gain { k: 3.0 }, [1.0, 0.0]);
+        let s = d.add_named("Sc", BKind::Scope { n: 1 }, [2.0, 0.0]);
+        d.wires.push(Wire::new(PortRef::new(r, "y"), PortRef::new(g, "u")));
+        d.wires.push(Wire::new(PortRef::new(g, "y"), PortRef::new(s, "in1")));
+        let l = d.linear_loop("m", r, &d.scope_signals().into_iter().map(|x| x.0).collect::<Vec<_>>()).unwrap();
+        assert_eq!(l.a.nrows(), 0);
+        assert!((l.freq(10.0)[0].norm() - 3.0).abs() < 1e-6 && l.poles().is_empty());
+        let mut reg = Registry::new(std::env::temp_dir());
+        let mut p = DiagramResponse::new();
+        show(&mut p, &mut reg, &mut SharedModel::new(), &d);
+        p.ensure_lin();
+        p.bode_summary();
+        let (_, g, ph) = p.lin_curve("R", 0).unwrap();
+        assert!(g.iter().all(|v| (v - 20.0 * 3f64.log10()).abs() < 1e-4) && ph.iter().all(|v| v.abs() < 1e-6));
+    }
 }

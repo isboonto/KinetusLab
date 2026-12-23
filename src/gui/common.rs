@@ -34,6 +34,23 @@ struct IndexEntry {
     base_dir: Option<String>,
 }
 
+/// Rename `f` to `f.bak` (`f.bak2`, … when that exists): out of the way, not lost.
+pub fn set_aside(f: &std::path::Path) -> std::io::Result<PathBuf> {
+    let name = f.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let to = (1..).map(|k| f.with_file_name(if k == 1 { format!("{name}.bak") } else { format!("{name}.bak{k}") }))
+        .find(|p| !p.exists()).unwrap();
+    std::fs::rename(f, &to)?;
+    Ok(to)
+}
+
+/// " · its diagram is kept as x.kinetus.bak", or nothing.
+pub fn kept_text(kept: &[PathBuf]) -> String {
+    if kept.is_empty() {
+        return String::new();
+    }
+    format!(" · the diagram saved under that name is kept as {}", kept.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "))
+}
+
 pub struct Registry {
     pub dir: PathBuf,
     pub entries: Vec<CustomModel>,
@@ -120,19 +137,29 @@ impl Registry {
         let _ = std::fs::write(self.dir.join("index.json"), serde_json::to_string_pretty(&idx).unwrap());
     }
 
-    pub fn add(&mut self, name: &str, xml: &str, base_dir: Option<PathBuf>) -> std::io::Result<()> {
+    /// Store a model written by hand. A diagram saved under that name no longer describes it: it is
+    /// set aside as `<name>.kinetus.bak`, never deleted. Returns the diagrams set aside.
+    pub fn add(&mut self, name: &str, xml: &str, base_dir: Option<PathBuf>) -> std::io::Result<Vec<PathBuf>> {
         std::fs::create_dir_all(&self.dir)?;
+        let kept = self.set_diagrams_aside(name)?;
         std::fs::write(self.dir.join(format!("{name}.xml")), xml)?;
-        // a hand-edited model is no longer described by a builder design or diagram
-        let _ = std::fs::remove_file(self.dir.join(format!("{name}.design.json")));
-        for suffix in [crate::scape::FILE_SUFFIX, crate::scape::OLD_SUFFIX] {
-            let _ = std::fs::remove_file(self.dir.join(format!("{name}{suffix}")));
-        }
         self.entries.retain(|e| e.name != name);
         self.entries.push(CustomModel { name: name.into(), xml: xml.into(), base_dir, design: None });
         self.save_index();
         self.version += 1;
-        Ok(())
+        Ok(kept)
+    }
+
+    /// Rename the saved diagrams and designs of `name` to `….bak` (`….bak2`, … when there is one).
+    fn set_diagrams_aside(&self, name: &str) -> std::io::Result<Vec<PathBuf>> {
+        let mut kept = vec![];
+        for suffix in [crate::scape::FILE_SUFFIX, crate::scape::OLD_SUFFIX, ".design.json"] {
+            let f = self.dir.join(format!("{name}{suffix}"));
+            if f.is_file() {
+                kept.push(set_aside(&f)?);
+            }
+        }
+        Ok(kept)
     }
 
     /// Store a System Builder design: the generated MJCF plus the design itself.
@@ -149,15 +176,15 @@ impl Registry {
         Ok(())
     }
 
-    pub fn remove(&mut self, name: &str) {
+    /// Take `name` off the list. A diagram saved under that name is set aside, not deleted; returns
+    /// the files set aside.
+    pub fn remove(&mut self, name: &str) -> std::io::Result<Vec<PathBuf>> {
+        let kept = self.set_diagrams_aside(name)?;
         self.entries.retain(|e| e.name != name);
         let _ = std::fs::remove_file(self.dir.join(format!("{name}.xml")));
-        let _ = std::fs::remove_file(self.dir.join(format!("{name}.design.json")));
-        for suffix in [crate::scape::FILE_SUFFIX, crate::scape::OLD_SUFFIX] {
-            let _ = std::fs::remove_file(self.dir.join(format!("{name}{suffix}")));
-        }
         self.save_index();
         self.version += 1;
+        Ok(kept)
     }
 
     /// A model for this run only (shown by Julia with `show_model!`): listed, not stored.
@@ -414,7 +441,7 @@ pub fn math_model_items(p: &Plant) -> Vec<Item> {
                     let c = nalgebra::DVector::from_column_slice(crow);
                     let (num, den) = crate::linalg::ss2tf_min(&th.a, &b, &c, 0.0);
                     it.push(tf_head(o));
-                    it.push(tf_item("G(s)", &crate::linalg::clean_num(&num), &den));
+                    it.push(tf_item("G(s)", &crate::linalg::clean_num(&num, &den), &den));
                 }
             }
         }
@@ -465,7 +492,7 @@ pub fn math_model_items(p: &Plant) -> Vec<Item> {
         let io = p.output_index(o).unwrap_or(0);
         let (num, den) = lin.tf_min(i_in, io);
         it.push(tf_head(o));
-        it.push(tf_item("G(s)", &crate::linalg::clean_num(&num), &den));
+        it.push(tf_item("G(s)", &crate::linalg::clean_num(&num, &den), &den));
     }
     it.push(Item::P("Poles (eigenvalues of $\\mathbf{A}$):".into()));
     it.push(poles_table(&lin.poles()));
@@ -1451,7 +1478,9 @@ fn nice_marks_hit(input: GridInput, px: f64, family: &[f64], hit: &[f64]) -> Vec
     let (lo, hi) = input.bounds;
     let mut out = vec![];
     for (step, keep_major) in [(major, true), (minor, false)] {
-        if (hi - lo) / step > 2000.0 {
+        // (a step lost in the rounding of the values, on a curve that is flat but for noise: k + 1 would
+        // be k, for ever)
+        if (hi - lo) / step > 2000.0 || step < 1e-12 * lo.abs().max(hi.abs()) {
             continue;
         }
         let mut k = (lo / step).ceil();
@@ -1517,6 +1546,8 @@ pub trait PlotAxes: Sized {
     /// A constant signal gets a ±10 % (±1 when it is 0) band instead of a collapsed axis, and the
     /// y ticks land on the data's extremes when a readable step allows it (call after `axes`).
     fn pad_flat(self, ys: &[&[f64]]) -> Self;
+    /// A Bode plot: a curve flat to 0.01 dB (or degrees) is drawn in a band of ±1, not in its noise.
+    fn pad_bode(self, y: &[f64]) -> Self;
 }
 
 const LIN: [f64; 0] = [];
@@ -1546,6 +1577,10 @@ impl PlotAxes for Plot<'_> {
     }
     fn phase_axis(self) -> Self {
         y_hints(self).y_grid_spacer(|i| nice_marks(i, Y_TICK_PX, &DEG)).y_axis_formatter(deg_fmt).y_axis_min_width(Y_AXIS_W)
+    }
+    fn pad_bode(self, y: &[f64]) -> Self {
+        let (lo, hi) = y.iter().filter(|v| v.is_finite()).fold((f64::INFINITY, f64::NEG_INFINITY), |a, v| (a.0.min(*v), a.1.max(*v)));
+        if hi - lo < 0.01 { self.include_y(lo - 1.0).include_y(hi + 1.0) } else { self }
     }
     fn pad_flat(self, ys: &[&[f64]]) -> Self {
         // ticks that land on the data's extremes when a readable step allows it
@@ -2011,6 +2046,14 @@ pub fn toolbar_style(ui: &mut Ui) {
     s.spacing.item_spacing.x = s.spacing.item_spacing.x.max(7.0);
 }
 
+/// A Scope's *Edit plot* and *Export plot* buttons: as large as the toolbar's, bold, outlined and tinted in
+/// the title blue, so they are found at once beside the plot (user note 2026-12-23).
+pub fn plot_button(text: &str) -> egui::Button<'static> {
+    let c = super::theme::pal().heading;
+    egui::Button::new(RichText::new(text).strong().size(15.0).color(c)).fill(c.gamma_multiply(0.12))
+        .stroke(egui::Stroke::new(1.5, c)).min_size(vec2(0.0, 30.0))
+}
+
 pub fn run_button(ui: &mut Ui, tip: &str) -> bool {
     // the same green primary button as KinetusLab's ▶ Run (audit 2026-12-11 #10)
     let fill = super::theme::pal().ok;
@@ -2170,11 +2213,67 @@ pub fn parse_time(t: &str) -> Option<f64> {
 /// A DragValue for a time in seconds, shown with [`fmt_time`] and typed as "2 ms" or "0.5 s".
 pub fn time_drag(v: &mut f64) -> egui::DragValue<'_> {
     let speed = (v.abs() * 0.01).max(1e-5);
-    egui::DragValue::new(v).speed(speed).custom_formatter(|x, _| fmt_time(x)).custom_parser(parse_time)
+    exact(egui::DragValue::new(v).speed(speed), |x, _| fmt_time(x), parse_time)
+}
+
+/// The text of a number field: the decimals the field asks for, or 6 significant digits when those
+/// would lose the value (4.7e-6 F, not 0.00000 F).
+pub fn num_text(x: f64, decimals: std::ops::RangeInclusive<usize>) -> String {
+    let t = egui::emath::format_with_decimals_in_range(x, decimals);
+    let shown = parse_num(&t).unwrap_or(f64::NAN);
+    if !x.is_finite() || (shown - x).abs() <= 2e-5 * x.abs() {
+        return t;
+    }
+    let trim = |s: &str| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s.to_string() };
+    if (1e-3..1e6).contains(&x.abs()) {
+        let d = (5 - x.abs().log10().floor() as i32).max(0) as usize;
+        trim(&format!("{x:.d$}"))
+    } else {
+        let s = format!("{x:.5e}");
+        let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
+        format!("{}e{e}", trim(m))
+    }
+}
+
+/// A plain number as typed ("−" is a minus sign too).
+pub fn parse_num(t: &str) -> Option<f64> {
+    t.chars().filter(|c| !c.is_whitespace()).map(|c| if c == '−' { '-' } else { c }).collect::<String>().parse().ok()
+}
+
+/// A number field that never changes a value just by being clicked: egui reads the text shown back
+/// when the field is left, and that text is rounded. Unchanged text gives the value itself.
+pub fn exact<'a>(dv: egui::DragValue<'a>, show: impl 'a + Fn(f64, std::ops::RangeInclusive<usize>) -> String,
+                 parse: impl 'a + Fn(&str) -> Option<f64>) -> egui::DragValue<'a> {
+    let shown = std::rc::Rc::new(std::cell::RefCell::new((String::new(), f64::NAN)));
+    let s2 = shown.clone();
+    dv.custom_formatter(move |x, r| {
+        let t = show(x, r);
+        *shown.borrow_mut() = (t.clone(), x);
+        t
+    }).custom_parser(move |t| {
+        let (text, x) = &*s2.borrow();
+        if t == text { Some(*x) } else { parse(t) }
+    })
+}
+
+/// [`exact`] for a plain number.
+pub fn exact_num(dv: egui::DragValue<'_>) -> egui::DragValue<'_> {
+    exact(dv, num_text, parse_num)
 }
 
 #[cfg(test)]
 mod fmt_tests {
+    /// A curve that is flat but for rounding noise (a pure gain's Bode plot) must not hang the ticks.
+    #[test]
+    fn ticks_of_a_flat_curve() {
+        for (v, d) in [(9.542425094, 1e-15), (9.542425094, 1e-11), (1e9, 1e-7), (0.0, 1e-300), (3.0, 0.0)] {
+            for fam in [&super::LIN[..], &super::DEG[..]] {
+                let m = super::nice_marks(egui_plot::GridInput { bounds: (v - d, v + d), base_step_size: 2.0 * d / 60.0 }, 40.0, fam);
+                assert!(m.len() <= 4002, "{v} ± {d}: {} ticks", m.len());
+            }
+        }
+    }
+
     #[test]
     fn fmt_time_formats() {
         assert_eq!(super::fmt_time(0.001), "1.00 ms");
@@ -2192,7 +2291,7 @@ mod fmt_tests {
 /// Labelled numeric entry in a two-column grid row.
 pub fn num_row(ui: &mut Ui, label: &str, v: &mut f64, speed: f64, range: std::ops::RangeInclusive<f64>, suffix: &str) -> bool {
     ui.label(label);
-    let r = ui.add(egui::DragValue::new(v).speed(speed).range(range).suffix(suffix).max_decimals(5)).changed();
+    let r = ui.add(exact_num(egui::DragValue::new(v).speed(speed).range(range).suffix(suffix).max_decimals(5))).changed();
     ui.end_row();
     r
 }

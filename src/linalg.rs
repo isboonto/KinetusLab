@@ -99,7 +99,7 @@ pub fn ss2tf(a: &Mat, b: &DVector<f64>, c: &DVector<f64>, d: f64) -> (Vec<f64>, 
     let p2 = poly_from_roots(&eig(&abc));
     // num = poly(A - BC) + (D - 1) den
     let num = polyadd(&p2, &polyscale(&den, d - 1.0));
-    (clean_num(&num), den)
+    (clean_num(&num, &den), den)
 }
 
 /// `ss2tf` followed by `minreal`: the transfer function as students should see it.
@@ -140,23 +140,27 @@ pub fn minreal(num: &[f64], den: &[f64], tol: f64) -> (Vec<f64>, Vec<f64>) {
     }
     let n = polyscale(&poly_from_roots(&keep_z), num[0]);
     let d = polyscale(&poly_from_roots(&ps), den[0]);
-    (clean_num(&n), d)
+    (clean_num(&n, &d), d)
 }
 
-/// Remove numerical noise from a numerator: leading coefficients ~1e-3 of the largest
-/// are O(dt) finite-difference artefacts of MuJoCo's discrete-time linearisation.
-pub fn clean_num(num: &[f64]) -> Vec<f64> {
-    let nmax = num.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    let mut v: Vec<f64> = num.to_vec();
-    while v.len() > 1 && v[0].abs() < 1e-7 * nmax {
-        v.remove(0);
-    }
-    for c in v.iter_mut() {
-        // rounding noise: an 8th-order loop has coefficients up to 10⁹ and showed +0.009171 for a 0 (review)
-        if c.abs() < 1e-10 * nmax.max(1e-300) {
-            *c = 0.0;
-        }
-    }
+/// Remove numerical noise from the numerator of num/den: rounding, and the finite differences of
+/// MuJoCo's linearisation. A coefficient is noise when it is small beside the largest one and also
+/// beside den's coefficient of the same power: the s² of a 1 kHz notch filter, (s² + ω²)/(s² + …), is
+/// 1 beside ω² = 4·10⁷, but den's s² is 1 too, so it stays (bug hunt B8).
+pub fn clean_num(num: &[f64], den: &[f64]) -> Vec<f64> {
+    let nmax = num.iter().fold(0.0f64, |m, v| m.max(v.abs())).max(1e-300);
+    // den's coefficients without cancellation: Π (s + |p|) (a pole below 1 rad/s counts as 1)
+    let env = poly_from_roots(&roots(den).iter().map(|p| Complex64::new(-p.norm().max(1.0), 0.0)).collect::<Vec<_>>());
+    let lead = trim_leading(den)[0].abs().max(1e-300);
+    let n = num.len();
+    let e = |i: usize| (env.len() + i).checked_sub(n).and_then(|k| env.get(k)).map_or(1.0, |v| v * lead);
+    let rmax = num.iter().enumerate().map(|(i, v)| v.abs() / e(i)).fold(0.0, f64::max);
+    let noise = |i: usize, c: f64, tol: f64| {
+        c.abs() < tol * nmax && (c.abs() / e(i) < tol * rmax || c.abs() < 1e-4 * tol * e(i))
+    };
+    let first = (0..n).find(|&i| !noise(i, num[i], 1e-7)).unwrap_or(n.saturating_sub(1));
+    // rounding noise: an 8th-order loop has coefficients up to 10⁹ and showed +0.009171 for a 0 (review)
+    let v: Vec<f64> = (first..n).map(|i| if noise(i, num[i], 1e-10) { 0.0 } else { num[i] }).collect();
     trim_leading(&v)
 }
 

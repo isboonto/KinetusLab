@@ -264,7 +264,7 @@ impl Updates {
         if let Some(l) = install {
             self.install_entries(l);
         }
-        if let Some(s) = self.index.as_ref().and_then(|i| i.setup.clone()).filter(|s| update::newer(&s.version, env!("CARGO_PKG_VERSION"))) {
+        if let Some(s) = self.index.as_ref().and_then(|i| i.setup_needed(&have).cloned()) {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("A full setup, KinetusLab {}, is available{}", s.version,

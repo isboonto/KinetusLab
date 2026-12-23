@@ -1,0 +1,471 @@
+//! Work that must not be lost (bug hunt of 1.0.0-beta.9): the window is driven frame by frame with
+//! clicks and keys.
+use super::*;
+
+fn shapes_text(s: &egui::Shape, out: &mut Vec<(Rect, String)>) {
+    match s {
+        egui::Shape::Text(t) => out.push((t.galley.rect.translate(t.pos.to_vec2()), t.galley.text().to_string())),
+        egui::Shape::Vec(v) => v.iter().for_each(|s| shapes_text(s, out)),
+        _ => {}
+    }
+}
+
+struct Rig {
+    ctx: egui::Context,
+    t: ScapeTab,
+    s: Shared,
+    time: f64,
+    texts: Vec<(Rect, String)>,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        use super::super::*;
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, theme::Theme::Light);
+        ctx.set_embed_viewports(true);
+        let mut t = ScapeTab::new();
+        t.scopes_float = false;
+        let s = Shared { registry: common::Registry::new(dir("list")), status: String::new(), to_editor: None, follow_builder: false, analysis_empty: true,
+                         model: common::SharedModel::new(), loop_spec: loop_diagram::LoopSpec::new(), julia: julia_run::JuliaHost::new(),
+                         timing: loop_diagram::Timing::default(), link: Default::default(), app_req: vec![], open: [false; 3] };
+        let mut r = Rig { ctx, t, s, time: 0.0, texts: vec![] };
+        r.n(4);
+        r
+    }
+    fn f(&mut self, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
+        self.time += 0.02;
+        let raw = egui::RawInput { events, modifiers, time: Some(self.time), focused: true,
+                                   screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1366.0, 768.0))), ..Default::default() };
+        let (t, s) = (&mut self.t, &mut self.s);
+        let o = self.ctx.run_ui(raw, |ui| t.ui(ui, s));
+        self.texts.clear();
+        for c in &o.shapes {
+            shapes_text(&c.shape, &mut self.texts);
+        }
+    }
+    fn n(&mut self, k: usize) {
+        for _ in 0..k {
+            self.f(vec![], egui::Modifiers::NONE);
+        }
+    }
+    fn click(&mut self, p: Pos2) {
+        let b = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        self.f(vec![egui::Event::PointerMoved(p)], egui::Modifiers::NONE);
+        self.n(1);
+        self.f(vec![b(true)], egui::Modifiers::NONE);
+        self.f(vec![b(false)], egui::Modifiers::NONE);
+        self.n(25);
+    }
+    /// The last text drawn that is `s`, right of `x`.
+    fn find(&self, s: &str, x: f32) -> Option<Pos2> {
+        self.texts.iter().rfind(|t| t.1 == s && t.0.min.x > x).map(|t| t.0.center())
+    }
+    fn key(&mut self, key: egui::Key, m: egui::Modifiers) {
+        self.f(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: m }], m);
+    }
+}
+
+fn dir(n: &str) -> std::path::PathBuf {
+    use std::sync::atomic::AtomicU32;
+    static K: AtomicU32 = AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!("kl_work_{}_{}_{n}", std::process::id(), K.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn gain(name: &str) -> Diagram {
+    let mut d = Diagram::default();
+    d.add_named(name, BKind::Gain { k: 1.0 }, [0.0, 0.0]);
+    d
+}
+
+/// Constant → Scope and To File.
+fn logged(v: f64, scope: &str, stop: f64) -> Diagram {
+    let mut d = Diagram { stop_time: stop, timestep: 1e-4, ..Default::default() };
+    let a = d.add_named("Src", BKind::Constant { v }, [0.0, 0.0]);
+    let s = d.add_named(scope, BKind::Scope { n: 1 }, [200.0, 0.0]);
+    let f = d.add_named("Log", BType::ToFile.default_kind(), [200.0, 100.0]);
+    if let BKind::ToFile { file, .. } = &mut d.block_mut(f).unwrap().kind {
+        *file = "out.csv".into();
+    }
+    d.wires.push(scape::Wire::new(PortRef::new(a, "y"), PortRef::new(s, "in1")));
+    d.wires.push(scape::Wire::new(PortRef::new(a, "y"), PortRef::new(f, "u")));
+    d
+}
+
+/// A1: opening another model stops the run; nothing of it reaches the new model or its folder.
+#[test]
+fn opening_a_model_stops_the_run_before() {
+    let d = dir("run");
+    let p = d.join("second.kinetus");
+    scape::save_file(&p, "second", &logged(222.0, "ScopeSecond", 1.0)).unwrap();
+    let mut r = Rig::new();
+    r.t.diagram = logged(111.0, "ScopeFirst", 150.0);
+    r.t.dirty = true;
+    r.n(3);
+    r.t.run_requested = true;
+    r.n(2);
+    let cancel = r.t.job.as_ref().expect("running").cancel.clone();
+    r.t.open_path(&p);
+    assert!(cancel.load(Ordering::Relaxed), "the run (and an Arduino's outputs) is told to stop");
+    assert!(!r.t.running());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    r.n(3);
+    assert!(r.t.out.is_none() && !d.join("out.csv").exists(), "{:?}", r.t.msg);
+    // the new model still runs, and writes its own file
+    r.t.run_requested = true;
+    r.n(2);
+    for _ in 0..500 {
+        if !r.t.running() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        r.n(1);
+    }
+    assert_eq!(r.t.out.as_ref().unwrap().scopes[0].name, "ScopeSecond");
+    assert!(std::fs::read_to_string(d.join("out.csv")).unwrap().contains("222"));
+}
+
+/// A5: undo goes back to the model opened before, with its own name and file: Save writes that one.
+#[test]
+fn undo_past_an_open_brings_the_file_back_too() {
+    let d = dir("undo");
+    let (pa, pb) = (d.join("A.kinetus"), d.join("B.kinetus"));
+    scape::save_file(&pa, "A", &gain("OnlyInA")).unwrap();
+    scape::save_file(&pb, "B", &gain("OnlyInB")).unwrap();
+    let mut r = Rig::new();
+    r.t.open_path(&pa);
+    r.n(2);
+    r.t.open_path(&pb);
+    r.n(2);
+    r.t.diagram.stop_time = 7.0;
+    r.n(2);
+    r.t.undo();
+    r.n(2);
+    assert_eq!((r.t.name.as_str(), r.t.file.as_ref()), ("B", Some(&pb)), "the change in B first");
+    assert!(!r.t.modified());
+    r.t.undo();
+    r.n(2);
+    assert_eq!((r.t.name.as_str(), r.t.file.as_ref()), ("A", Some(&pa)));
+    assert!(!r.t.modified(), "A as it was opened");
+    r.t.save_in_place(&mut r.s);
+    assert!(std::fs::read_to_string(&pb).unwrap().contains("OnlyInB"));
+    assert!(std::fs::read_to_string(&pa).unwrap().contains("OnlyInA"));
+    // and forward again
+    r.t.redo();
+    r.n(2);
+    assert_eq!((r.t.name.as_str(), r.t.file.as_ref()), ("B", Some(&pb)));
+    assert!(r.t.diagram.by_name("OnlyInB").is_some());
+    r.t.redo();
+    assert_eq!(r.t.diagram.stop_time, 7.0);
+    // two files with the same diagram are two models all the same
+    let pc = d.join("C.kinetus");
+    scape::save_file(&pc, "C", &gain("OnlyInA")).unwrap();
+    let mut t = ScapeTab::new();
+    t.open_path(&pa);
+    t.history.commit(&t.diagram);
+    t.open_path(&pc);
+    t.history.commit(&t.diagram);
+    t.undo();
+    assert_eq!(t.file.as_ref(), Some(&pa));
+}
+
+/// A6: Blank model and Your models in the system list ask before they replace changed work.
+#[test]
+fn a_new_model_asks_to_save_first() {
+    for card in ["Blank model", "mine"] {
+        let mut r = Rig::new();
+        r.s.registry.add("mine", "<mujoco/>", None).unwrap();
+        scape::save_file(&r.s.registry.dir.join("mine.kinetus"), "mine", &gain("Mine")).unwrap();
+        r.t.diagram = gain("Work");
+        r.n(3);
+        assert!(r.t.modified());
+        r.t.show_gallery(0);
+        r.n(6);
+        // the row of saved models is below the cards: call it as its button does
+        if card == "mine" {
+            assert!(!r.t.open_saved(&r.s.registry.dir.join("mine.kinetus"), true));
+        } else {
+            let p = r.find(card, 0.0).unwrap();
+            r.click(p);
+        }
+        assert!(r.t.ask.is_some(), "{card}: the Save question");
+        assert!(r.t.diagram.by_name("Work").is_some(), "{card}: nothing replaced yet");
+        // Don't save
+        let p = r.t.ask.take().unwrap();
+        r.t.run_pending(p, &mut r.s);
+        assert!(r.t.diagram.by_name("Work").is_none() && r.t.file.is_none(), "{card}");
+        assert_eq!(r.t.diagram.by_name("Mine").is_some(), card == "mine");
+    }
+}
+
+/// A3: a small value is shown as it is, and a click into the field and out again changes nothing.
+#[test]
+fn a_click_in_a_field_keeps_the_value() {
+    for v in [4.7e-6, 1.0 / 3.0, 0.0123456, 1234.56789, 0.5] {
+        let mut r = Rig::new();
+        let c = r.t.diagram.add_named("C1", BKind::Capacitor { c: v, v0: 0.0 }, [0.0, 0.0]);
+        r.t.dirty = true;
+        r.n(3);
+        r.t.sel = Some(Sel::Block(c));
+        r.n(4);
+        let unit = r.texts.iter().find(|t| t.0.min.x > 940.0 && t.1.trim_end().ends_with('F') && t.0.width() < 90.0).expect("the field").clone();
+        let row: String = r.texts.iter().filter(|t| t.0.min.x > 940.0 && (t.0.center().y - unit.0.center().y).abs() < 8.0).map(|t| t.1.clone()).collect();
+        if v == 4.7e-6 {
+            assert!(row.contains("4.7e-6"), "{row}");
+        }
+        let val = |r: &Rig| match r.t.diagram.block(c).unwrap().kind { BKind::Capacitor { c, .. } => c, _ => f64::NAN };
+        r.click(unit.0.left_center() + vec2(-8.0, 0.0));
+        assert!(r.ctx.memory(|m| m.focused()).is_some(), "the field is being edited");
+        r.click(pos2(500.0, 600.0));
+        assert_eq!(val(&r), v, "{row}");
+    }
+    // typed text still counts, also the number shown
+    let mut v = 0.0123456;
+    let ctx = egui::Context::default();
+    let mut id = None;
+    let mut frame = |ev: Vec<egui::Event>, v: &mut f64, focus: bool| {
+        let m = if ev.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::A, .. })) { egui::Modifiers::COMMAND } else { egui::Modifiers::NONE };
+        let raw = egui::RawInput { events: ev, modifiers: m, focused: true, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 200.0))), ..Default::default() };
+        let _ = ctx.run_ui(raw, |ui| {
+            let r = ui.add(super::super::common::exact_num(egui::DragValue::new(v).max_decimals(5)));
+            if focus {
+                r.request_focus();
+            }
+            id = Some(r.id);
+        });
+    };
+    frame(vec![], &mut v, true);
+    frame(vec![], &mut v, false);
+    frame(vec![egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND }], &mut v, false);
+    frame(vec![egui::Event::Text("2.5e-7".into())], &mut v, false);
+    frame(vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }], &mut v, false);
+    frame(vec![], &mut v, false);
+    assert_eq!(v, 2.5e-7);
+    // the time fields
+    use super::super::common::num_text;
+    assert_eq!([num_text(4.7e-6, 0..=5), num_text(0.0123456, 0..=5), num_text(0.5, 0..=5), num_text(0.0, 0..=5), num_text(-2.5e-9, 0..=5),
+                num_text(1.0 / 3.0, 0..=5), num_text(9.80665, 0..=6)].map(|s| s.replace('−', "-")),
+               ["4.7e-6", "0.0123456", "0.5", "0", "-2.5e-9", "0.33333", "9.80665"]);
+}
+
+/// A4: a block in a subsystem with the id of a block outside shows and changes its own values.
+#[test]
+fn blocks_with_the_same_id_keep_their_own_fields() {
+    let mut r = Rig::new();
+    let mut inner = Diagram::default();
+    // the first free id of the canvas (a new model's differs from an empty subsystem's)
+    inner.next_id = r.t.diagram.next_id;
+    let i = inner.add_named("InnerTF", BKind::TransferFcn { num: vec![7.0], den: vec![1.0, 77.0] }, [0.0, 0.0]);
+    let o = r.t.diagram.add_named("OuterTF", BKind::TransferFcn { num: vec![1.0], den: vec![1.0, 2.0, 3.0] }, [0.0, 0.0]);
+    assert_eq!(i, o);
+    let s = r.t.diagram.add_named("Sub", BKind::Subsystem { inner, mask: None }, [200.0, 0.0]);
+    r.t.dirty = true;
+    r.n(3);
+    r.t.sel = Some(Sel::Block(o));
+    r.n(3);
+    assert!(r.find("1 2 3", 900.0).is_some());
+    r.t.open_sub(s);
+    r.t.sel = Some(Sel::Block(i));
+    r.n(3);
+    assert!(r.find("1 2 3", 900.0).is_none());
+    let p = r.find("1 77", 900.0).expect("its own denominator");
+    r.click(p);
+    r.key(egui::Key::End, egui::Modifiers::NONE);
+    r.f(vec![egui::Event::Text(" 4".into())], egui::Modifiers::NONE);
+    r.n(3);
+    assert!(matches!(&r.t.cur().block(i).unwrap().kind, BKind::TransferFcn { den, .. } if *den == [1.0, 77.0, 4.0]));
+    assert_eq!(r.t.cur().block(i).unwrap().name, "InnerTF");
+}
+
+/// A7: a model written by hand under the name of a saved diagram: the diagram is kept.
+#[test]
+fn the_system_list_never_deletes_a_diagram() {
+    let mut r = Rig::new();
+    let dir = r.s.registry.dir.clone();
+    let p = dir.join("robot.kinetus");
+    let kept = |d: &std::path::Path| std::fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.contains(".bak")).count();
+    scape::save_file(&p, "robot", &gain("Drawn")).unwrap();
+    let k = r.s.registry.add("robot", "<mujoco/>", None).unwrap();
+    assert_eq!(k, [dir.join("robot.kinetus.bak")]);
+    assert!(!p.exists() && std::fs::read_to_string(&k[0]).unwrap().contains("Drawn"));
+    // Remove from list too, beside the first backup
+    scape::save_file(&p, "robot", &gain("Second")).unwrap();
+    assert_eq!(r.s.registry.remove("robot").unwrap(), [dir.join("robot.kinetus.bak2")]);
+    assert_eq!(kept(&dir), 2);
+    // File ▸ Add to system list of the diagram itself, twice: no backups of its own copy
+    r.t.diagram = gain("Mine");
+    r.t.name = "mine".into();
+    r.t.xml = Some("<mujoco/>".into());
+    r.t.add_to_list(&mut r.s);
+    r.t.add_to_list(&mut r.s);
+    assert!(dir.join("mine.kinetus").exists());
+    assert_eq!(kept(&dir), 2);
+    // another model's diagram of that name is kept
+    r.t.diagram = gain("Other");
+    r.t.add_to_list(&mut r.s);
+    assert_eq!(kept(&dir), 3);
+}
+
+/// A12: an autosave that cannot be read is not "recovered", and autosaves on offer are not written over.
+#[test]
+fn recovery_says_when_it_failed() {
+    let d = dir("recover");
+    let bad = d.join("bad.kinetus");
+    std::fs::write(&bad, "{ not json").unwrap();
+    let mut t = ScapeTab::new();
+    assert!(!t.recover(&bad));
+    assert!(!t.msg.as_ref().unwrap().0 && t.open_error().is_some());
+    let waiting = d.join("my_model.kinetus");
+    scape::save_file(&waiting, "my_model", &gain("Waiting")).unwrap();
+    t.diagram = gain("Now");
+    let p = t.autosave(&d, std::slice::from_ref(&waiting)).unwrap();
+    assert_eq!(p, d.join("my_model_2.kinetus"));
+    assert!(std::fs::read_to_string(&waiting).unwrap().contains("Waiting"));
+    assert!(t.recover(&waiting));
+    assert!(t.diagram.by_name("Waiting").is_some() && t.file.is_none() && t.modified());
+}
+
+/// A10, A11: every model and block keeps its own Julia Function code.
+#[test]
+fn julia_function_code_follows_its_block() {
+    // (the scripts folder is the user's own without this)
+    if std::env::var_os("MUJOCO_LAB_MODELS").is_none() {
+        eprintln!("not tested: MUJOCO_LAB_MODELS is not set");
+        return;
+    }
+    let scripts = super::super::tab_julia::script_folder();
+    let m = format!("jc{}", std::process::id());
+    let file = |n: &str| scripts.join(format!("{m}{n}.jl"));
+    let read = |n: &str| std::fs::read_to_string(file(n)).unwrap_or_default();
+    let jf = || BKind::JuliaFcn { n_in: 1, n_out: 1 };
+    let mut r = Rig::new();
+    r.t.name = m.clone();
+    let id = r.t.diagram.add_named("Fn", jf(), [0.0, 0.0]);
+    r.n(3);
+    std::fs::write(file("_Fn"), "one").unwrap();
+    // a new model does not take it over
+    let names: Vec<String> = std::fs::read_dir(&scripts).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(scape::free_model_name(&m, &names), format!("{m}2"));
+    assert_eq!(scape::free_model_name("my_model", &["my_model_controller.jl".into(), "My_Model_run.jl".into(),
+        "my_model_linear.jl".into(), "my_model_scope_plot.jl".into()]), "my_model");
+    assert_eq!(scape::free_model_name("my_model", &["My_model_Fn.jl".into(), "my_model2_Fn.jl".into()]), "my_model3");
+    // the block renamed, then the model
+    r.t.diagram.block_mut(id).unwrap().name = "Ctl".into();
+    r.n(3);
+    assert_eq!(read("_Ctl"), "one");
+    std::fs::write(file("_Ctl"), "two").unwrap();
+    r.t.name = format!("{m}b");
+    r.n(3);
+    assert_eq!(read("b_Ctl"), "two");
+    // a name whose code is another model's: that file stays as it is, with a message
+    std::fs::write(file("x_Ctl"), "of x").unwrap();
+    r.t.name = format!("{m}x");
+    r.n(3);
+    assert_eq!(read("x_Ctl"), "of x");
+    assert!(r.t.msg.as_ref().is_some_and(|m| !m.0 && m.1.contains("another model's code")), "{:?}", r.t.msg);
+    r.t.name = format!("{m}b");
+    r.n(3);
+    // Save as a copy: its own code from then on, the original untouched
+    let d = dir("copy");
+    r.t.save_to(&d.join(format!("{m}b.kinetus")));
+    r.t.save_to(&d.join(format!("{m}c.kinetus")));
+    assert_eq!(r.t.name, format!("{m}c"));
+    assert_eq!(read("c_Ctl"), "two");
+    std::fs::write(file("c_Ctl"), "three").unwrap();
+    assert_eq!(read("b_Ctl"), "two");
+    // grouped into a subsystem: the name the controller includes
+    r.n(2);
+    r.t.multi = vec![id];
+    r.t.group_selected();
+    r.n(3);
+    let files = r.t.code_files();
+    assert_eq!(files.len(), 1);
+    let (path, f) = files.iter().next().unwrap();
+    assert_eq!(path.len(), 2);
+    assert_ne!(*f, file("c_Ctl"));
+    assert_eq!(std::fs::read_to_string(f).unwrap(), "three");
+    let ctl = r.t.diagram.julia_controller(&r.t.name).unwrap_or_default();
+    assert!(ctl.contains(&*f.file_name().unwrap().to_string_lossy()), "the controller includes {f:?}");
+    // a block called Controller never shares the file KinetusLab writes
+    assert_eq!(scape::julia_fcn_file("m", "Controller"), "m_Controller_fcn.jl");
+    assert_eq!(scape::julia_fcn_file("m", "run"), "m_run_fcn.jl");
+    assert_eq!(scape::julia_fcn_file("m", "My ctrl"), "m_My_ctrl.jl");
+    for e in std::fs::read_dir(&scripts).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&m)) {
+        let _ = std::fs::remove_file(e.path());
+    }
+}
+
+/// B12: a Transfer Fcn's coefficients take expressions, also of a parameter, and keep them; a text that
+/// does not evaluate is said to be wrong, and the block keeps its coefficients.
+#[test]
+fn coefficients_take_expressions() {
+    let mut r = Rig::new();
+    r.t.diagram.params.push(scape::MaskParam { name: "K".into(), value: 3.0, ..Default::default() });
+    let c = r.t.diagram.add_named("G", BKind::TransferFcn { num: vec![1.0], den: vec![1.0, 77.0] }, [0.0, 0.0]);
+    r.t.dirty = true;
+    r.n(3);
+    r.t.sel = Some(Sel::Block(c));
+    r.n(3);
+    let p = r.find("1 77", 900.0).expect("the denominator");
+    r.click(p);
+    r.key(egui::Key::End, egui::Modifiers::NONE);
+    let den = |r: &Rig| match &r.t.diagram.block(c).unwrap().kind { BKind::TransferFcn { den, .. } => den.clone(), _ => vec![] };
+    r.f(vec![egui::Event::Text(" 2*pi K/2".into())], egui::Modifiers::NONE);
+    r.n(3);
+    assert_eq!(den(&r), [1.0, 77.0, std::f64::consts::TAU, 1.5]);
+    let ex = r.t.diagram.block(c).unwrap().exprs.clone();
+    assert_eq!(ex.get("Denominator coefficient 4").map(|s| s.as_str()), Some("K/2"), "{ex:?}");
+    r.f(vec![egui::Event::Text(" Q".into())], egui::Modifiers::NONE);
+    r.n(3);
+    assert_eq!(den(&r).len(), 4);
+    assert!(r.texts.iter().any(|t| t.1.contains("'Q' is not a parameter")), "{:?}", r.texts.iter().map(|t| &t.1).filter(|t| t.contains("Denom")).collect::<Vec<_>>());
+    // the block shown again: the expressions, not their values
+    r.t.sel = None;
+    r.n(2);
+    r.t.edits.clear();
+    r.t.sel = Some(Sel::Block(c));
+    r.n(3);
+    assert!(r.find("1 77 2*pi K/2", 900.0).is_some());
+    let v = |s: &str| parse_coefs(s, &[("K".into(), 3.0)]).map(|v| v.iter().map(|c| c.0).collect::<Vec<_>>());
+    assert_eq!(v("[1, K + 1, -2]"), Ok(vec![1.0, 4.0, -2.0]));
+    assert_eq!(v("1 -2e-3"), Ok(vec![1.0, -2e-3]));
+    assert!(v("K + 1").unwrap_err().contains("without spaces"));
+    assert!(v("0 0").is_err() && v("").is_err());
+}
+
+/// B13: a stop time above 600 s stays as it is in the file.
+#[test]
+fn a_long_stop_time_is_kept() {
+    let mut r = Rig::new();
+    let p = dir("long").join("long.kinetus");
+    let mut d = Diagram { stop_time: 3600.0, timestep: 0.01, ..Default::default() };
+    d.add_named("C", BKind::Constant { v: 1.0 }, [0.0, 0.0]);
+    std::fs::write(&p, scape::to_json("long", &d)).unwrap();
+    r.t.open_path(&p);
+    r.n(5);
+    assert_eq!(r.t.diagram.stop_time, 3600.0);
+    assert!(!r.t.modified());
+}
+
+/// D8: opening Edit plot changes nothing in the model, whatever the number of stacked plots.
+#[test]
+fn opening_edit_plot_is_not_a_change() {
+    for units in [1, 2, 3] {
+        let mut r = Rig::new();
+        r.t.diagram.add_named("Scope", BKind::Scope { n: units }, [0.0, 0.0]);
+        r.t.dirty = true;
+        r.n(3);
+        let traces = (0..units).map(|i| (format!("s{i}"), ["m", "N", "rad"][i as usize].to_string(), vec![0.0, 1.0])).collect();
+        let id = r.t.diagram.by_name("Scope").unwrap().id;
+        r.t.out = Some(scape::SimOut { t: vec![0.0, 1.0], scopes: vec![scape::ScopeData { block: id, name: "Scope".into(), traces, reference: vec![false; units as usize] }],
+                                       ..Default::default() });
+        let was = r.t.diagram.clone();
+        r.t.scope_edit = Some("Scope".into());
+        r.n(5);
+        assert!(r.texts.iter().any(|t| t.1.contains("Edit plot")), "the window is open");
+        assert!(r.t.diagram == was, "{units} plots: {:?}", r.t.diagram.scope_styles);
+    }
+}

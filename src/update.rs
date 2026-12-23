@@ -27,7 +27,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// Julia Editor's own version (it is built from this crate, but released on its own).
-pub const EDITOR_VERSION: &str = "1.0.0-beta.3";
+pub const EDITOR_VERSION: &str = "1.0.0-beta.4";
 
 /// The file extension of an update file.
 pub const EXT: &str = "kinetusupdate";
@@ -353,9 +353,16 @@ pub fn install_dir() -> Option<PathBuf> {
 
 /// Check and apply the update file `bytes` to the install folder `dir`.
 pub fn apply(dir: &Path, bytes: &[u8]) -> Result<Applied, String> {
+    apply_until(dir, bytes, usize::MAX)
+}
+
+/// [`apply`]; the tests cut it off after `steps` files, as when the program dies there.
+fn apply_until(dir: &Path, bytes: &[u8], steps: usize) -> Result<Applied, String> {
     let (m, files) = read_update(bytes)?;
     let part = Part::from_name(&m.part).ok_or_else(|| format!("update.json: unknown part \"{}\"", m.part))?;
     ver(&m.version).ok_or_else(|| format!("update.json: \"{}\" is not a version", m.version))?;
+    // an update that was cut off (a power cut, the program closed) is taken back first
+    cleanup(dir);
     if !dir.join("kinetuslab.exe").is_file() {
         return Err(format!("{} is not a KinetusLab folder (no kinetuslab.exe)", dir.display()));
     }
@@ -390,7 +397,6 @@ pub fn apply(dir: &Path, bytes: &[u8]) -> Result<Applied, String> {
             administrator, or run the full setup", dir.display()));
     }
     let _ = std::fs::remove_file(&probe);
-    cleanup(dir);
     // 1. write every file next to its place first (a full disk fails here, before anything changed)
     let stage = dir.join(".update-new");
     let _ = std::fs::remove_dir_all(&stage);
@@ -401,7 +407,15 @@ pub fn apply(dir: &Path, bytes: &[u8]) -> Result<Applied, String> {
         }
         std::fs::write(&p, data).map_err(|e| { let _ = std::fs::remove_dir_all(&stage); format!("{rel}: {e}") })?;
     }
-    // 2. move the old ones aside (a running exe can be renamed), then the new ones in; undo on failure
+    // 2. move the old ones aside (a running exe can be renamed), then the new ones in; undo on failure.
+    // The journal names what is moved, before it is: while it is there the update is not finished, and
+    // the next start (or update) puts the old files back. It is locked as long as this program lives.
+    let jpath = dir.join(JOURNAL);
+    let no_journal = |e: std::io::Error| format!("{JOURNAL}: {e} (nothing was changed)");
+    let mut journal = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&jpath).map_err(no_journal)?;
+    if journal.try_lock().is_err() {
+        return Err("another update is being installed: wait until it is done".into());
+    }
     let mut moved: Vec<(PathBuf, PathBuf)> = vec![];
     let undo = |moved: &[(PathBuf, PathBuf)]| {
         for (orig, old) in moved.iter().rev() {
@@ -409,11 +423,12 @@ pub fn apply(dir: &Path, bytes: &[u8]) -> Result<Applied, String> {
             let _ = std::fs::rename(old, orig);
         }
     };
-    let aside = |rel: &str, moved: &mut Vec<(PathBuf, PathBuf)>| -> Result<(), String> {
+    let mut aside = |rel: &str, moved: &mut Vec<(PathBuf, PathBuf)>| -> Result<(), String> {
         let orig = dir.join(rel);
         if orig.exists() {
             let old = dir.join(format!("{rel}{OLD}"));
             let _ = std::fs::remove_dir_all(&old).or_else(|_| std::fs::remove_file(&old));
+            writeln!(journal, "{rel}").and_then(|_| journal.sync_data()).map_err(|e| format!("{JOURNAL}: {e}"))?;
             std::fs::rename(&orig, &old).map_err(|e| format!("{rel} could not be replaced ({e}): close the program using it and try again"))?;
             moved.push((orig, old));
         }
@@ -429,7 +444,10 @@ pub fn apply(dir: &Path, bytes: &[u8]) -> Result<Applied, String> {
         }
     }
     if result.is_ok() {
-        for (rel, _) in &files {
+        for (k, (rel, _)) in files.iter().enumerate() {
+            if k >= steps {
+                return Err("cut off".into());
+            }
             let in_whole = part.whole_dirs().iter().any(|d| rel.starts_with(&format!("{d}/")));
             if !in_whole {
                 if let Err(e) = aside(rel, &mut moved) {
@@ -450,8 +468,16 @@ pub fn apply(dir: &Path, bytes: &[u8]) -> Result<Applied, String> {
     let _ = std::fs::remove_dir_all(&stage);
     if let Err(e) = result {
         undo(&moved);
+        // what could not be put back now is put back at the next start: the journal stays
+        if moved.iter().all(|(orig, old)| orig.exists() && !old.exists()) {
+            drop(journal);
+            let _ = std::fs::remove_file(&jpath);
+        }
         return Err(format!("{e} (nothing was changed)"));
     }
+    // finished: from here on the new files stay
+    drop(journal);
+    std::fs::remove_file(&jpath).map_err(|e| format!("{JOURNAL}: {e}: close KinetusLab and Julia Editor and try again"))?;
     let mut v = read_versions(dir);
     if part != Part::Package {
         v.parts.insert(part.name().into(), m.version.clone());
@@ -461,8 +487,51 @@ pub fn apply(dir: &Path, bytes: &[u8]) -> Result<Applied, String> {
     Ok(Applied { part, from, version: m.version, files: files.len(), notes: m.notes })
 }
 
-/// Remove what earlier updates moved aside (a renamed exe that was running then is free now).
+/// The list of what an unfinished update has moved aside, in the install folder.
+const JOURNAL: &str = ".update-journal";
+
+/// Put the old files of an update that was cut off back. False while an update is running.
+fn take_back(dir: &Path) -> bool {
+    let jpath = dir.join(JOURNAL);
+    if !jpath.exists() {
+        return true;
+    }
+    let Ok(mut f) = std::fs::OpenOptions::new().read(true).write(true).open(&jpath) else { return false };
+    if f.try_lock().is_err() {
+        return false; // the update is being installed now
+    }
+    let mut list = String::new();
+    if f.read_to_string(&mut list).is_err() {
+        return false;
+    }
+    let mut ok = true;
+    for rel in list.lines().filter(|l| !l.is_empty()) {
+        let (orig, old) = (dir.join(rel), dir.join(format!("{rel}{OLD}")));
+        if !old.exists() {
+            continue; // not moved yet, or put back already
+        }
+        if orig.exists() {
+            // the new one (it may be running: renamed, and removed at a later start)
+            let new = dir.join(format!("{rel}.undone{OLD}"));
+            let _ = std::fs::remove_dir_all(&new).or_else(|_| std::fs::remove_file(&new));
+            let _ = std::fs::rename(&orig, &new);
+        }
+        ok &= std::fs::rename(&old, &orig).is_ok();
+    }
+    if !ok {
+        return false;
+    }
+    let _ = std::fs::remove_dir_all(dir.join(".update-new"));
+    drop(f);
+    std::fs::remove_file(&jpath).is_ok()
+}
+
+/// Take back an update that was cut off, then remove what earlier updates moved aside (a renamed exe
+/// that was running then is free now).
 pub fn cleanup(dir: &Path) {
+    if !take_back(dir) {
+        return;
+    }
     fn walk(d: &Path, depth: usize) {
         let Ok(rd) = std::fs::read_dir(d) else { return };
         for e in rd.flatten() {
@@ -521,6 +590,21 @@ impl Index {
     pub fn newest(&self, part: Part) -> Option<&Entry> {
         self.updates.iter().filter(|e| Part::from_name(&e.part) == Some(part))
             .reduce(|a, b| if newer(&b.version, &a.version) { b } else { a })
+    }
+}
+
+impl Index {
+    /// The full setup, when it is needed: it is newer than the KinetusLab installed, and the update files
+    /// in this list do not bring that version (they need another Julia or MuJoCo, or there is none).
+    /// `have`: the installed versions ([`installed`]); not the running program's own, as Julia Editor may
+    /// be older than the KinetusLab beside it.
+    pub fn setup_needed(&self, have: &BTreeMap<String, String>) -> Option<&Setup> {
+        let has = |n: &str| have.get(n).map_or("", |s| s.as_str());
+        let s = self.setup.as_ref().filter(|s| newer(&s.version, has(Part::App.name())))?;
+        let by_file = self.newest(Part::App).is_some_and(|e| !newer(&s.version, &e.version) && e.requires.iter().all(|(o, r)| {
+            meets(has(o), r) || Part::from_name(o).and_then(|p| self.newest(p)).is_some_and(|x| meets(&x.version, r))
+        }));
+        (!by_file).then_some(s)
     }
 }
 
@@ -802,6 +886,22 @@ mod tests {
         assert!(!meets("", ">=0.1"));
     }
 
+    /// D6: the full setup is offered only when no update file brings that version.
+    #[test]
+    fn a_setup_is_offered_only_when_needed() {
+        let e = |part: Part, v: &str, req: &[(&str, &str)]| Entry { part: part.name().into(), version: v.into(),
+            requires: req.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), ..Default::default() };
+        let have = |app: &str| BTreeMap::from([(Part::App.name().to_string(), app.to_string()), ("Julia".into(), "1.13.5".into())]);
+        let mut i = Index { updates: vec![e(Part::App, "1.0.0-beta.9", &[("Julia", ">=1.13")])],
+                            setup: Some(Setup { version: "1.0.0-beta.9".into(), ..Default::default() }) };
+        assert!(i.setup_needed(&have("1.0.0-beta.9")).is_none(), "installed: whatever the running program's version");
+        assert!(i.setup_needed(&have("1.0.0-beta.8")).is_none(), "the update file does it");
+        i.updates[0].requires.insert("Julia".into(), ">=1.14".into());
+        assert!(i.setup_needed(&have("1.0.0-beta.8")).is_some(), "it needs another Julia");
+        i.updates.clear();
+        assert!(i.setup_needed(&have("1.0.0-beta.8")).is_some(), "there is no update file");
+    }
+
     #[test]
     fn paths_an_update_may_write() {
         assert!(allowed(Part::App, "kinetuslab.exe") && !allowed(Part::App, "julia_editor.exe") && !allowed(Part::App, "mujoco.dll"));
@@ -871,6 +971,34 @@ mod tests {
         let left: Vec<String> = std::fs::read_dir(&inst).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string())
             .filter(|n| n.contains("old-update") || n.starts_with(".update")).collect();
         assert!(left.is_empty(), "{left:?}");
+        // an update cut off at any point (a power cut): the next start has the old package whole again,
+        // and the same update then installs
+        std::fs::write(stage.join("KinetusLab.jl/Project.toml"), proj("1.0.1", "Libdl = \"x\"")).unwrap();
+        std::fs::write(stage.join("KinetusLab.jl/src/new.jl"), b"new").unwrap();
+        let mp = Manifest { part: "KinetusLab.jl".into(), version: "1.0.1".into(), ..Default::default() };
+        let up = make_update(Part::Package, &stage, &mp).unwrap();
+        for k in 0..4 {
+            assert_eq!(apply_until(&inst, &up, k).unwrap_err(), "cut off");
+            assert!(inst.join(JOURNAL).exists());
+            cleanup(&inst);
+            assert_eq!(installed(&inst)["KinetusLab.jl"], "1.0.0", "cut off after {k} files");
+            assert!(inst.join("KinetusLab.jl/src/KinetusLab.jl").is_file() && !inst.join("KinetusLab.jl/src/new.jl").exists());
+            assert!(!inst.join(JOURNAL).exists() && !inst.join(".update-new").exists());
+        }
+        // … also without a start in between, and while another program holds the journal nothing is touched
+        assert_eq!(apply_until(&inst, &up, 2).unwrap_err(), "cut off");
+        {
+            let held = std::fs::OpenOptions::new().read(true).write(true).open(inst.join(JOURNAL)).unwrap();
+            held.try_lock().unwrap();
+            let olds = || std::fs::read_dir(inst.join("KinetusLab.jl")).unwrap().flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(OLD)).count();
+            let n = olds();
+            cleanup(&inst);
+            assert!(n > 0 && olds() == n);
+        }
+        apply(&inst, &up).unwrap();
+        assert_eq!(installed(&inst)["KinetusLab.jl"], "1.0.1");
+        assert!(inst.join("KinetusLab.jl/src/new.jl").is_file() && !inst.join(JOURNAL).exists());
         // the index and a download from a folder, with the hash checked
         let ups = root.join("ups");
         std::fs::create_dir_all(&ups).unwrap();

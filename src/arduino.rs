@@ -34,6 +34,10 @@ const START: u8 = 0xA5;
 /// The longest payload either side sends (16 inputs × 4 bytes; the sketch's buffer).
 const MAX_PAYLOAD: usize = 64;
 
+/// The most channels (one per Arduino block) and encoders the sketch takes.
+pub const MAX_CHANNELS: usize = 16;
+pub const MAX_ENCODERS: usize = 2;
+
 /// What an Arduino block does with its pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IoKind {
@@ -275,7 +279,7 @@ pub fn port_kind(dev: &str) -> &'static str {
 
 /// An Arduino running the KinetusLab IO sketch, on a serial port.
 pub struct SerialBoard {
-    port: sys::Port,
+    port: Box<dyn Link>,
     name: String,
     de: Deframer,
     n_in: usize,
@@ -284,7 +288,13 @@ pub struct SerialBoard {
     kind: u8,
     /// the last outputs written, sent again by `keep_alive`
     held: Vec<u8>,
+    /// the last sample was asked for twice: a second reply may still come
+    asked_twice: bool,
 }
+
+/// The serial port, or the tests' stand-in for one.
+trait Link: Read + Write + Send {}
+impl<T: Read + Write + Send> Link for T {}
 
 /// When to say hello for the n-th time [ms after the port opened]. Once at once, for a board that does not
 /// restart when its port opens (UNO R4). Then not before 1.5 s: a Mega 2560's bootloader runs for the first
@@ -344,7 +354,7 @@ impl SerialBoard {
     /// Open one port and wait for the sketch's hello.
     fn open_port(port: &str) -> Result<SerialBoard, OpenError> {
         let p = sys::Port::open(port, BAUD).map_err(OpenError::Port)?;
-        let mut b = SerialBoard { port: p, name: port.to_string(), de: Deframer::default(), n_in: 0, configured: false, kind: 0, held: vec![] };
+        let mut b = SerialBoard::on(Box::new(p), port);
         let t0 = Instant::now();
         let mut said = 0;
         loop {
@@ -365,6 +375,10 @@ impl SerialBoard {
                 return Err(OpenError::Silent);
             }
         }
+    }
+
+    fn on(port: Box<dyn Link>, name: &str) -> SerialBoard {
+        SerialBoard { port, name: name.to_string(), de: Deframer::default(), n_in: 0, configured: false, kind: 0, held: vec![], asked_twice: false }
     }
 
     fn send(&mut self, cmd: u8, payload: &[u8]) -> Result<(), String> {
@@ -390,13 +404,13 @@ impl SerialBoard {
         }
     }
 
-    /// The reply `want` to the last command (other frames are skipped).
-    fn expect(&mut self, want: u8, wait: Duration) -> Result<Vec<u8>, String> {
+    /// The reply `want` to the last command (other frames are skipped); None: not within `wait`.
+    fn reply(&mut self, want: u8, wait: Duration) -> Result<Option<Vec<u8>>, String> {
         let t0 = Instant::now();
         while t0.elapsed() < wait {
             if let Some((cmd, pl)) = self.recv(wait.saturating_sub(t0.elapsed()))? {
                 if cmd == want {
-                    return Ok(pl);
+                    return Ok(Some(pl));
                 }
                 if cmd == b'e' {
                     return Err("the motion sensor (IMU) stopped answering, so the board switched its outputs off: check that it is \
@@ -404,7 +418,11 @@ impl SerialBoard {
                 }
             }
         }
-        Err(format!("the Arduino on {} did not answer within {} ms (was the cable unplugged?)", self.name, wait.as_millis()))
+        Ok(None)
+    }
+
+    fn expect(&mut self, want: u8, wait: Duration) -> Result<Vec<u8>, String> {
+        self.reply(want, wait)?.ok_or_else(|| format!("the Arduino on {} did not answer within {} ms (was the cable unplugged?)", self.name, wait.as_millis()))
     }
 }
 
@@ -430,11 +448,32 @@ impl Board for SerialBoard {
         Ok(())
     }
     fn read(&mut self) -> Result<Vec<i32>, String> {
-        if self.n_in == 0 {
-            return Ok(vec![]);
+        // (asked also without inputs, for an empty reply: a board that restarted, and so forgot its pins,
+        // does not give it)
+        if std::mem::take(&mut self.asked_twice) {
+            while self.recv(Duration::from_millis(2))?.is_some() {}
         }
         self.send(b'R', &[])?;
-        let pl = self.expect(b'r', Duration::from_millis(200))?;
+        let mut got = self.reply(b'r', Duration::from_millis(100))?;
+        if got.is_none() {
+            // a byte got lost on the way: ask once more, within the watchdog's time. Zeros first: they end a
+            // frame the sketch still waits for the rest of
+            self.asked_twice = true;
+            self.port.write_all(&[0; MAX_PAYLOAD + 4]).map_err(|e| format!("writing to {}: {e}", self.name))?;
+            self.send(b'R', &[])?;
+            got = self.reply(b'r', Duration::from_millis(200))?;
+        }
+        let Some(pl) = got else {
+            // is the sketch there, but without its pins?
+            self.send(b'H', &[])?;
+            return Err(if self.reply(b'h', Duration::from_millis(300))?.is_some() {
+                format!("the Arduino on {} restarted during the run (its reset button, or its supply voltage dropped when a motor \
+                         started: give the motor a supply of its own)", self.name)
+            } else {
+                format!("the Arduino on {} stopped answering: was the cable unplugged, or did the board restart (its reset button, or \
+                         a supply voltage that drops when a motor starts)?", self.name)
+            });
+        };
         if pl.len() != 4 * self.n_in {
             return Err(format!("the Arduino sent {} bytes of inputs, expected {}", pl.len(), 4 * self.n_in));
         }
@@ -867,19 +906,30 @@ pub fn upload_sketch(port: &str, fqbn: &str, work: &std::path::Path) -> Result<S
 /// arduino-cli's failure, in a sentence that says what to do.
 pub fn upload_error(text: &str, port: &str, fqbn: &str) -> String {
     let t = text.to_lowercase();
-    let last = text.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("").to_string();
-    if t.contains("platform not installed") || t.contains("not found") && t.contains("platform") {
+    let any = |w: &[&str]| w.iter().any(|w| t.contains(w));
+    // the line that says the most: the tools end with "exit status 1", which says nothing
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let telling = |l: &&&str| !l.to_lowercase().contains("exit status");
+    let why = lines.iter().filter(telling).find(|l| { let l = l.to_lowercase(); l.contains("error") || l.contains("fail") || l.contains("can't") || l.contains("cannot") })
+        .or_else(|| lines.iter().rev().find(telling)).or(lines.last()).copied().unwrap_or("the upload tool gave no reason");
+    if any(&["fatal error:", "compilation error", "error: expected", "was not declared in this scope"]) {
+        let first = lines.iter().find(|l| l.contains("error:")).copied().unwrap_or(why);
+        format!("the sketch did not compile for the {}: {first}. Update the board's package in the Arduino IDE (Boards Manager)", board_name(fqbn))
+    } else if any(&["platform not installed", "unknown fqbn", "board not found", "invalid fqbn"]) || t.contains("not found") && t.contains("platform") {
         format!("the Arduino IDE has no support for the {} yet: open the Arduino IDE once, Tools ▸ Board ▸ Boards Manager, and \
                  install the boards' package (\"Arduino AVR Boards\", or \"Arduino UNO R4 Boards\" for an R4)", board_name(fqbn))
-    } else if t.contains("access is denied") || t.contains("busy") || t.contains("permission denied") {
+    } else if any(&["access is denied", "port busy", "resource busy", "permission denied", "port is busy"]) {
         format!("{port} is in use: close the Arduino IDE's Serial Monitor (and any other program using the board), then try again")
-    } else if t.contains("not in sync") || t.contains("programmer is not responding") || t.contains("timeout communicating") {
+    } else if any(&["device signature", "wrong microcontroller"]) && any(&["expected", "wrong", "double check", "does not match"]) {
+        format!("the board on {port} is not a {}: choose its type in Model settings, then upload again", board_name(fqbn))
+    } else if any(&["not in sync", "programmer is not responding", "timeout", "unable to sync", "no device found"]) {
         format!("the board on {port} did not answer the upload: check the board type ({}; a Nano may need \"old bootloader\") \
-                 and the cable", board_name(fqbn))
-    } else if t.contains("no such file") || t.contains("cannot find") || t.contains("could not find") || t.contains("port") && t.contains("not") {
+                 and the cable; on an UNO R4, press reset twice quickly and try again", board_name(fqbn))
+    } else if any(&["cannot find the file specified", "cannot find the device", "serial port not found", "port not found", "no such port",
+                    "could not find the port", "no upload port", "no such file or directory"]) {
         format!("{port} was not found: plug the board in and choose its port again (⟳)")
     } else {
-        format!("the upload to {port} failed: {last}")
+        format!("the upload to {port} failed: {why}")
     }
 }
 
@@ -1070,6 +1120,136 @@ mod tests {
             }
         }
         assert_eq!(got, vec![(b'r', vec![1, 2, 3, 4]), (b'h', vec![PROTOCOL, 1]), (b'x', vec![])]);
+    }
+
+    /// The sketch behind a serial line that loses bytes: its frame reader and its answers, as in the .ino.
+    #[derive(Default)]
+    struct Line {
+        active: bool,
+        inputs: u8,
+        /// frame reader: bytes of the frame so far
+        rx: Vec<u8>,
+        tx: Vec<u8>,
+        reads: u8,
+        /// lose the byte of this number to (from) the board
+        lose_in: Option<usize>,
+        lose_out: Option<usize>,
+        dead: bool,
+        asked: usize,
+    }
+    impl Line {
+        fn answer(&mut self, cmd: u8, pl: &[u8]) {
+            let mut f = frame(cmd, pl);
+            if let Some(k) = self.lose_out.take() { f.remove(k.min(f.len() - 1)); }
+            self.tx.extend(f);
+        }
+    }
+    struct Wire(std::sync::Arc<std::sync::Mutex<Line>>);
+    impl Read for Wire {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            let mut l = self.0.lock().unwrap();
+            let n = b.len().min(l.tx.len());
+            b[..n].copy_from_slice(&l.tx[..n]);
+            l.tx.drain(..n);
+            drop(l);
+            if n == 0 { std::thread::sleep(Duration::from_millis(2)); }
+            Ok(n)
+        }
+    }
+    impl Write for Wire {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            let l = &mut *self.0.lock().unwrap();
+            for (i, x) in b.iter().enumerate() {
+                if l.lose_in == Some(i) { l.lose_in = None; continue; }
+                if l.rx.is_empty() && *x != START { continue; }
+                l.rx.push(*x);
+                if l.rx.len() < 3 { continue; }
+                let n = l.rx[2] as usize;
+                if n > 64 { l.rx.clear(); continue; }
+                if l.rx.len() < n + 4 { continue; }
+                let f = std::mem::take(&mut l.rx);
+                if l.dead || f != frame(f[1], &f[3..3 + n]) { continue; }
+                match f[1] {
+                    b'H' => l.answer(b'h', &[PROTOCOL, 1]),
+                    b'C' => { l.active = true; l.answer(b'c', &[0]); }
+                    b'R' if l.active => {
+                        l.asked += 1;
+                        l.reads += 1;
+                        let v: Vec<u8> = (0..l.inputs).flat_map(|_| [l.reads, 0, 0, 0]).collect();
+                        l.answer(b'r', &v);
+                    }
+                    b'X' => { l.active = false; l.answer(b'x', &[]); }
+                    _ => {}
+                }
+            }
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+
+    /// D4 and C7: one lost byte, either way, costs nothing but a second question, and the samples stay in
+    /// step; a board that restarted is noticed, also in a model that only writes; a dead one too.
+    #[test]
+    fn a_lost_byte_is_asked_for_again() {
+        let board = |inputs: u8| {
+            let l = std::sync::Arc::new(std::sync::Mutex::new(Line { inputs, ..Default::default() }));
+            let mut b = SerialBoard::on(Box::new(Wire(l.clone())), "COM9");
+            let mut ch = vec![IoChan { kind: IoKind::AnalogIn, pin: 0, pin2: 0 }; inputs as usize];
+            ch.push(IoChan { kind: IoKind::Pwm, pin: 9, pin2: 0 });
+            b.configure(&ch).unwrap();
+            (l, b)
+        };
+        for inputs in [0, 1, 3] {
+            for out in [false, true] {
+                for k in 0..5 {
+                    let (l, mut b) = board(inputs);
+                    b.read().unwrap();
+                    if out { l.lock().unwrap().lose_out = Some(k) } else { l.lock().unwrap().lose_in = Some(k) }
+                    // the reply is the newest one, then and at the next sample
+                    for _ in 0..3 {
+                        let v = b.read().unwrap_or_else(|e| panic!("{inputs} {out} {k}: {e}"));
+                        assert_eq!(v, vec![i32::from(l.lock().unwrap().reads); inputs as usize], "{inputs} {out} {k}");
+                        b.write(&[100]).unwrap();
+                    }
+                }
+            }
+        }
+        // a byte of the outputs' frame lost: the next question still gets through
+        let (l, mut b) = board(1);
+        l.lock().unwrap().lose_in = Some(4);
+        b.write(&[100]).unwrap();
+        assert!(b.read().is_ok());
+        for inputs in [0, 2] {
+            let (l, mut b) = board(inputs);
+            b.read().unwrap();
+            l.lock().unwrap().active = false; // the sketch started again
+            assert!(b.read().unwrap_err().contains("restarted during the run"));
+            let (l, mut b) = board(inputs);
+            l.lock().unwrap().dead = true;
+            assert!(b.read().unwrap_err().contains("stopped answering"));
+        }
+        // a reply that is late, not lost: the second one is not taken for the next sample's
+        let (l, mut b) = board(1);
+        l.lock().unwrap().tx.extend(frame(b'r', &[77, 0, 0, 0]));
+        b.asked_twice = true;
+        assert_eq!(b.read().unwrap(), [1]);
+    }
+
+    /// D5: what the upload tools print, in words that help. (Texts as avrdude, bossac and arduino-cli word
+    /// them, not from failed uploads on this PC.)
+    #[test]
+    fn upload_errors_say_what_to_do() {
+        let e = |t: &str| upload_error(t, "COM7", "arduino:avr:uno");
+        assert!(e("avrdude: ser_open(): can't open device \"\\\\.\\COM7\": The system cannot find the file specified.\nFailed uploading: uploading error: exit status 1").contains("COM7 was not found"));
+        assert!(e("avrdude: ser_open(): can't open device \"\\\\.\\COM7\": Access is denied.\nFailed uploading: uploading error: exit status 1").contains("in use"));
+        let c = e("C:\\x\\KinetusLabIO.ino:18:10: fatal error: Wire.h: No such file or directory\ncompilation terminated.\nError during build: exit status 1");
+        assert!(c.contains("did not compile") && c.contains("Wire.h"), "{c}");
+        assert!(e("avrdude: Device signature = 0x1e9801 (probably m2560)\navrdude: Expected signature for ATmega328P is 1E 95 0F").contains("not a"));
+        assert!(e("No device found on COM7\nFailed uploading: uploading error: exit status 1").contains("reset twice"));
+        // not about the port at all: the line that says something, not the exit status
+        let o = e("Sketch uses 9000 bytes\nError: this port of the tool does not support verify\nFailed uploading: uploading error: exit status 1");
+        assert!(o.contains("does not support verify") && !o.contains("not found"), "{o}");
+        assert!(e("").contains("gave no reason"));
     }
 
     #[test]

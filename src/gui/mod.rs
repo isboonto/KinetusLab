@@ -139,6 +139,11 @@ struct App {
     /// the main window's title as last set
     title: String,
     recover: Option<Vec<std::path::PathBuf>>,
+    /// autosaves put off (Later): kept for the next start
+    put_off: Vec<std::path::PathBuf>,
+    /// a model was recovered in this window: the next one gets a window of its own
+    recovered: bool,
+    recover_err: Option<String>,
     /// WP57 font refresh: (last rebuild, runs seen, a rebuild due at)
     font_refresh: (std::time::Instant, u64, Option<std::time::Instant>),
     /// bring a window to the front on its next frame
@@ -247,6 +252,9 @@ impl App {
             link_try: std::time::Instant::now(),
             title: String::new(),
             recover: start_session(),
+            put_off: vec![],
+            recovered: false,
+            recover_err: None,
             status_builder: "Ready".into(),
             status_editor: "Ready".into(),
             show_editor: false,
@@ -288,6 +296,7 @@ impl App {
 
     /// Show what the first screenshot captures.
     fn with_first_shot(mut self) -> App {
+        self.builder.name_first_model();
         if let Some(s) = &self.shot {
             match SHOTS[s.idx] {
                 Shot::Page(g, c) => {
@@ -469,7 +478,7 @@ impl App {
         }
         if args.get(1).is_some_and(|a| a == "--recover") {
             if let Some(p) = std::env::args_os().nth(2) {
-                self.builder.recover(std::path::Path::new(&p));
+                self.recovered = self.builder.recover(std::path::Path::new(&p));
             }
         }
         let path = std::env::args_os().nth(1).map(std::path::PathBuf::from).filter(|p| p.is_file());
@@ -710,9 +719,13 @@ impl App {
             if let common::SysSel::Custom(n) = &sel {
                 let f = crate::scape::model_path(&self.shared.registry.dir, n);
                 if f.is_file() && self.builder.model_name() != n {
-                    self.builder.open_path(&f);
-                    self.builder.publish(&mut self.shared.registry);
-                    self.shared.follow_builder = true;
+                    if self.builder.open_saved(&f, false) {
+                        self.builder.publish(&mut self.shared.registry);
+                        self.shared.follow_builder = true;
+                    } else {
+                        // changed work: the Save question comes first, in KinetusLab's window
+                        self.focus_main = true;
+                    }
                 }
             }
         }
@@ -1145,7 +1158,8 @@ impl App {
     fn autosave_and_recover(&mut self, ctx: &egui::Context) {
         if self.builder.modified() && self.autosaved.elapsed().as_secs() >= 120 && self.shot.is_none() {
             self.autosaved = std::time::Instant::now();
-            match self.builder.autosave(&autosave_dir()) {
+            let keep: Vec<_> = self.recover.iter().flatten().chain(&self.put_off).cloned().collect();
+            match self.builder.autosave(&autosave_dir(), &keep) {
                 Ok(p) => self.shared.status = format!("Autosaved a copy to {}", p.display()),
                 Err(e) => log_line(&format!("autosave failed: {e}")),
             }
@@ -1157,6 +1171,7 @@ impl App {
             return;
         }
         let mut pick: Option<Option<std::path::PathBuf>> = None;
+        let (mut later, mut all) = (false, false);
         egui::Modal::new(egui::Id::new("recover")).show(ctx, |ui| {
             ui.set_max_width(480.0);
             ui.label(RichText::new("Recover your work?").strong().size(16.0));
@@ -1181,16 +1196,47 @@ impl App {
                         log_line(&format!("recover in a new window failed: {e}"));
                     }
                 }
+                all = true;
                 pick = Some(Some(files[0].clone()));
             }
-            if ui.button(if files.len() == 1 { "Discard the autosave" } else { "Discard the autosaves" }).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                pick = Some(None);
+            if let Some(e) = &self.recover_err {
+                ui.colored_label(theme::pal().bad, e);
             }
+            ui.horizontal(|ui| {
+                if ui.button("Later").on_hover_text("Keep the autosaved copies and ask again at the next start (Esc)").clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    later = true;
+                }
+                if ui.button(if files.len() == 1 { "Discard the autosave" } else { "Discard the autosaves" })
+                    .on_hover_text("Delete them: this cannot be undone").clicked() {
+                    pick = Some(None);
+                }
+            });
         });
+        if later {
+            self.put_off.extend(self.recover.take().into_iter().flatten());
+            return;
+        }
         match pick {
             Some(Some(f)) => {
-                self.builder.recover(&f);
-                self.recover = None;
+                // one window holds one model: a second one opens in a window of its own
+                let ok = if self.recovered || self.builder.modified() {
+                    open_kinetuslab(&["--recover".as_ref(), f.as_os_str()])
+                } else if self.builder.recover(&f) {
+                    self.recovered = true;
+                    Ok(())
+                } else {
+                    Err(self.builder.open_error().unwrap_or("it could not be read").to_string())
+                };
+                self.recover_err = ok.as_ref().err().map(|e| format!("Not recovered: {e}. The autosaved file stays: {}", f.display()));
+                // the others stay on offer until each is answered
+                let left: Vec<_> = match (&ok, all) {
+                    (Ok(()), true) => vec![],
+                    (Ok(()), false) => files.into_iter().filter(|x| *x != f).collect(),
+                    (Err(_), true) => vec![f],
+                    (Err(_), false) => files,
+                };
+                self.recover = Some(left).filter(|l| !l.is_empty());
             }
             Some(None) => {
                 for f in &files {
@@ -1470,7 +1516,8 @@ impl eframe::App for App {
             let _ = std::fs::remove_file(clip_path());
         }
         // an unanswered Recover question keeps the autosaves for the next start
-        end_session(self.recover.is_some());
+        let keep: Vec<_> = self.recover.iter().flatten().chain(&self.put_off).cloned().collect();
+        end_session(&keep);
         common::close_viewers();
         self.shared.julia.stop();
         if self.remember_geom {
@@ -1896,19 +1943,27 @@ fn start_session_in(root: &std::path::Path) -> (Option<Session>, Option<Vec<std:
     (own, if crashed && !files.is_empty() { Some(files) } else { None })
 }
 
-/// WP58: a clean exit: the session lock and the autosaves go (`keep`: the autosaves stay, and the
+/// WP58: a clean exit: the session lock and the autosaves go (`keep`: these autosaves stay, and the
 /// lock too, so the next start asks again).
-fn end_session(keep: bool) {
+fn end_session(keep: &[std::path::PathBuf]) {
     // closing the file lets it be removed
     let Some((lock, dir)) = SESSION.lock().unwrap().take() else { return };
     drop(lock);
-    if keep {
-        return;
+    end_session_in(&dir, keep);
+}
+
+fn end_session_in(dir: &std::path::Path, keep: &[std::path::PathBuf]) {
+    let mut kept = false;
+    for p in autosaves_in(dir) {
+        if keep.contains(&p) {
+            kept = true;
+        } else {
+            let _ = std::fs::remove_file(p);
+        }
     }
-    for p in autosaves_in(&dir) {
-        let _ = std::fs::remove_file(p);
+    if !kept {
+        let _ = std::fs::remove_file(dir.join("session.lock"));
     }
-    let _ = std::fs::remove_file(dir.join("session.lock"));
 }
 
 #[cfg(all(test, windows))]
@@ -1945,6 +2000,28 @@ mod session_tests {
         let (e, fe) = start_session_in(&root);
         assert_eq!(fe, None);
         drop(e);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Later: that autosave stays through a clean exit and is offered again; the others go.
+    #[test]
+    fn an_autosave_put_off_is_offered_again() {
+        let root = std::env::temp_dir().join(format!("kl_session_later_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (a, _) = start_session_in(&root);
+        for n in ["a", "b"] {
+            std::fs::write(root.join(format!("{n}.kinetus")), n).unwrap();
+        }
+        drop(a);
+        end_session_in(&root, &[root.join("b.kinetus")]);
+        let (b, fb) = start_session_in(&root);
+        assert_eq!(fb, Some(vec![root.join("b.kinetus")]));
+        drop(b);
+        end_session_in(&root, &[]);
+        assert!(!root.join("session.lock").exists() && !root.join("b.kinetus").exists());
+        let (c, fc) = start_session_in(&root);
+        assert_eq!(fc, None);
+        drop(c);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

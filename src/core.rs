@@ -866,8 +866,20 @@ pub fn defective_marginal(a: &crate::linalg::Mat) -> Option<(Complex64, usize)> 
     None
 }
 
+/// A pole this close to the imaginary axis counts as on it. The size of the rounding error of a
+/// computed pole: a double pole at 0 beside a fast pole p comes out at about √(ε·|p|). (It was 1e-5
+/// of the fastest pole: a tank with a time constant of minutes beside a fast valve was called an
+/// integrator, bug hunt B1.)
 pub fn marginal_tol(poles: &[Complex64]) -> f64 {
-    1e-5 * poles.iter().map(|p| p.norm()).fold(1.0, f64::max)
+    let fast = poles.iter().map(|p| p.norm()).fold(1.0, f64::max);
+    (10.0 * (f64::EPSILON * fast).sqrt()).max(1e-5)
+}
+
+/// The time `t` of a sample (k·h) as its decimal number: 0.7000000000000001 s is 0.7 s, so a step at
+/// 0.7 s happens at that sample (Julia's simulate rounds its times the same way).
+pub fn snap_time(t: f64) -> f64 {
+    let q = if t.abs() < 4000.0 { 1e12 } else { 1e9 };
+    if t.abs() < 4e6 { (t * q).round() / q } else { t }
 }
 
 pub fn describe_poles(poles: &[Complex64]) -> Vec<PoleInfo> {

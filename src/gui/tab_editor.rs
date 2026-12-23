@@ -251,15 +251,17 @@ impl EditorTab {
                     self.compile();
                     if self.msg.as_ref().is_some_and(|m| m.0) {
                         shared.status = match shared.registry.add(&self.name, &self.text, self.base_dir.clone()) {
-                            Ok(()) => format!("Added '{}' to the system list ({})", self.name, shared.registry.dir.display()),
+                            Ok(kept) => format!("Added '{}' to the system list ({}){}", self.name, shared.registry.dir.display(), super::common::kept_text(&kept)),
                             Err(e) => format!("Could not store model: {e}"),
                         };
                     }
                 }
                 let exists = shared.registry.get(&self.name).is_some();
                 if ui.add_enabled(exists, egui::Button::new("🗑 Remove from list")).clicked() {
-                    shared.registry.remove(&self.name);
-                    shared.status = format!("Removed '{}'", self.name);
+                    shared.status = match shared.registry.remove(&self.name) {
+                        Ok(kept) => format!("Removed '{}'{}", self.name, super::common::kept_text(&kept)),
+                        Err(e) => format!("Could not remove '{}': {e}", self.name),
+                    };
                 }
                 if ui.button("Open in MuJoCo viewer").clicked() {
                     shared.status = match launch_external_viewer(&self.text, self.base_dir.as_deref()) {

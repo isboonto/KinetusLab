@@ -118,6 +118,23 @@ impl Doc {
         self.text != self.saved
     }
 
+    /// The text on disk when another program changed the file since it was read or saved here.
+    fn changed_outside(&self) -> Option<String> {
+        let t = std::fs::read_to_string(self.path.as_ref()?).ok()?.replace("\r\n", "\n");
+        (t != self.saved.replace("\r\n", "\n")).then_some(t)
+    }
+
+    /// Take over a change made outside when there are no edits here to lose. True when it did.
+    fn follow_disk(&mut self) -> bool {
+        if self.dirty() {
+            return false;
+        }
+        let Some(t) = self.changed_outside() else { return false };
+        self.saved = t.clone();
+        self.text = t;
+        true
+    }
+
     fn file_label(&self) -> String {
         self.path.as_deref().map(plain).unwrap_or_else(|| self.name())
     }
@@ -328,6 +345,10 @@ struct Ide {
     pluto: Pluto,
     status: String,
     confirm_close: Option<usize>,
+    /// a file to save that another program changed since it was read: ask before writing over it
+    outside: Option<usize>,
+    /// when the shown file was last compared with the disk
+    disk_seen: std::time::Instant,
     /// closing with unsaved files: ask first (true: because KinetusLab closed)
     quit_ask: Option<bool>,
     /// the close is decided: let it through
@@ -548,6 +569,8 @@ impl Ide {
             pluto: Pluto { child: None, rx: None, log: vec![], url: None, state: PlutoState::Off, pending: vec![] },
             status: "Starting Julia…".into(),
             confirm_close: None,
+            outside: None,
+            disk_seen: std::time::Instant::now(),
             quit_ask: None,
             quitting: false,
             fig: None,
@@ -1013,6 +1036,7 @@ impl Ide {
     fn open_file(&mut self, p: &Path) {
         if let Some(i) = self.docs.iter().position(|d| d.path.as_deref() == Some(p)) {
             self.cur = i;
+            self.docs[i].follow_disk();
             return;
         }
         match std::fs::read_to_string(p) {
@@ -1046,6 +1070,12 @@ impl Ide {
     fn save(&mut self, as_new: bool) -> bool {
         let Some(d) = self.docs.get_mut(self.cur) else { return false };
         let fresh = as_new || d.path.is_none();
+        // changed by another program too (OneDrive, VS Code, KinetusLab): never write over it unasked
+        if !fresh && d.changed_outside().is_some_and(|t| t != d.text) {
+            self.outside = Some(self.cur);
+            self.status = format!("{} was changed outside Julia Editor: not saved yet", d.name());
+            return false;
+        }
         let path = match (&d.path, as_new) {
             (Some(p), false) => p.clone(),
             _ => match rfd::FileDialog::new().set_directory(&self.folder).set_file_name(format!("{}.jl", d.name().trim_end_matches(".jl")))
@@ -1081,6 +1111,7 @@ impl Ide {
             return;
         }
         self.docs.remove(i);
+        self.outside = None;
         if self.docs.is_empty() {
             self.new_doc(String::new());
         }
@@ -1092,7 +1123,9 @@ impl Ide {
         if self.paused.is_some() {
             return self.step(Step::Continue);
         }
-        let Some(d) = self.docs.get(self.cur) else { return };
+        let Some(d) = self.docs.get_mut(self.cur) else { return };
+        // what runs is what the tab shows
+        d.follow_disk();
         if d.path.is_some() && d.dirty() && !self.save(false) {
             return;
         }
@@ -2500,6 +2533,39 @@ impl Ide {
                     });
                 });
         }
+        if let Some(i) = self.outside {
+            let name = self.docs.get(i).map(|d| d.name()).unwrap_or_default();
+            egui::Window::new("The file was changed outside").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label(format!("Another program changed {name} after it was opened here, and you changed it here too."));
+                    ui.horizontal(|ui| {
+                        if ui.button("Save mine as…").on_hover_text("Keep both: your text goes to another file").clicked() {
+                            self.outside = None;
+                            self.cur = i;
+                            self.save(true);
+                        }
+                        if ui.button("Overwrite the file").on_hover_text("Your text replaces the other program's changes").clicked() {
+                            self.outside = None;
+                            self.cur = i;
+                            // the changes on disk are known now
+                            if let Some(t) = self.docs.get(i).and_then(|d| d.changed_outside()) {
+                                self.docs[i].saved = t;
+                            }
+                            self.save(false);
+                        }
+                        if ui.button("Load the file").on_hover_text("Your changes in this tab are lost").clicked() {
+                            self.outside = None;
+                            if let Some(d) = self.docs.get_mut(i) {
+                                d.text = d.saved.clone();
+                                d.follow_disk();
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.outside = None;
+                        }
+                    });
+                });
+        }
         if let Some(i) = self.confirm_close {
             let name = self.docs.get(i).map(|d| d.name()).unwrap_or_default();
             egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -2665,13 +2731,7 @@ impl Ide {
     /// Open `p` in a tab; a tab that already shows it (with no unsaved edits) is reloaded from disk.
     fn open_or_reload(&mut self, p: &Path) {
         if let Some(i) = self.docs.iter().position(|d| d.path.as_deref() == Some(p)) {
-            if !self.docs[i].dirty() {
-                if let Ok(text) = std::fs::read_to_string(p) {
-                    let text = text.replace("\r\n", "\n");
-                    self.docs[i].saved = text.clone();
-                    self.docs[i].text = text;
-                }
-            }
+            self.docs[i].follow_disk();
             self.cur = i;
             self.mode = Mode::Edit;
         } else {
@@ -2707,6 +2767,15 @@ impl eframe::App for Ide {
         }
         self.poll_julia();
         self.poll_pluto();
+        // the tab shown follows a file changed by another program, as long as it has no edits
+        if self.disk_seen.elapsed().as_secs_f32() > 2.0 {
+            self.disk_seen = std::time::Instant::now();
+            if let Some(d) = self.docs.get_mut(self.cur) {
+                if d.follow_disk() {
+                    self.status = format!("{} was changed outside Julia Editor: loaded again", d.name());
+                }
+            }
+        }
         self.screenshot(ui);
         self.poll_app();
         if self.splash.is_some() {
@@ -3119,7 +3188,25 @@ pub fn run() {
 
 #[cfg(test)]
 mod dot_tests {
-    use super::{code_line, moved_dots};
+    use super::{Doc, code_line, moved_dots};
+
+    /// A file another program changes: a tab without edits follows it, a tab with edits notices.
+    #[test]
+    fn a_file_changed_outside() {
+        let p = std::env::temp_dir().join(format!("kl_outside_{}.jl", std::process::id()));
+        std::fs::write(&p, "x = 1\r\n").unwrap();
+        let mut d = Doc { path: Some(p.clone()), text: "x = 1\n".into(), saved: "x = 1\n".into(), untitled: 0, cursor: None, dots: vec![] };
+        assert!(d.changed_outside().is_none() && !d.follow_disk(), "line ends are no change");
+        std::fs::write(&p, "x = 2\n").unwrap();
+        assert!(d.follow_disk());
+        assert_eq!((d.text.as_str(), d.dirty()), ("x = 2\n", false));
+        d.text = "x = 3\n".into();
+        std::fs::write(&p, "x = 4\n").unwrap();
+        assert!(!d.follow_disk(), "edits here are not lost");
+        assert_eq!(d.changed_outside().as_deref(), Some("x = 4\n"));
+        std::fs::remove_file(&p).unwrap();
+        assert!(d.changed_outside().is_none(), "a deleted file is written again");
+    }
 
     #[test]
     fn a_red_dot_goes_to_the_next_line_with_code() {

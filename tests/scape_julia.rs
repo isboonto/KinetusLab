@@ -15,6 +15,99 @@ fn lead_lag_loop() -> Diagram {
     d
 }
 
+fn link(d: &mut Diagram, a: u32, b: u32, q: &str) {
+    d.wires.push(scape::Wire::new(scape::PortRef::new(a, "y"), scape::PortRef::new(b, q)));
+}
+
+/// The MPC lab with signals called as Julia's functions and the file's own variables (C5), a square wave
+/// of a negative amplitude (C4), and a loop closed by a PID with Ki only (D1).
+fn awkward_names() -> Diagram {
+    use scape::BKind;
+    let mut d = scape::mpc_mass_spring();
+    let sc = d.add_named("Names", BKind::Scope { n: 8 }, [900.0, 600.0]);
+    let mut p = d.add_named("sum", BKind::SigGen { wave: scape::Wave::Square, amp: -2.0, freq: 1.5, bias: 0.25 }, [0.0, 600.0]);
+    link(&mut d, p, sc, "in1");
+    let tf = |k: f64| BKind::TransferFcn { num: vec![k, 1.0], den: vec![0.1, 1.0] };
+    for (i, (n, k)) in [("TF", tf(0.0)), ("a_TF", tf(0.02)), ("pr", BKind::Gain { k: -1.5 }), ("length", tf(0.0)), ("c_length", BKind::Gain { k: 2.0 })].into_iter().enumerate() {
+        let b = d.add_named(n, k, [100.0, 600.0]);
+        link(&mut d, p, b, "u");
+        link(&mut d, b, sc, &format!("in{}", i + 2));
+        p = b;
+    }
+    let e = d.add_named("max", BKind::Sum { signs: "+-".into() }, [0.0, 800.0]);
+    let g = d.add_named("clamp", BKind::Gain { k: 2.0 }, [0.0, 800.0]);
+    let i = d.add_named("rem", BKind::Pid { kp: 0.0, ki: 1.5, kd: 0.0, n: 100.0, lo: -0.4, hi: 0.4 }, [0.0, 800.0]);
+    link(&mut d, p, e, "in1");
+    link(&mut d, e, i, "u");
+    link(&mut d, i, g, "u");
+    link(&mut d, g, e, "in2");
+    link(&mut d, i, sc, "in7");
+    link(&mut d, e, sc, "in8");
+    d
+}
+
+/// C1 and C3: an exported model with an MPC and Julia Function blocks (one in a subsystem) runs from its
+/// folder: the script names the code files it includes, and the Scopes are those of the diagram.
+#[test]
+fn an_export_with_julia_functions_runs() {
+    use scape::BKind;
+    let cfg = JuliaConfig::detect();
+    if cfg.project.is_empty() {
+        eprintln!("skipped: KinetusLab.jl project not found");
+        return;
+    }
+    let mut d = scape::mpc_mass_spring();
+    d.stop_time = 1.0;
+    let reference = d.simulate("m").unwrap();
+    // the reference signal passes through two Julia Functions that change nothing
+    let (step, mpc) = (d.by_name("Reference").unwrap().id, d.by_name("MPC").unwrap().id);
+    let a = d.add_named("Fa", BKind::JuliaFcn { n_in: 1, n_out: 1 }, [0.0, 500.0]);
+    let mut inner = Diagram::default();
+    let (i, f, o) = (inner.add_named("In1", BKind::Inport, [0.0, 0.0]), inner.add_named("Fb", BKind::JuliaFcn { n_in: 1, n_out: 1 }, [100.0, 0.0]),
+                     inner.add_named("Out1", BKind::Outport, [200.0, 0.0]));
+    inner.wires.push(scape::Wire::new(scape::PortRef::new(i, "y"), scape::PortRef::new(f, "u1")));
+    inner.wires.push(scape::Wire::new(scape::PortRef::new(f, "y1"), scape::PortRef::new(o, "u")));
+    let sub = d.add_named("Ctl", BKind::Subsystem { inner, mask: None }, [200.0, 500.0]);
+    d.wires.retain(|w| !(w.a.block == step && w.b.block == mpc) && !(w.b.block == step && w.a.block == mpc));
+    link(&mut d, step, a, "u1");
+    d.wires.push(scape::Wire::new(scape::PortRef::new(a, "y1"), scape::PortRef::new(sub, "In1")));
+    d.wires.push(scape::Wire::new(scape::PortRef::new(sub, "Out1"), scape::PortRef::new(mpc, "ref")));
+    let p = scape::julia_program(&d, "fexp", Some(&cfg.project)).unwrap();
+    let files: Vec<&str> = p.code.iter().map(|c| c.3.as_str()).collect();
+    assert_eq!(files.len(), 2);
+    for f in &files {
+        assert!(p.controller.contains(&format!("\"{f}\"")) && p.script.contains(f), "{f}:\n{}", p.controller);
+    }
+    assert_eq!(p.controller.matches("jf_out(r::Real").count(), 1);
+    assert!(p.script.contains("# Scope \"Position\"") && p.script.contains("sig(\"Reference\")"), "{}", p.script);
+    let dir = std::env::temp_dir().join(format!("mlab_export_fcn_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for c in &p.code {
+        std::fs::write(dir.join(&c.3), "g(t, u, s) = u[1]\n").unwrap();
+    }
+    std::fs::write(dir.join("fexp.xml"), &p.xml).unwrap();
+    std::fs::write(dir.join("fexp_controller.jl"), &p.controller).unwrap();
+    let sp = dir.join("fexp.jl");
+    std::fs::write(&sp, format!("{}\nforeach(v -> println(\"F \", v), sig(\"MPC\"))\n", p.script.split("## Plots").next().unwrap())).unwrap();
+    let res = Command::new(&cfg.julia).arg(format!("--project={}", cfg.project)).arg("--startup-file=no").arg(&sp).output().unwrap();
+    let text = String::from_utf8_lossy(&res.stdout);
+    assert!(res.status.success(), "Julia failed:\n{text}\n{}", String::from_utf8_lossy(&res.stderr));
+    let got: Vec<f64> = text.lines().filter_map(|l| l.strip_prefix("F ")?.parse().ok()).collect();
+    let want = reference.trace("Force", "MPC").unwrap();
+    assert!(got.len() + 1 >= want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn mpc_long_horizon() -> Diagram {
+    let mut d = scape::mpc_mass_spring();
+    for b in d.blocks.iter_mut() {
+        if let scape::BKind::Mpc(m) = &mut b.kind {
+            (m.nc, m.r) = (25, m.r * 1e-3);
+        }
+    }
+    d
+}
+
 fn rk4(mut d: Diagram) -> Diagram {
     d.integrator = scape::Integrator::Rk4;
     d
@@ -50,6 +143,9 @@ fn cases() -> Vec<(&'static str, Diagram)> {
         ("rotary_pendulum", scape::lab_rotary_pendulum()),
         ("ball_and_beam", scape::lab_ball_and_beam()),
         ("mpc", scape::mpc_mass_spring()),
+        ("names", awkward_names()),
+        // a long control horizon and a small R: the QP needs its exact solve (B7)
+        ("mpc_exact", mpc_long_horizon()),
         // State MPC and tube MPC (the wet road: the real car and the plan part)
         ("car_mpc", scape::car_lane_change_mpc()),
         ("lqr_cart_pole", scape::lqr_cart_pole()),
