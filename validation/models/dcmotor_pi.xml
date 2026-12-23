@@ -1,0 +1,31 @@
+<mujoco model="dcmotor_pi">
+<!-- made in KinetusLab -->
+<compiler angle="radian" boundmass="1e-7" boundinertia="1e-10"/>
+<option timestep="0.001" integrator="RK4" gravity="0 0 -9.81">
+  <flag contact="disable"/>
+</option>
+<visual>
+  <global offwidth="2048" offheight="2048"/>
+  <quality shadowsize="4096"/>
+  <headlight ambient=".35 .35 .35" diffuse=".5 .5 .5"/>
+</visual>
+<asset>
+  <texture name="sky" type="skybox" builtin="gradient" rgb1=".96 .97 1" rgb2=".78 .82 .9" width="256" height="256"/>
+  <texture name="grid" type="2d" builtin="checker" rgb1=".93 .93 .93" rgb2=".84 .85 .88" width="512" height="512"/>
+  <material name="grid" texture="grid" texrepeat="1.6667 1.6667" texuniform="true" reflectance="0.08"/>
+</asset>
+<worldbody>
+  <light pos="0 -2 4" dir="0 0.4 -1" diffuse=".7 .7 .7" castshadow="true"/>
+  <geom name="floor" type="plane" size="3 3 .1" pos="0 0 -0.125" material="grid"/>
+  <body name="b_Shaft" pos="0 0 0">
+    <joint name="Shaft" type="hinge" axis="0 0 1" damping="0.1"/>
+    <body name="Rotor" pos="0 0 0"><inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/><geom type="cylinder" size="0.06 0.015" mass="0" rgba="0.8 0.45 0.1 1"/></body>
+  </body>
+</worldbody>
+<actuator>
+  <motor name="Shaft_t" joint="Shaft" gear="1"/>
+</actuator>
+<sensor>
+  <jointvel name="Shaft_w" joint="Shaft"/>
+</sensor>
+</mujoco>

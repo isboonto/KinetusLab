@@ -1,0 +1,160 @@
+{
+  "format": "mujoco_lab_model_builder",
+  "version": 2,
+  "name": "pendulum",
+  "diagram": {
+    "blocks": [
+      {
+        "id": 1,
+        "name": "World",
+        "kind": {
+          "type": "World"
+        },
+        "pos": [
+          30.0,
+          60.0
+        ]
+      },
+      {
+        "id": 2,
+        "name": "Pivot",
+        "kind": {
+          "type": "Revolute",
+          "axis": "Y",
+          "k": 0.0,
+          "c": 0.0,
+          "q_eq": 0.0,
+          "q0": 120.0,
+          "v0": 0.0,
+          "actuated": false,
+          "sense_q": true,
+          "sense_v": true
+        },
+        "pos": [
+          180.0,
+          60.0
+        ]
+      },
+      {
+        "id": 3,
+        "name": "Centre",
+        "kind": {
+          "type": "Transform",
+          "t": [
+            0.0,
+            0.0,
+            -0.3
+          ],
+          "axis": "Z",
+          "angle": 0.0
+        },
+        "pos": [
+          330.0,
+          60.0
+        ]
+      },
+      {
+        "id": 4,
+        "name": "Rod",
+        "kind": {
+          "type": "Solid",
+          "shape": "Cylinder",
+          "size": [
+            0.01,
+            0.6,
+            0.0
+          ],
+          "mass": 0.2,
+          "inertia": {
+            "Custom": [
+              0.006,
+              0.006,
+              0.00001
+            ]
+          },
+          "color": [
+            0.16,
+            0.44,
+            0.84
+          ]
+        },
+        "pos": [
+          480.0,
+          60.0
+        ]
+      },
+      {
+        "id": 5,
+        "name": "Scope",
+        "kind": {
+          "type": "Scope",
+          "n": 2
+        },
+        "pos": [
+          480.0,
+          200.0
+        ]
+      }
+    ],
+    "wires": [
+      {
+        "a": {
+          "block": 1,
+          "port": "F"
+        },
+        "b": {
+          "block": 2,
+          "port": "B"
+        }
+      },
+      {
+        "a": {
+          "block": 2,
+          "port": "F"
+        },
+        "b": {
+          "block": 3,
+          "port": "B"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "F"
+        },
+        "b": {
+          "block": 4,
+          "port": "R"
+        }
+      },
+      {
+        "a": {
+          "block": 2,
+          "port": "q"
+        },
+        "b": {
+          "block": 5,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 2,
+          "port": "w"
+        },
+        "b": {
+          "block": 5,
+          "port": "in2"
+        }
+      }
+    ],
+    "next_id": 6,
+    "gravity": [
+      0.0,
+      0.0,
+      -9.81
+    ],
+    "stop_time": 10.0,
+    "timestep": 0.001
+  }
+}

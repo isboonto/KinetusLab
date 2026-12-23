@@ -1,0 +1,389 @@
+{
+  "format": "mujoco_lab_model_builder",
+  "version": 2,
+  "name": "cartpole_lqr",
+  "diagram": {
+    "blocks": [
+      {
+        "id": 1,
+        "name": "World",
+        "kind": {
+          "type": "World"
+        },
+        "pos": [
+          30.0,
+          60.0
+        ]
+      },
+      {
+        "id": 2,
+        "name": "Rail",
+        "kind": {
+          "type": "Transform",
+          "t": [
+            0.0,
+            0.0,
+            0.3
+          ],
+          "axis": "Z",
+          "angle": 0.0
+        },
+        "pos": [
+          170.0,
+          60.0
+        ]
+      },
+      {
+        "id": 3,
+        "name": "Cart",
+        "kind": {
+          "type": "Prismatic",
+          "axis": "X",
+          "k": 0.0,
+          "c": 0.1,
+          "q_eq": 0.0,
+          "q0": 0.0,
+          "v0": 0.0,
+          "actuated": true,
+          "sense_q": true,
+          "sense_v": true
+        },
+        "pos": [
+          320.0,
+          60.0
+        ]
+      },
+      {
+        "id": 4,
+        "name": "CartBody",
+        "kind": {
+          "type": "Solid",
+          "shape": "Box",
+          "size": [
+            0.3,
+            0.2,
+            0.1
+          ],
+          "mass": 1.0,
+          "inertia": "FromShape",
+          "color": [
+            0.16,
+            0.44,
+            0.84
+          ]
+        },
+        "pos": [
+          470.0,
+          0.0
+        ]
+      },
+      {
+        "id": 5,
+        "name": "Pole",
+        "kind": {
+          "type": "Revolute",
+          "axis": "Y",
+          "k": 0.0,
+          "c": 0.0,
+          "q_eq": 0.0,
+          "q0": 5.0,
+          "v0": 0.0,
+          "actuated": false,
+          "sense_q": true,
+          "sense_v": true
+        },
+        "pos": [
+          470.0,
+          110.0
+        ]
+      },
+      {
+        "id": 6,
+        "name": "PoleCentre",
+        "kind": {
+          "type": "Transform",
+          "t": [
+            0.0,
+            0.0,
+            0.3
+          ],
+          "axis": "Z",
+          "angle": 0.0
+        },
+        "pos": [
+          620.0,
+          60.0
+        ]
+      },
+      {
+        "id": 7,
+        "name": "PoleRod",
+        "kind": {
+          "type": "Solid",
+          "shape": "Cylinder",
+          "size": [
+            0.015,
+            0.6,
+            0.0
+          ],
+          "mass": 0.2,
+          "inertia": "FromShape",
+          "color": [
+            0.92,
+            0.42,
+            0.12
+          ]
+        },
+        "pos": [
+          770.0,
+          60.0
+        ]
+      },
+      {
+        "id": 8,
+        "name": "CartTarget",
+        "kind": {
+          "type": "Step",
+          "t0": 1.0,
+          "y0": 0.0,
+          "y1": 0.5
+        },
+        "pos": [
+          30.0,
+          300.0
+        ]
+      },
+      {
+        "id": 9,
+        "name": "LQR",
+        "kind": {
+          "type": "StateFeedback",
+          "k": [
+            -10.0,
+            -63.897,
+            -10.883,
+            -12.186
+          ],
+          "nbar": -10.0
+        },
+        "pos": [
+          250.0,
+          320.0
+        ]
+      },
+      {
+        "id": 10,
+        "name": "ForceLimit",
+        "kind": {
+          "type": "Saturation",
+          "lo": -30.0,
+          "hi": 30.0
+        },
+        "pos": [
+          420.0,
+          320.0
+        ]
+      },
+      {
+        "id": 11,
+        "name": "CartPosition",
+        "kind": {
+          "type": "Scope",
+          "n": 2
+        },
+        "pos": [
+          620.0,
+          260.0
+        ]
+      },
+      {
+        "id": 12,
+        "name": "PoleAngle",
+        "kind": {
+          "type": "Scope",
+          "n": 1
+        },
+        "pos": [
+          620.0,
+          380.0
+        ]
+      }
+    ],
+    "wires": [
+      {
+        "a": {
+          "block": 1,
+          "port": "F"
+        },
+        "b": {
+          "block": 2,
+          "port": "B"
+        }
+      },
+      {
+        "a": {
+          "block": 2,
+          "port": "F"
+        },
+        "b": {
+          "block": 3,
+          "port": "B"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "F"
+        },
+        "b": {
+          "block": 4,
+          "port": "R"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "F"
+        },
+        "b": {
+          "block": 5,
+          "port": "B"
+        }
+      },
+      {
+        "a": {
+          "block": 5,
+          "port": "F"
+        },
+        "b": {
+          "block": 6,
+          "port": "B"
+        }
+      },
+      {
+        "a": {
+          "block": 6,
+          "port": "F"
+        },
+        "b": {
+          "block": 7,
+          "port": "R"
+        }
+      },
+      {
+        "a": {
+          "block": 8,
+          "port": "y"
+        },
+        "b": {
+          "block": 9,
+          "port": "r"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "p"
+        },
+        "b": {
+          "block": 9,
+          "port": "x1"
+        }
+      },
+      {
+        "a": {
+          "block": 5,
+          "port": "q"
+        },
+        "b": {
+          "block": 9,
+          "port": "x2"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "v"
+        },
+        "b": {
+          "block": 9,
+          "port": "x3"
+        }
+      },
+      {
+        "a": {
+          "block": 5,
+          "port": "w"
+        },
+        "b": {
+          "block": 9,
+          "port": "x4"
+        }
+      },
+      {
+        "a": {
+          "block": 9,
+          "port": "y"
+        },
+        "b": {
+          "block": 10,
+          "port": "u"
+        }
+      },
+      {
+        "a": {
+          "block": 10,
+          "port": "y"
+        },
+        "b": {
+          "block": 3,
+          "port": "f"
+        }
+      },
+      {
+        "a": {
+          "block": 8,
+          "port": "y"
+        },
+        "b": {
+          "block": 11,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "p"
+        },
+        "b": {
+          "block": 11,
+          "port": "in2"
+        }
+      },
+      {
+        "a": {
+          "block": 5,
+          "port": "q"
+        },
+        "b": {
+          "block": 12,
+          "port": "in1"
+        }
+      }
+    ],
+    "next_id": 13,
+    "gravity": [
+      0.0,
+      0.0,
+      -9.81
+    ],
+    "stop_time": 6.0,
+    "timestep": 0.001,
+    "card": {
+      "goal": "Balance the cart-pole with LQR state feedback u = N·r − K·x and move the cart 0.5 m.",
+      "change": "The gains, or open ⚙ Design K (LQR)… on the LQR block and change the weights Q, R; Design, then Apply.",
+      "observe": "CartPosition: target and cart position [m]; PoleAngle [rad]. The canvas names the state at each x input.",
+      "expect": "With Q = diag(10, 50, 1, 1), R = 0.1: K = [−10, −63.9, −10.9, −12.2], N = −10; the pole recovers from 5° and the cart ends at 0.5 m."
+    }
+  }
+}

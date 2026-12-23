@@ -1,0 +1,117 @@
+{
+  "format": "mujoco_lab_model_builder",
+  "version": 2,
+  "name": "friction",
+  "diagram": {
+    "blocks": [
+      {
+        "id": 1,
+        "name": "World",
+        "kind": {
+          "type": "World"
+        },
+        "pos": [
+          30.0,
+          60.0
+        ]
+      },
+      {
+        "id": 2,
+        "name": "Slide",
+        "kind": {
+          "type": "Prismatic",
+          "axis": "X",
+          "k": 0.0,
+          "c": 0.0,
+          "q_eq": 0.0,
+          "q0": 0.0,
+          "v0": 1.0,
+          "actuated": false,
+          "sense_q": true,
+          "sense_v": false,
+          "friction": 2.0
+        },
+        "pos": [
+          180.0,
+          60.0
+        ]
+      },
+      {
+        "id": 3,
+        "name": "Block",
+        "kind": {
+          "type": "Solid",
+          "shape": "Box",
+          "size": [
+            0.1,
+            0.1,
+            0.1
+          ],
+          "mass": 1.0,
+          "inertia": "FromShape",
+          "color": [
+            0.16,
+            0.44,
+            0.84
+          ]
+        },
+        "pos": [
+          330.0,
+          60.0
+        ]
+      },
+      {
+        "id": 4,
+        "name": "Scope",
+        "kind": {
+          "type": "Scope",
+          "n": 1
+        },
+        "pos": [
+          330.0,
+          200.0
+        ]
+      }
+    ],
+    "wires": [
+      {
+        "a": {
+          "block": 1,
+          "port": "F"
+        },
+        "b": {
+          "block": 2,
+          "port": "B"
+        }
+      },
+      {
+        "a": {
+          "block": 2,
+          "port": "F"
+        },
+        "b": {
+          "block": 3,
+          "port": "R"
+        }
+      },
+      {
+        "a": {
+          "block": 2,
+          "port": "p"
+        },
+        "b": {
+          "block": 4,
+          "port": "in1"
+        }
+      }
+    ],
+    "next_id": 5,
+    "gravity": [
+      0.0,
+      0.0,
+      -9.81
+    ],
+    "stop_time": 1.0,
+    "timestep": 0.001
+  }
+}

@@ -1,0 +1,392 @@
+{
+  "format": "mujoco_lab_model_builder",
+  "version": 2,
+  "name": "dcmotor_pi",
+  "diagram": {
+    "blocks": [
+      {
+        "id": 1,
+        "name": "V1",
+        "kind": {
+          "type": "VoltageSource"
+        },
+        "pos": [
+          360.0,
+          300.0
+        ]
+      },
+      {
+        "id": 2,
+        "name": "Gnd1",
+        "kind": {
+          "type": "ElecRef"
+        },
+        "pos": [
+          520.0,
+          440.0
+        ]
+      },
+      {
+        "id": 3,
+        "name": "Ra",
+        "kind": {
+          "type": "Resistor",
+          "r": 1.0
+        },
+        "pos": [
+          520.0,
+          260.0
+        ]
+      },
+      {
+        "id": 4,
+        "name": "La",
+        "kind": {
+          "type": "Inductor",
+          "l": 0.5,
+          "i0": 0.0
+        },
+        "pos": [
+          680.0,
+          260.0
+        ]
+      },
+      {
+        "id": 5,
+        "name": "I_a",
+        "kind": {
+          "type": "CurrentSensor"
+        },
+        "pos": [
+          840.0,
+          260.0
+        ]
+      },
+      {
+        "id": 6,
+        "name": "Motor",
+        "kind": {
+          "type": "EmConverter",
+          "k": 0.01
+        },
+        "pos": [
+          1000.0,
+          300.0
+        ]
+      },
+      {
+        "id": 7,
+        "name": "Gnd2",
+        "kind": {
+          "type": "ElecRef"
+        },
+        "pos": [
+          1000.0,
+          440.0
+        ]
+      },
+      {
+        "id": 8,
+        "name": "World",
+        "kind": {
+          "type": "World"
+        },
+        "pos": [
+          1000.0,
+          40.0
+        ]
+      },
+      {
+        "id": 9,
+        "name": "Shaft",
+        "kind": {
+          "type": "Revolute",
+          "axis": "Z",
+          "k": 0.0,
+          "c": 0.1,
+          "q_eq": 0.0,
+          "q0": 0.0,
+          "v0": 0.0,
+          "actuated": true,
+          "sense_q": false,
+          "sense_v": true
+        },
+        "pos": [
+          1160.0,
+          40.0
+        ]
+      },
+      {
+        "id": 10,
+        "name": "Rotor",
+        "kind": {
+          "type": "Solid",
+          "shape": "Cylinder",
+          "size": [
+            0.06,
+            0.03,
+            0.0
+          ],
+          "mass": 1.0,
+          "inertia": {
+            "Custom": [
+              0.01,
+              0.01,
+              0.01
+            ]
+          },
+          "color": [
+            0.8,
+            0.45,
+            0.1
+          ]
+        },
+        "pos": [
+          1320.0,
+          40.0
+        ]
+      },
+      {
+        "id": 11,
+        "name": "Scope",
+        "kind": {
+          "type": "Scope",
+          "n": 3
+        },
+        "pos": [
+          1340.0,
+          260.0
+        ]
+      },
+      {
+        "id": 12,
+        "name": "Speed_ref",
+        "kind": {
+          "type": "Step",
+          "t0": 0.5,
+          "y0": 0.0,
+          "y1": 1.0
+        },
+        "pos": [
+          40.0,
+          160.0
+        ]
+      },
+      {
+        "id": 13,
+        "name": "Error",
+        "kind": {
+          "type": "Sum",
+          "signs": "+-"
+        },
+        "pos": [
+          200.0,
+          160.0
+        ]
+      },
+      {
+        "id": 14,
+        "name": "PI",
+        "kind": {
+          "type": "Pid",
+          "kp": 100.0,
+          "ki": 200.0,
+          "kd": 0.0,
+          "n": 100.0,
+          "lo": 0.0,
+          "hi": 0.0
+        },
+        "pos": [
+          200.0,
+          300.0
+        ]
+      }
+    ],
+    "wires": [
+      {
+        "a": {
+          "block": 1,
+          "port": "n"
+        },
+        "b": {
+          "block": 2,
+          "port": "g"
+        }
+      },
+      {
+        "a": {
+          "block": 1,
+          "port": "p"
+        },
+        "b": {
+          "block": 3,
+          "port": "p"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "n"
+        },
+        "b": {
+          "block": 4,
+          "port": "p"
+        }
+      },
+      {
+        "a": {
+          "block": 4,
+          "port": "n"
+        },
+        "b": {
+          "block": 5,
+          "port": "p"
+        }
+      },
+      {
+        "a": {
+          "block": 5,
+          "port": "n"
+        },
+        "b": {
+          "block": 6,
+          "port": "p"
+        }
+      },
+      {
+        "a": {
+          "block": 6,
+          "port": "n"
+        },
+        "b": {
+          "block": 7,
+          "port": "g"
+        }
+      },
+      {
+        "a": {
+          "block": 8,
+          "port": "F"
+        },
+        "b": {
+          "block": 9,
+          "port": "B"
+        }
+      },
+      {
+        "a": {
+          "block": 9,
+          "port": "F"
+        },
+        "b": {
+          "block": 10,
+          "port": "R"
+        }
+      },
+      {
+        "a": {
+          "block": 6,
+          "port": "t"
+        },
+        "b": {
+          "block": 9,
+          "port": "t"
+        }
+      },
+      {
+        "a": {
+          "block": 9,
+          "port": "w"
+        },
+        "b": {
+          "block": 6,
+          "port": "w"
+        }
+      },
+      {
+        "a": {
+          "block": 12,
+          "port": "y"
+        },
+        "b": {
+          "block": 13,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 9,
+          "port": "w"
+        },
+        "b": {
+          "block": 13,
+          "port": "in2"
+        }
+      },
+      {
+        "a": {
+          "block": 13,
+          "port": "y"
+        },
+        "b": {
+          "block": 14,
+          "port": "u"
+        }
+      },
+      {
+        "a": {
+          "block": 14,
+          "port": "y"
+        },
+        "b": {
+          "block": 1,
+          "port": "v"
+        }
+      },
+      {
+        "a": {
+          "block": 12,
+          "port": "y"
+        },
+        "b": {
+          "block": 11,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 9,
+          "port": "w"
+        },
+        "b": {
+          "block": 11,
+          "port": "in2"
+        }
+      },
+      {
+        "a": {
+          "block": 5,
+          "port": "i"
+        },
+        "b": {
+          "block": 11,
+          "port": "in3"
+        }
+      }
+    ],
+    "next_id": 15,
+    "gravity": [
+      0.0,
+      0.0,
+      -9.81
+    ],
+    "stop_time": 3.0,
+    "timestep": 0.001,
+    "card": {
+      "goal": "Control the motor's speed with a PI controller that sets the armature voltage: e = ω_ref − ω, V = Kp·e + Ki∫e (Kp = 100, Ki = 200).",
+      "change": "Kp and Ki; La (the electrical lag); a voltage limit (the PID's output limits, e.g. ±12 V).",
+      "observe": "The Scope: the 1 rad/s reference, the speed Shaft.w [rad/s] and the armature current I_a [A].",
+      "expect": "No steady-state error (the integral). 31 % overshoot (1.31 rad/s, 0.24 s after the step), within 2 % from 0.77 s after it; the voltage starts at Kp·1 = 100 V. With output limits ±12 V (anti-windup holds the integral) there is no overshoot, and the speed is within 2 % after 1.6 s."
+    }
+  }
+}

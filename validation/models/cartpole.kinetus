@@ -1,0 +1,224 @@
+{
+  "format": "mujoco_lab_model_builder",
+  "version": 2,
+  "name": "cartpole",
+  "diagram": {
+    "blocks": [
+      {
+        "id": 1,
+        "name": "World",
+        "kind": {
+          "type": "World"
+        },
+        "pos": [
+          30.0,
+          60.0
+        ]
+      },
+      {
+        "id": 2,
+        "name": "Cart",
+        "kind": {
+          "type": "Prismatic",
+          "axis": "X",
+          "k": 0.0,
+          "c": 0.1,
+          "q_eq": 0.0,
+          "q0": 0.0,
+          "v0": 0.0,
+          "actuated": false,
+          "sense_q": true,
+          "sense_v": false
+        },
+        "pos": [
+          180.0,
+          60.0
+        ]
+      },
+      {
+        "id": 3,
+        "name": "CartBody",
+        "kind": {
+          "type": "Solid",
+          "shape": "Box",
+          "size": [
+            0.3,
+            0.2,
+            0.1
+          ],
+          "mass": 1.0,
+          "inertia": "FromShape",
+          "color": [
+            0.16,
+            0.44,
+            0.84
+          ]
+        },
+        "pos": [
+          330.0,
+          0.0
+        ]
+      },
+      {
+        "id": 4,
+        "name": "Pole",
+        "kind": {
+          "type": "Revolute",
+          "axis": "Y",
+          "k": 0.0,
+          "c": 0.0,
+          "q_eq": 0.0,
+          "q0": 30.0,
+          "v0": 0.0,
+          "actuated": false,
+          "sense_q": true,
+          "sense_v": false
+        },
+        "pos": [
+          330.0,
+          110.0
+        ]
+      },
+      {
+        "id": 5,
+        "name": "PoleCentre",
+        "kind": {
+          "type": "Transform",
+          "t": [
+            0.0,
+            0.0,
+            0.3
+          ],
+          "axis": "Z",
+          "angle": 0.0
+        },
+        "pos": [
+          480.0,
+          110.0
+        ]
+      },
+      {
+        "id": 6,
+        "name": "PoleRod",
+        "kind": {
+          "type": "Solid",
+          "shape": "Cylinder",
+          "size": [
+            0.01,
+            0.6,
+            0.0
+          ],
+          "mass": 0.2,
+          "inertia": {
+            "Custom": [
+              0.006,
+              0.006,
+              0.00001
+            ]
+          },
+          "color": [
+            0.16,
+            0.44,
+            0.84
+          ]
+        },
+        "pos": [
+          630.0,
+          110.0
+        ]
+      },
+      {
+        "id": 7,
+        "name": "Scope",
+        "kind": {
+          "type": "Scope",
+          "n": 2
+        },
+        "pos": [
+          630.0,
+          240.0
+        ]
+      }
+    ],
+    "wires": [
+      {
+        "a": {
+          "block": 1,
+          "port": "F"
+        },
+        "b": {
+          "block": 2,
+          "port": "B"
+        }
+      },
+      {
+        "a": {
+          "block": 2,
+          "port": "F"
+        },
+        "b": {
+          "block": 3,
+          "port": "R"
+        }
+      },
+      {
+        "a": {
+          "block": 2,
+          "port": "F"
+        },
+        "b": {
+          "block": 4,
+          "port": "B"
+        }
+      },
+      {
+        "a": {
+          "block": 4,
+          "port": "F"
+        },
+        "b": {
+          "block": 5,
+          "port": "B"
+        }
+      },
+      {
+        "a": {
+          "block": 5,
+          "port": "F"
+        },
+        "b": {
+          "block": 6,
+          "port": "R"
+        }
+      },
+      {
+        "a": {
+          "block": 2,
+          "port": "p"
+        },
+        "b": {
+          "block": 7,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 4,
+          "port": "q"
+        },
+        "b": {
+          "block": 7,
+          "port": "in2"
+        }
+      }
+    ],
+    "next_id": 8,
+    "gravity": [
+      0.0,
+      0.0,
+      -9.81
+    ],
+    "stop_time": 5.0,
+    "timestep": 0.001
+  }
+}

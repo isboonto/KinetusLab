@@ -1,0 +1,242 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}\usepackage{lmodern,microtype}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{float,amsmath,booktabs,graphicx,caption,xcolor,tabularx,enumitem}
+\usepackage[colorlinks,linkcolor=blue!50!black,urlcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
+\captionsetup{font=small,labelfont=bf}
+\setlist{itemsep=2pt,topsep=4pt}
+\graphicspath{{figures/}}
+\input{tables/numbers}
+\makeatletter\newcommand{\rows}[1]{\@@input tables/#1 }\makeatother
+\newcommand{\kl}{KinetusLab}
+\newcommand{\file}[1]{\texttt{\detokenize{#1}}}
+\title{Validation of \kl{} 1.0.0-beta.10 against MATLAB}
+\author{\kl{} project}
+\date{23 December 2026}
+\begin{document}
+\maketitle
+
+\begin{abstract}\noindent
+\kl{} is an open-source program for modelling and controlling mechanical systems, built on the MuJoCo physics engine.
+This report compares its results with MATLAB \MatlabVersion{} on eleven groups of cases: linear step responses,
+linearisation, frequency response, stability margins, sampled PID control, large nonlinear motions, closed control loops,
+Coulomb friction and a closed mechanism. The MATLAB side uses its own equations of motion and shares only the
+parameters with \kl{}. With the RK4 integrator, three nonlinear mechanisms agree with MATLAB's solvers to better than
+0.001\,\%. With the default integrator at a time step of 1\,ms, the control loops agree within about 1\,\%, but
+free nonlinear motions can be wrong by up to 13\,\%, so \textbf{RK4 is recommended for published results}.
+\end{abstract}
+
+\section{Summary}
+
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{6.2cm}X>{\raggedright\arraybackslash}p{4.4cm}@{}}
+\toprule
+What was checked & Reference & Largest difference \\ \midrule
+Step responses, 3 linear systems & \texttt{step}, \texttt{stepinfo} & 0.11\,\% \\
+$A$ and $B$ matrices, 7 operating points & Exact Jacobian of the equations & $1.4\times10^{-10}$ (relative) \\
+Frequency response, 25 frequencies & \texttt{freqresp} & \FreqMag\,dB, \FreqPhase\,deg \\
+Stability margins & \texttt{margin} & Below 0.001 in every value \\
+Sampled PID with a force limit & Same control law, exact plant & \PidYpct\,\% (position) \\
+Nonlinear motion, RK4 & \texttt{ode89}, \texttt{ode113} & below 0.001\,\% \\
+Nonlinear motion, implicitfast & \texttt{ode89}, \texttt{ode113} & \textbf{up to 13\,\%} after 5\,s \\
+Control loops drawn as blocks & Transfer functions, \texttt{ode89} & 1.0\,\% at $h=1$\,ms \\
+LQR gains & \texttt{lqr} & Rounding (3 decimals) \\
+\bottomrule
+\end{tabularx}
+\caption{Results at a time step of $h=1$\,ms. Percentages refer to the largest value of the reference signal.}
+\end{table}
+
+\noindent Three points matter to anyone who publishes results from \kl{}:
+\begin{enumerate}
+\item \textbf{Select RK4 for nonlinear motion} (\emph{Model settings}). The default, MuJoCo's \emph{implicitfast}, is first
+      order: it is robust, but its error falls only in proportion to the time step.
+\item \textbf{The controller runs once per time step.} \kl{} holds each controller output over the step, like a digital
+      controller. Compared with an ideal continuous controller, this leaves a difference proportional to $h$, with either integrator.
+\item \textbf{Contact between bodies was not tested.} Contacts are switched off in all of these models.
+\end{enumerate}
+
+\section{Method}
+
+\paragraph{\kl{}.} The cases were run without the graphical interface, by the program's own simulation code
+(started from \file{examples/validation.rs}). The code that computes the results is the same as in the release 1.0.0-beta.10, with MuJoCo 4.1.0.
+Cases~1 to~5 use the built-in systems of the Analysis window at $h=1$\,ms. Cases~6 to~11 use models drawn as block
+diagrams, each run with $h=4$, 2, 1, 0.5 and 0.25\,ms. The drawn models are saved in \file{models} and open in \kl{}.
+
+\paragraph{MATLAB.} Each script contains its own model. Linear systems use the Control System Toolbox. Nonlinear
+systems are integrated from the equations in the appendix. These equations were also derived symbolically from the
+energies (Lagrange); at 200 random states per system the largest residual was \LagrangeErr.
+
+\paragraph{Error of the reference.} Every nonlinear reference was computed with both \texttt{ode89} and \texttt{ode113}
+(relative tolerance $10^{-12}$). They differ by at most \RefTol{}, so smaller differences from \kl{} should be read as
+``below \RefTol{}''.
+
+\paragraph{Measure.} The error is the largest absolute difference over the whole run, on a grid of 4\,ms (2\,ms in the
+sampled PID case). Percentages divide it by the largest absolute value of the reference.
+
+\section{Linear systems}
+
+\subsection{Step responses}
+\begin{figure}[H]\centering\includegraphics[width=\textwidth]{steps}
+\caption{Step responses: 5\,N on the mass-spring-damper, 10\,V on the DC motor, 5\,N on the second of two masses.}\label{fig:steps}\end{figure}
+\begin{table}[H]\centering\small
+\begin{tabular}{@{}lccccc@{}}\toprule
+ & \multicolumn{2}{c}{Step response} & \multicolumn{3}{c}{MATLAB / \kl{}} \\ \cmidrule(lr){2-3}\cmidrule(l){4-6}
+System & Error & [\%] & Rise time [s] & Settling time [s] & Overshoot [\%] \\ \midrule
+\rows{steps}\bottomrule\end{tabular}
+\caption{Step responses and their metrics. The error is in m, rad/s and m.}\end{table}
+\noindent \texttt{stepinfo} was given a time grid of 0.1\,ms. On its own default grid it reports an overshoot of 48.515\,\% for the
+mass-spring-damper; the exact value is $100\,e^{-\pi\zeta/\sqrt{1-\zeta^2}}=48.640$\,\%.
+
+\subsection{Linearisation}
+\begin{table}[H]\centering\small
+\begin{tabular}{@{}lcccc@{}}\toprule
+ & \multicolumn{2}{c}{Relative error} & \multicolumn{2}{c}{Rightmost pole [rad/s]} \\ \cmidrule(lr){2-3}\cmidrule(l){4-5}
+Operating point & $A$ & $B$ & MATLAB & \kl{} \\ \midrule
+\rows{linearisation}\bottomrule\end{tabular}
+\caption{Linear models. The error is the largest difference of an element, divided by the largest element.}\end{table}
+
+\subsection{Frequency response}
+\kl{} measures a frequency response as in a laboratory: it applies a sine force, waits until the motion settles, and fits a
+sine to the output. Figure~\ref{fig:freq} compares 25 such measurements with the exact response. The largest
+differences are \FreqMag\,dB and \FreqPhase\,deg.
+\begin{figure}[H]\centering\includegraphics[width=0.86\textwidth]{frequency}
+\caption{Two masses: force on the second mass to its position.}\label{fig:freq}\end{figure}
+
+\subsection{Stability margins}
+The loop is a PID controller ($K_p=200$, $K_i=400$, $K_d=20$, filter $N=200$) with the mass-spring-damper, without delay
+and with a delay of 5\,ms.
+\begin{table}[H]\centering\small
+\begin{tabular}{@{}lcccc@{}}\toprule
+ & \multicolumn{2}{c}{No delay} & \multicolumn{2}{c}{Delay 5\,ms} \\ \cmidrule(lr){2-3}\cmidrule(l){4-5}
+ & MATLAB & \kl{} & MATLAB & \kl{} \\ \midrule
+\rows{margins}\bottomrule\end{tabular}
+\caption{Gain and phase margins. Without delay the phase never reaches $-180^\circ$, so there is no gain margin.}\end{table}
+
+\subsection{Sampled PID control}
+The same controller runs every 10\,ms with its force limited to $\pm8$\,N and anti-windup, for a setpoint of 0.1\,m. The
+MATLAB script repeats the control law and propagates the plant exactly between samples. The largest differences are
+\PidY\,m (\PidYpct\,\%) in position and \PidU\,N (\PidUpct\,\%) in force. They come from the implicitfast integrator: when its update rule replaces the exact plant, the same law reproduces the \kl{} result to rounding.
+
+\section{Nonlinear motion}
+
+Three mechanisms move freely through large angles:
+\begin{itemize}
+\item \textbf{Pendulum:} a rod without friction, released $120^\circ$ from hanging, for 10\,s.
+\item \textbf{Cart-pole:} released $30^\circ$ from upright without a force, so the pole falls and swings through to the other side, for 5\,s.
+\item \textbf{Rotary pendulum:} the arm turns at $180^\circ$/s and the rod starts $60^\circ$ from upright, for 5\,s.
+\end{itemize}
+\begin{figure}[H]\centering\includegraphics[width=\textwidth]{nonlinear}
+\caption{Top: MATLAB and \kl{} (RK4) at $h=1$\,ms. Bottom: absolute error with both integrators.}\label{fig:nonlinear}\end{figure}
+
+\noindent The pendulum also has an exact solution. Its period is $T=4K(\sin^2 60^\circ)/\omega_0$, with $K$ the complete elliptic
+integral: \PeriodExact\,s. \kl{} gives \PeriodRk\,s with RK4 and \PeriodFast\,s with implicitfast. Its energy, which
+should be constant, changes by a fraction of \EnergyRk{} with RK4 and \EnergyFast{} with implicitfast.
+
+\begin{table}[H]\centering\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}llccccc@{}}\toprule
+ & & \multicolumn{5}{c}{Largest error in $\theta$ [rad] at $h$ =} \\ \cmidrule(l){3-7}
+ & Integrator & 4\,ms & 2\,ms & 1\,ms & 0.5\,ms & 0.25\,ms \\ \midrule
+\rows{sweep}\bottomrule\end{tabular}
+\caption{Effect of the time step. The third row of each group is explained in the text.}\label{tab:sweep}\end{table}
+\begin{figure}[H]\centering\includegraphics[width=0.92\textwidth]{convergence}
+\caption{The error falls in proportion to $h$ with implicitfast, and about as $h^4$ with RK4 (reference with the joint masses).
+The last RK4 points are below the accuracy of the reference.}\label{fig:conv}\end{figure}
+
+\paragraph{Why the RK4 error stops falling.} In the second row of each group the error with RK4 no longer depends on $h$. The
+cause is a small difference between the models. MuJoCo does not accept a moving part without mass, so \kl{} gives each joint without its own body a
+mass of $10^{-7}$\,kg and an inertia of $10^{-10}$\,kg\,m$^2$. When the reference includes these values, the error falls
+to $10^{-11}$\,rad or less at $h=0.25$\,ms and shows the expected fourth order (Figure~\ref{fig:conv}). For
+models of ordinary size the effect is negligible, but it could matter for parts that weigh less than about a gram.
+
+\section{Models drawn as block diagrams}
+\begin{table}[H]\centering\small
+\begin{tabular}{@{}llcccc@{}}\toprule
+ & & \multicolumn{2}{c}{implicitfast (default)} & \multicolumn{2}{c}{RK4} \\ \cmidrule(lr){3-4}\cmidrule(l){5-6}
+Model & Signal & Error & [\%] & Error & [\%] \\ \midrule
+\rows{drawn}\bottomrule\end{tabular}
+\caption{All drawn models at $h=1$\,ms. Models without mechanics have no integrator to choose.}\label{tab:drawn}\end{table}
+\begin{figure}[H]\centering\includegraphics[width=\textwidth]{loops}
+\caption{Control loops at $h=1$\,ms with the default integrator. In the windup case the curve without anti-windup is shown.}\label{fig:loops}\end{figure}
+
+\paragraph{LQR gains.} For the cart-pole, \texttt{lqr} and \kl{} give the gains $K$ and the setpoint gain $N$ as
+\[\begin{aligned}\text{MATLAB:}\quad&[\GainsM]\\ \text{\kl{}:}\quad&[\GainsK]\end{aligned}\]
+\kl{} rounds them to three decimals by design.
+
+\paragraph{Why RK4 does not improve the control loops.} In closed loop both integrators give a similar error, which halves when $h$ is halved.
+The reference assumes a continuous controller, whereas \kl{} updates the controller once per step and holds its output. When the
+MATLAB script also holds the force for 1\,ms, the LQR cart-pole with RK4 agrees within \HeldX\,m and \HeldTheta\,rad. The
+remaining difference in Table~\ref{tab:drawn} is therefore the effect of sampling, and not an error of the simulation.
+
+\paragraph{Windup reference.} Because this controller switches, its reference repeats the control law with a step of 10\,\textmu s. Doubling that step
+changes the result by \WindupTol.
+
+\section{Friction and closed mechanisms}
+MuJoCo treats Coulomb friction and closed mechanisms as soft constraints, so a small error is expected.
+\begin{itemize}
+\item \textbf{Friction:} a 1\,kg block slides at 1\,m/s against 2\,N. It must stop after 0.5\,s and 0.25\,m.
+\item \textbf{Slider-crank:} the piston's position must match the one given by the crank angle ($r=0.1$\,m, $l=0.3$\,m).
+\end{itemize}
+\begin{table}[H]\centering\footnotesize
+\begin{tabular}{@{}llccccc@{}}\toprule
+ & & \multicolumn{5}{c}{Largest error at $h$ =} \\ \cmidrule(l){3-7}
+ & Integrator & 4\,ms & 2\,ms & 1\,ms & 0.5\,ms & 0.25\,ms \\ \midrule
+\rows{constraints}\bottomrule\end{tabular}
+\caption{Soft constraints.}\end{table}
+\noindent The friction error with RK4 stays at 0.1\,mm (0.04\,\% of the distance) whatever the time step, because it comes from the soft friction model.
+For the slider-crank, only the geometry was checked, not the forces.
+
+\section{Limits of this validation}
+\begin{itemize}
+\item Contact and impact between bodies were not tested. MuJoCo's contact model is soft and differs from other tools.
+\item The comparison is with MATLAB's solvers and toolboxes, not with Simulink or Simscape Multibody models.
+\item Nothing was compared with measurements on real hardware. The report shows that the equations are solved
+      correctly, not that a model describes a particular machine.
+\item The cases are small, with one to four joints. Large mechanisms, the Koopman and MPC blocks, and the Arduino blocks are not covered.
+\item The report was prepared by the \kl{} project itself. The scripts are supplied so that others can repeat it.
+\end{itemize}
+
+\section{Using these results in a paper}
+\begin{enumerate}
+\item Choose RK4 in \emph{Model settings} and state the integrator, the time step and the controller's sample time.
+\item Repeat the main run with half the time step and report the change.
+\item Compare your own main case with a second tool. The scripts here can serve as a starting point.
+\item Cite MuJoCo~\cite{todorov} and give the versions of \kl{} and MuJoCo.
+\end{enumerate}
+
+\section{How to repeat it}
+\begin{enumerate}
+\item In \file{mujoco_lab_rs}, \texttt{cargo run {-}{-}release {-}{-}example validation {-}{-} validation} writes the \kl{} results to
+      \file{validation/data} (about 10\,s).
+\item In MATLAB, in \file{validation/matlab}: \file{run_all} computes the references, prints every error, and writes the figures and tables
+      (about 3\,min). The first step can be skipped, because the \kl{} results are included.
+\item In \file{validation/report}: \file{pdflatex validation_report} (twice).
+\end{enumerate}
+
+\appendix
+\section{Equations of motion}
+With $s=\sin\theta$, $c=\cos\theta$, $I$ the inertia of the rod about its centre, $l$ the distance from the hinge to that centre, and $g=9.81$\,m/s$^2$.
+
+\paragraph{Pendulum} ($\theta=0$ hanging): $\;(I+ml^2)\ddot\theta+b\dot\theta+mgl\,s=\tau$.
+\paragraph{Cart-pole} ($\theta=0$ upright):
+\[\begin{aligned}(M+m)\ddot x+ml\,c\,\ddot\theta-ml\,s\,\dot\theta^2+b\dot x&=F\\ ml\,c\,\ddot x+(I+ml^2)\ddot\theta-mgl\,s&=0\end{aligned}\]
+\paragraph{Rotary pendulum} ($\theta=0$ upright, arm angle $\varphi$, inertia $I_z$ along the rod, $D=ml^2+I-I_z$):
+\[\begin{aligned}\left(J+mr^2+(ml^2+I)s^2+I_z c^2\right)\ddot\varphi+mrl\,c\,\ddot\theta-mrl\,s\,\dot\theta^2+2D\,s\,c\,\dot\varphi\dot\theta+b\dot\varphi&=\tau\\
+mrl\,c\,\ddot\varphi+(ml^2+I)\ddot\theta-D\,s\,c\,\dot\varphi^2-mgl\,s+c_\theta\dot\theta&=0\end{aligned}\]
+
+\begin{table}[H]\centering\small
+\begin{tabular}{@{}ll@{}}\toprule
+Drawn model & Parameters (SI units) \\ \midrule
+Pendulum & $m=0.2$, $l=0.3$, $I=0.006$, $b=0$ \\
+Cart-pole, free & $M=1$, $m=0.2$, $l=0.3$, $I=0.006$, $b=0.1$ \\
+Rotary pendulum & $J=0.004$, $r=0.2$, $m=0.1$, $l=0.15$, $I=7.5\times10^{-4}$, $I_z=2\times10^{-6}$, \\ & $b=0.002$, $c_\theta=0.0002$ \\
+LQR cart-pole & $M=1$, $m=0.2$, $l=0.3$, $I=m(3\cdot0.015^2+0.6^2)/12$, $b=0.1$, $|F|\le30$; \\ & $Q=\mathrm{diag}(10,50,1,1)$, $R=0.1$ \\
+Motor speed PI & $R=1$, $L=0.5$, $K=0.01$, $J=0.01$, $b=0.1$; $K_p=100$, $K_i=200$ \\
+PID with a load step & plant $1/(s(s+2))$; $K_p=10$, $K_i=4$, $K_d=3$, $N=50$; load $-2$ at 6\,s \\
+Windup & plant $1/(4s+1)$, $|u|\le1.2$; $K_p=3$, $K_i=1.5$ \\ \bottomrule\end{tabular}
+\caption{Parameters of the drawn models. Those of the built-in systems are in the scripts of cases 1 and 2.}\end{table}
+
+\begin{thebibliography}{9}
+\bibitem{todorov} E.~Todorov, T.~Erez and Y.~Tassa, ``MuJoCo: A physics engine for model-based control,'' in \emph{Proc.\ IEEE/RSJ
+International Conference on Intelligent Robots and Systems (IROS)}, 2012, pp.~5026--5033.
+\end{thebibliography}
+\end{document}

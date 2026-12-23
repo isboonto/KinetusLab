@@ -1,0 +1,50 @@
+<mujoco model="slider_crank">
+<!-- made in KinetusLab -->
+<compiler angle="radian" boundmass="1e-7" boundinertia="1e-10"/>
+<option timestep="0.001" integrator="RK4" gravity="0 0 -9.81">
+  <flag contact="disable"/>
+</option>
+<statistic extent="4"/>
+<visual>
+  <global offwidth="2048" offheight="2048"/>
+  <quality shadowsize="4096"/>
+  <headlight ambient=".35 .35 .35" diffuse=".5 .5 .5"/>
+</visual>
+<asset>
+  <texture name="sky" type="skybox" builtin="gradient" rgb1=".96 .97 1" rgb2=".78 .82 .9" width="256" height="256"/>
+  <texture name="grid" type="2d" builtin="checker" rgb1=".93 .93 .93" rgb2=".84 .85 .88" width="512" height="512"/>
+  <material name="grid" texture="grid" texrepeat="1.6667 1.6667" texuniform="true" reflectance="0.08"/>
+</asset>
+<worldbody>
+  <light pos="0 -2 4" dir="0 0.4 -1" diffuse=".7 .7 .7" castshadow="true"/>
+  <geom name="floor" type="plane" size="1000 1000 .1" pos="0 0 -0.35045265" material="grid"/>
+  <body name="b_Crank" pos="0 0 0">
+    <joint name="Crank" type="hinge" axis="0 1 0" damping="0.002"/>
+    <body name="CrankBar" pos="0.05 -0.015 0"><geom type="box" size="0.05 0.006 0.01" mass="0.5" rgba="0.16 0.44 0.84 1"/></body>
+    <site name="s_CrankPin_B" pos="0.1 0 0" size=".004" rgba="0 0 0 0"/>
+  </body>
+  <body name="b_Slide" pos="0.4 0 0">
+    <joint name="Slide" type="slide" axis="1 0 0" damping="0.5" ref="0.4"/>
+    <body name="Piston" pos="0 0 0"><geom type="box" size="0.025 0.03 0.025" mass="0.3" rgba="0.12 0.62 0.45 1"/></body>
+    <body name="b_PistonPin" pos="0 0 0">
+      <joint name="PistonPin" type="hinge" axis="0 1 0"/>
+      <body name="Rod" pos="-0.15 0 0"><geom type="box" size="0.15 0.006 0.01" mass="0.2" rgba="0.92 0.42 0.12 1"/></body>
+      <site name="s_CrankPin_F" pos="-0.3 0 0" size=".004" rgba="0 0 0 0"/>
+    </body>
+  </body>
+</worldbody>
+<equality>
+  <connect name="CrankPin" site1="s_CrankPin_B" site2="s_CrankPin_F" solref="0.002 1" solimp="0.9999 0.9999 0.001 0.5 2"/>
+</equality>
+<tendon>
+  <fixed name="CrankPin_angle"><joint joint="PistonPin" coef="1"/><joint joint="Crank" coef="-1"/></fixed>
+</tendon>
+<actuator>
+  <motor name="Crank_t" joint="Crank" gear="1"/>
+</actuator>
+<sensor>
+  <jointpos name="Crank_q" joint="Crank"/>
+  <jointvel name="Crank_w" joint="Crank"/>
+  <jointpos name="Slide_p" joint="Slide"/>
+</sensor>
+</mujoco>

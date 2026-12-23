@@ -1,0 +1,239 @@
+{
+  "format": "mujoco_lab_model_builder",
+  "version": 2,
+  "name": "pid_load",
+  "diagram": {
+    "blocks": [
+      {
+        "id": 1,
+        "name": "Setpoint",
+        "kind": {
+          "type": "Step",
+          "t0": 0.5,
+          "y0": 0.0,
+          "y1": 1.0
+        },
+        "pos": [
+          40.0,
+          80.0
+        ],
+        "unit": "rad"
+      },
+      {
+        "id": 2,
+        "name": "Error",
+        "kind": {
+          "type": "Sum",
+          "signs": "+-"
+        },
+        "pos": [
+          180.0,
+          80.0
+        ]
+      },
+      {
+        "id": 3,
+        "name": "PID",
+        "kind": {
+          "type": "Pid",
+          "kp": 10.0,
+          "ki": 4.0,
+          "kd": 3.0,
+          "n": 50.0,
+          "lo": 0.0,
+          "hi": 0.0
+        },
+        "pos": [
+          320.0,
+          80.0
+        ]
+      },
+      {
+        "id": 4,
+        "name": "Load",
+        "kind": {
+          "type": "Step",
+          "t0": 6.0,
+          "y0": 0.0,
+          "y1": -2.0
+        },
+        "pos": [
+          320.0,
+          220.0
+        ]
+      },
+      {
+        "id": 5,
+        "name": "PlusLoad",
+        "kind": {
+          "type": "Sum",
+          "signs": "++"
+        },
+        "pos": [
+          470.0,
+          80.0
+        ]
+      },
+      {
+        "id": 6,
+        "name": "Plant",
+        "kind": {
+          "type": "TransferFcn",
+          "num": [
+            1.0
+          ],
+          "den": [
+            1.0,
+            2.0,
+            0.0
+          ]
+        },
+        "pos": [
+          610.0,
+          80.0
+        ]
+      },
+      {
+        "id": 7,
+        "name": "Scope",
+        "kind": {
+          "type": "Scope",
+          "n": 3
+        },
+        "pos": [
+          800.0,
+          70.0
+        ]
+      },
+      {
+        "id": 8,
+        "name": "Torque",
+        "kind": {
+          "type": "Gain",
+          "k": 1.0
+        },
+        "pos": [
+          610.0,
+          220.0
+        ],
+        "unit": "N·m"
+      }
+    ],
+    "wires": [
+      {
+        "a": {
+          "block": 1,
+          "port": "y"
+        },
+        "b": {
+          "block": 2,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 2,
+          "port": "y"
+        },
+        "b": {
+          "block": 3,
+          "port": "u"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "y"
+        },
+        "b": {
+          "block": 5,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 4,
+          "port": "y"
+        },
+        "b": {
+          "block": 5,
+          "port": "in2"
+        }
+      },
+      {
+        "a": {
+          "block": 5,
+          "port": "y"
+        },
+        "b": {
+          "block": 6,
+          "port": "u"
+        }
+      },
+      {
+        "a": {
+          "block": 6,
+          "port": "y"
+        },
+        "b": {
+          "block": 2,
+          "port": "in2"
+        }
+      },
+      {
+        "a": {
+          "block": 1,
+          "port": "y"
+        },
+        "b": {
+          "block": 7,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 6,
+          "port": "y"
+        },
+        "b": {
+          "block": 7,
+          "port": "in2"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "y"
+        },
+        "b": {
+          "block": 8,
+          "port": "u"
+        }
+      },
+      {
+        "a": {
+          "block": 8,
+          "port": "y"
+        },
+        "b": {
+          "block": 7,
+          "port": "in3"
+        }
+      }
+    ],
+    "next_id": 9,
+    "gravity": [
+      0.0,
+      0.0,
+      -9.81
+    ],
+    "stop_time": 14.0,
+    "timestep": 0.001,
+    "card": {
+      "goal": "PID control of a motor-like plant 1/(s(s + 2)) (an integrator: angle from torque), with a load torque of −2 from t = 6 s.",
+      "change": "Ki (set it to 0 and the load leaves an error of Load/Kp = 0.2), Kd (less damping, more overshoot), Kp.",
+      "observe": "The Scope: setpoint and output [rad] above, the controller's torque u [N·m] below.",
+      "expect": "12 % overshoot (peak 1.12 at t = 1.56 s), settled by t = 6 s. The load pulls the output down to 0.83 (t ≈ 7.1 s); the integral action brings it back (0.99 at t = 14 s), with u ending at +2 to hold the load. At the step, u jumps to 160 (= Kp + Kd·N) for a moment: the derivative kick (Kd acts on the step in the error)."
+    }
+  }
+}

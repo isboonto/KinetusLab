@@ -1,0 +1,29 @@
+<mujoco model="friction">
+<!-- made in KinetusLab -->
+<compiler angle="radian" boundmass="1e-7" boundinertia="1e-10"/>
+<option timestep="0.001" integrator="RK4" gravity="0 0 -9.81">
+  <flag contact="disable"/>
+</option>
+<statistic extent="4"/>
+<visual>
+  <global offwidth="2048" offheight="2048"/>
+  <quality shadowsize="4096"/>
+  <headlight ambient=".35 .35 .35" diffuse=".5 .5 .5"/>
+</visual>
+<asset>
+  <texture name="sky" type="skybox" builtin="gradient" rgb1=".96 .97 1" rgb2=".78 .82 .9" width="256" height="256"/>
+  <texture name="grid" type="2d" builtin="checker" rgb1=".93 .93 .93" rgb2=".84 .85 .88" width="512" height="512"/>
+  <material name="grid" texture="grid" texrepeat="1.6667 1.6667" texuniform="true" reflectance="0.08"/>
+</asset>
+<worldbody>
+  <light pos="0 -2 4" dir="0 0.4 -1" diffuse=".7 .7 .7" castshadow="true"/>
+  <geom name="floor" type="plane" size="1000 1000 .1" pos="0 0 -0.1" material="grid"/>
+  <body name="b_Slide" pos="0 0 0">
+    <joint name="Slide" type="slide" axis="1 0 0" frictionloss="2" solimpfriction="0.9999 0.9999 0.001 0.5 2"/>
+    <body name="Block" pos="0 0 0"><geom type="box" size="0.05 0.05 0.05" mass="1" rgba="0.16 0.44 0.84 1"/></body>
+  </body>
+</worldbody>
+<sensor>
+  <jointpos name="Slide_p" joint="Slide"/>
+</sensor>
+</mujoco>

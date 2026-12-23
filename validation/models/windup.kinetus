@@ -1,0 +1,278 @@
+{
+  "format": "mujoco_lab_model_builder",
+  "version": 2,
+  "name": "windup",
+  "diagram": {
+    "blocks": [
+      {
+        "id": 1,
+        "name": "Setpoint",
+        "kind": {
+          "type": "Step",
+          "t0": 1.0,
+          "y0": 0.0,
+          "y1": 1.0
+        },
+        "pos": [
+          40.0,
+          160.0
+        ]
+      },
+      {
+        "id": 2,
+        "name": "Scope",
+        "kind": {
+          "type": "Scope",
+          "n": 3
+        },
+        "pos": [
+          840.0,
+          150.0
+        ]
+      },
+      {
+        "id": 3,
+        "name": "Error_windup",
+        "kind": {
+          "type": "Sum",
+          "signs": "+-"
+        },
+        "pos": [
+          180.0,
+          60.0
+        ]
+      },
+      {
+        "id": 4,
+        "name": "PI_windup",
+        "kind": {
+          "type": "Pid",
+          "kp": 3.0,
+          "ki": 1.5,
+          "kd": 0.0,
+          "n": 100.0,
+          "lo": 0.0,
+          "hi": 0.0
+        },
+        "pos": [
+          320.0,
+          60.0
+        ]
+      },
+      {
+        "id": 5,
+        "name": "Plant_windup",
+        "kind": {
+          "type": "TransferFcn",
+          "num": [
+            1.0
+          ],
+          "den": [
+            4.0,
+            1.0
+          ]
+        },
+        "pos": [
+          640.0,
+          60.0
+        ]
+      },
+      {
+        "id": 6,
+        "name": "Actuator_limit",
+        "kind": {
+          "type": "Saturation",
+          "lo": -1.2,
+          "hi": 1.2
+        },
+        "pos": [
+          480.0,
+          60.0
+        ]
+      },
+      {
+        "id": 7,
+        "name": "Error_anti_windup",
+        "kind": {
+          "type": "Sum",
+          "signs": "+-"
+        },
+        "pos": [
+          180.0,
+          260.0
+        ]
+      },
+      {
+        "id": 8,
+        "name": "PI_anti_windup",
+        "kind": {
+          "type": "Pid",
+          "kp": 3.0,
+          "ki": 1.5,
+          "kd": 0.0,
+          "n": 100.0,
+          "lo": -1.2,
+          "hi": 1.2
+        },
+        "pos": [
+          320.0,
+          260.0
+        ]
+      },
+      {
+        "id": 9,
+        "name": "Plant_anti_windup",
+        "kind": {
+          "type": "TransferFcn",
+          "num": [
+            1.0
+          ],
+          "den": [
+            4.0,
+            1.0
+          ]
+        },
+        "pos": [
+          640.0,
+          260.0
+        ]
+      }
+    ],
+    "wires": [
+      {
+        "a": {
+          "block": 1,
+          "port": "y"
+        },
+        "b": {
+          "block": 2,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 4,
+          "port": "y"
+        },
+        "b": {
+          "block": 6,
+          "port": "u"
+        }
+      },
+      {
+        "a": {
+          "block": 6,
+          "port": "y"
+        },
+        "b": {
+          "block": 5,
+          "port": "u"
+        }
+      },
+      {
+        "a": {
+          "block": 1,
+          "port": "y"
+        },
+        "b": {
+          "block": 3,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "y"
+        },
+        "b": {
+          "block": 4,
+          "port": "u"
+        }
+      },
+      {
+        "a": {
+          "block": 5,
+          "port": "y"
+        },
+        "b": {
+          "block": 3,
+          "port": "in2"
+        }
+      },
+      {
+        "a": {
+          "block": 5,
+          "port": "y"
+        },
+        "b": {
+          "block": 2,
+          "port": "in2"
+        }
+      },
+      {
+        "a": {
+          "block": 8,
+          "port": "y"
+        },
+        "b": {
+          "block": 9,
+          "port": "u"
+        }
+      },
+      {
+        "a": {
+          "block": 1,
+          "port": "y"
+        },
+        "b": {
+          "block": 7,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 7,
+          "port": "y"
+        },
+        "b": {
+          "block": 8,
+          "port": "u"
+        }
+      },
+      {
+        "a": {
+          "block": 9,
+          "port": "y"
+        },
+        "b": {
+          "block": 7,
+          "port": "in2"
+        }
+      },
+      {
+        "a": {
+          "block": 9,
+          "port": "y"
+        },
+        "b": {
+          "block": 2,
+          "port": "in3"
+        }
+      }
+    ],
+    "next_id": 10,
+    "gravity": [
+      0.0,
+      0.0,
+      -9.81
+    ],
+    "stop_time": 30.0,
+    "timestep": 0.001,
+    "card": {
+      "goal": "Integrator windup: the plant 1/(4s + 1) can only be driven with |u| ≤ 1.2. Top: a PI then a Saturation block (the integrator keeps growing while u is limited). Bottom: the same PI with its own output limits ±1.2 (it stops integrating while limited: anti-windup).",
+      "change": "The limits (±1.2) and Ki; a smaller setpoint step (0.3) never saturates and both outputs are the same.",
+      "observe": "The Scope: setpoint and the two outputs.",
+      "expect": "With windup: 19 % overshoot (1.19 at t ≈ 19 s), inside ±2 % only after t ≈ 24 s: the integral, grown while u was stuck at 1.2, must unwind first. With anti-windup: 0.5 % overshoot, inside ±2 % from t ≈ 8.5 s."
+    }
+  }
+}

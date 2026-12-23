@@ -1,0 +1,33 @@
+<mujoco model="rotary">
+<!-- made in KinetusLab -->
+<compiler angle="radian" boundmass="1e-7" boundinertia="1e-10"/>
+<option timestep="0.001" integrator="RK4" gravity="0 0 -9.81">
+  <flag contact="disable"/>
+</option>
+<visual>
+  <global offwidth="2048" offheight="2048"/>
+  <quality shadowsize="4096"/>
+  <headlight ambient=".35 .35 .35" diffuse=".5 .5 .5"/>
+</visual>
+<asset>
+  <texture name="sky" type="skybox" builtin="gradient" rgb1=".96 .97 1" rgb2=".78 .82 .9" width="256" height="256"/>
+  <texture name="grid" type="2d" builtin="checker" rgb1=".93 .93 .93" rgb2=".84 .85 .88" width="512" height="512"/>
+  <material name="grid" texture="grid" texrepeat="1.6667 1.6667" texuniform="true" reflectance="0.08"/>
+</asset>
+<worldbody>
+  <light pos="0 -2 4" dir="0 0.4 -1" diffuse=".7 .7 .7" castshadow="true"/>
+  <geom name="floor" type="plane" size="3 3 .1" pos="0 0 -0.455" material="grid"/>
+  <body name="b_Arm" pos="0 0 0">
+    <joint name="Arm" type="hinge" axis="0 0 1" damping="0.002"/>
+    <body name="ArmBody" pos="0 0 0"><inertial pos="0 0 0" mass="0.1" diaginertia="0.004 0.004 0.004"/><geom type="cylinder" size="0.05 0.01" mass="0" rgba="0.16 0.44 0.84 1"/></body>
+    <body name="b_Pendulum" pos="0.2 0 0">
+      <joint name="Pendulum" type="hinge" axis="-1 0 0" damping="0.0002"/>
+      <body name="Rod" pos="0 0 0.15"><inertial pos="0 0 0" mass="0.1" diaginertia="0.00075 0.00075 0.000002"/><geom type="cylinder" size="0.005 0.15" mass="0" rgba="0.16 0.44 0.84 1"/></body>
+    </body>
+  </body>
+</worldbody>
+<sensor>
+  <jointpos name="Arm_q" joint="Arm"/>
+  <jointpos name="Pendulum_q" joint="Pendulum"/>
+</sensor>
+</mujoco>
