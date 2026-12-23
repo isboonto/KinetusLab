@@ -169,6 +169,26 @@ friction); at their defaults the labs give their usual results. The parameter di
 (Cancel restores the values it opened with). In the Mask Editor a parameter used in expressions under the mask
 shows where (*used in: Rotor Ixx, Rotor Iyy*), and a field that holds an expression shows an **ƒx** badge (hover it
 for the expression).
+**Toolboxes: your own blocks in the Library** (as MATLAB's toolboxes). Right-click a subsystem ▸ *💾 Save to Library…*
+(also in *⧉ Subsystem ▾* and the Diagram menu), choose or name a toolbox, and the block is in the Library under
+**Toolboxes** for every model: drag it, click it, or type its name on the canvas. A masked subsystem makes the best
+block: it has an icon, a description and its own parameters. The model keeps **its own copy** of the block, so it opens
+on a computer without the toolbox and does not change when the toolbox does. The model parameters the block uses come
+with it. *Course rigs* comes with the program: a DC motor, the MinSeg robot and the rotary pendulum, with two examples
+in *📚 Examples*. A toolbox is an ordinary folder, so you can also make one by hand and give it to somebody:
+
+```text
+Documents\KinetusLab\toolboxes\        (📂 My toolboxes in the Library opens it)
+  My blocks\
+    toolbox.json          {"name", "version", "author", "licence", "description"}, every key optional
+    blocks\*.kinetus      one subsystem per file; the file's name is the block's name
+    examples\*.kinetus    models: a section of their own in 📚 Examples, opened read-only
+```
+
+To install one, copy its folder there; to remove a block, delete its file (right-click its tile ▸ *📂 Show its file*).
+KinetusLab reads the folders again when you come back to its window. A file it cannot use is named under the toolbox
+(⚠, hover it for the reason) and the others still work. A toolbox holds no code: a subsystem with a Julia Function block
+cannot be saved in one yet. `MUJOCO_LAB_TOOLBOXES=<folder>` uses another folder.
 **From Julia, with other values:** `lab_model("msd_params"; k = 20)` and `lab_controller(…)` in KinetusLab.jl run
 `kinetuslab.exe --export <design.kinetus> --param k=20 --out <folder>`, which builds the saved design with those
 values and no window and writes `<name>.xml` (starting with `<!-- exported by KinetusLab from …; changed: k 8 → 20
@@ -694,6 +714,13 @@ window): show or hide it with *Scopes* in any window's strip or *Windows ▸ Sco
 per earlier run to show or hide it (hidden runs are still exported); the window has File · View · Windows · Help
 menus as the others; *⇲ Dock in the Model
 Builder* puts them back below the canvas (*⇱ Float* floats them again).
+
+**Each Scope in its own window**, as in Simulink: *⧉ Separate windows* in the Scopes' second row (also *View ▸ Each
+Scope in its own window*, and *File* in the Scopes window). After a run every Scope then has a window named after it,
+to put side by side or on another monitor. The windows share the time axis, the zoom, the cursors and the replay, and
+each has its own *▶ Run*, *Edit plot* and *Export plot*. Double-clicking a Scope block opens that Scope's window; a
+window you close stays closed when you run again, *Scopes* in the program row opens them all, and *▤ One window* puts
+them together again. The choice is kept for the next start.
 
 **Planar drone** (*📚 Examples ▸ Mechanisms ▸ Planar drone (2 rotors, cascaded PID)*, `scape::planar_drone`): a
 1 kg drone in a vertical plane (x and z sliders, a pitch hinge), two rotors at ±0.2 m whose External Force has
@@ -1261,6 +1288,7 @@ installation is never touched. *Julia ▸ Settings* in the IDE can still point b
 | `src/ffi.rs` | Generated MuJoCo C bindings (structs, enums, functions). Do not edit; see below |
 | `src/models.rs` | The seven built-in systems: parameters, MJCF generator, analytical state-space model |
 | `src/scape.rs` | KinetusLab (Simscape style): blocks, ports, frame network → MJCF, signal-block simulation loop, templates, files, conversion of old designs |
+| `src/toolbox.rs`, `toolboxes/` | Toolboxes: folders of blocks and examples (read, check, save); `toolboxes/` has the ones that come with the program, compiled into it |
 | `src/builder.rs` | The earlier System Builder's designs (still read: saved models, conversion): parts, MJCF generator, equations of motion and linear model |
 | `src/core.rs` | Simulation, input signals, linearisation, metrics, stepped-sine frequency response, PID |
 | `src/linalg.rs` | Polynomials, roots, `ss2tf`, matrix exponential and logarithm, least squares |
@@ -1361,8 +1389,8 @@ Keep previous runs, runs the model, sets that field (e.g. `Kd.k=0.05`) and runs 
 expression into a field (e.g. `Kd|Gain k|1/20`), `MUJOCO_LAB_RESPONSE_VIEW=bode` opens the whole-diagram Bode view
 and runs its sweep, `MUJOCO_LAB_RESPONSE_INPUTS=all` ticks every source and Scope signal on the whole-diagram pages,
 `MUJOCO_LAB_JULIA_BOX=1` opens the Julia commands box, `MUJOCO_LAB_LINEAR_TS=<Ts>` turns on the Linearisation
-page's discrete model, `MUJOCO_LAB_CANVAS_WINDOW=<subsystem name or model>` opens a canvas window (`MUJOCO_LAB_WIN_SHOT=<file.png>` saves its screenshot), `MUJOCO_LAB_GALLERY_SCROLL=<px>` scrolls the Examples cards, `MUJOCO_LAB_BLOCK_HELP=<block name>` opens that block's help page (`=list`: the block
-reference; `MUJOCO_LAB_BLOCK_HELP_LIST=1` adds the list), `MUJOCO_LAB_ASK_SAVE=1` shows the *Save changes?* question, `MUJOCO_LAB_SHOW_RECOVER=1` lets a screenshot show the *Recover your work?* question, `MUJOCO_LAB_SCAPE_FILTER=<text>` types that into KinetusLab's library search,
+page's discrete model, `MUJOCO_LAB_CANVAS_WINDOW=<subsystem name or model>` opens a canvas window (`MUJOCO_LAB_WIN_SHOT=<file.png>` saves its screenshot), `MUJOCO_LAB_SCOPES_SPLIT=1` gives each Scope its own window (`MUJOCO_LAB_SCOPE_WIN_SHOT=<folder>` saves a screenshot of each), `MUJOCO_LAB_GALLERY_SCROLL=<px>` scrolls the Examples cards, `MUJOCO_LAB_BLOCK_HELP=<block name>` opens that block's help page (`=list`: the block
+reference; `MUJOCO_LAB_BLOCK_HELP_LIST=1` adds the list), `MUJOCO_LAB_LIB_ONLY=<k>` shows one library (after the built-in ones: Toolboxes), `MUJOCO_LAB_TOOL_ADD=<name,…>` adds toolbox blocks, `MUJOCO_LAB_TOOL_EXAMPLE=<name>` opens a toolbox example, `MUJOCO_LAB_TOOL_SAVE=1` (with `MUJOCO_LAB_SCAPE_SELECT`) opens *Save to Library*, `MUJOCO_LAB_ASK_SAVE=1` shows the *Save changes?* question, `MUJOCO_LAB_SHOW_RECOVER=1` lets a screenshot show the *Recover your work?* question, `MUJOCO_LAB_SCAPE_FILTER=<text>` types that into KinetusLab's library search,
 `MUJOCO_LAB_EDITOR_XML=<file>` loads an MJCF file into the Model Editor, `MUJOCO_LAB_SCAPE_SELECT=<block>` selects
 a block (its dialog opens; with `MUJOCO_LAB_SCAPE_LQR="q1 … qn; R"` a State Feedback block's LQR panel opens and
 designs, with `MUJOCO_LAB_SCAPE_MPC=1` an MPC block takes its model from linearisation),

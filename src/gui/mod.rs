@@ -395,12 +395,29 @@ impl App {
         if let Ok(f) = std::env::var("MUJOCO_LAB_SCAPE_FILTER") {
             self.builder.lib_filter = f;
         }
+        // MUJOCO_LAB_LIB_ONLY=<k> shows only library k (scape::LIBRARIES, then Toolboxes)
+        if let Some(k) = std::env::var("MUJOCO_LAB_LIB_ONLY").ok().and_then(|v| v.parse::<usize>().ok()) {
+            self.builder.lib_only = Some(k);
+        }
+        // MUJOCO_LAB_TOOL_EXAMPLE=<name> opens that example of a toolbox
+        if let Ok(n) = std::env::var("MUJOCO_LAB_TOOL_EXAMPLE") {
+            self.builder.hook_tool_example(&n);
+            self.shared.follow_builder |= self.builder.publish(&mut self.shared.registry);
+        }
+        // MUJOCO_LAB_TOOL_ADD=<name,name> adds these toolbox blocks
+        if let Ok(n) = std::env::var("MUJOCO_LAB_TOOL_ADD") {
+            self.builder.hook_tool_add(&n);
+        }
         // MUJOCO_LAB_SCAPE_SELECT=<name> selects that Model Builder block (<name,name,…>: several)
         if let Ok(n) = std::env::var("MUJOCO_LAB_SCAPE_SELECT") {
             self.builder.hook_select(&n);
             // MUJOCO_LAB_SCAPE_LQR="q1 … ; R" / MUJOCO_LAB_SCAPE_MPC=1 press that block's design helper
             let lqr = std::env::var("MUJOCO_LAB_SCAPE_LQR").ok();
             self.builder.hook_design(lqr.as_deref(), std::env::var_os("MUJOCO_LAB_SCAPE_MPC").is_some());
+            // MUJOCO_LAB_TOOL_SAVE=1: Save to Library… on it
+            if std::env::var_os("MUJOCO_LAB_TOOL_SAVE").is_some() {
+                self.builder.ask_save_block();
+            }
         }
         if let Ok(names) = std::env::var("MUJOCO_LAB_SCAPE_GROUP") {
             self.builder.hook_group(&names, std::env::var_os("MUJOCO_LAB_SCAPE_GROUP_OPEN").is_some());
@@ -1293,6 +1310,11 @@ impl App {
         if !(self.builder.scopes_float && self.builder.show_scopes) {
             return;
         }
+        // each Scope in a window of its own
+        if self.builder.scopes_are_split() {
+            self.builder.scope_windows(ctx, std::mem::take(&mut self.focus_scopes));
+            return;
+        }
         let mut vb = egui::ViewportBuilder::default().with_title(self.builder.scope_title())
             .with_inner_size([900.0, 620.0]).with_min_inner_size([420.0, 300.0]);
         if let Some(icon) = program_icon(Icon::Scopes) {
@@ -1325,6 +1347,10 @@ impl App {
                         ui.close();
                         dock = true;
                     }
+                    if ui.button("Each Scope in its own window").on_hover_text("As in Simulink: put them side by side or on another monitor").clicked() {
+                        ui.close();
+                        self.builder.set_scopes_split(true);
+                    }
                 });
             });
             egui::Panel::top("scopes_windows").show(ui, |ui| {
@@ -1347,7 +1373,7 @@ impl App {
         if !self.builder.scopes_float {
             self.builder.set_scopes_float(true);
         }
-        self.builder.show_scopes = true;
+        self.builder.show_all_scopes();
         self.focus_scopes = true;
     }
 
@@ -1808,6 +1834,8 @@ const GUIDE: &[(&str, &str)] = &[
      "Drag from a port to another port. Blue squares are frames: connected frames coincide.\nA joint moves its follower frame F relative to its base frame B. Triangles are signals, from an output to an input.\nTick a joint's Actuation for a force input, and its Sensing for angle and rate outputs.\nJoints can form a closed loop (a four-bar linkage, a slider-crank: New ▸ Closed mechanisms). One joint of the loop becomes a constraint, the start position is moved until the loop closes, and the linear model has only the independent joints as states.\nA joint can also have Coulomb friction, end stops and a torque/force limit. Linearisation leaves these out and says so.\nDrag a wire segment to move it. Double-click a wire to route it again. A dot marks a branch point.\nThe arrow keys move the selected blocks (Shift+arrow: five times further). Drag the background to select the blocks in a rectangle (Shift adds to the selection).\nAs in Simulink: the wheel zooms, Space+drag or middle-drag pans, Space fits the diagram, Ctrl+drag or right-drag on a block copies it, Shift while dragging keeps the move straight.\nQuick insert: type a block name on the empty canvas (or double-click it) and press Enter.\nRight-click a block, the selection, a wire or the background (or Shift+F10) for its menu (Block parameters, Create subsystem, Mask, Flip, Cut, Copy, Duplicate, Delete …).\nSubsystems: select blocks and press ⧉ Group (Ctrl+G), the ⧉ Group chip next to the selection, or right-click ▸ Create subsystem from selection. Double-click a subsystem to open it in a tab; ⧉ New window (or right-click ▸ Open in new window) shows a level in its own window.\n🎭 Mask (Ctrl+M) gives a subsystem its own icon and parameters. Ctrl+U looks under the mask."),
     ("KinetusLab ▸ Running",
      "▶ Run (F5) simulates with MuJoCo at the fixed time step h. It always starts over: a run in progress stops, the Scopes are cleared (Keep previous runs keeps up to 8 earlier runs) and the 3-D view goes back to the start. ■ Stop or Esc ends the run and keeps the result so far.\nThe Scopes plot the signals, and the 3-D view replays the motion. Earlier runs are drawn pale and dotted, the current run solid.\nEach run is named by what changed, for example 'run 2 · Kd: k 0 → 0.05'; only the traces that changed carry it.\nBlocks see y(t_k); their outputs are held over the step h (a ZOH at h).\nTransfer Fcn/Lead-Lag integrate their state with RK4 under that held input, Integrator/PID with Euler.\nThe mechanics use implicitfast (first order, the default) or RK4 (fourth order, about 4× the cost): Model settings ▸ Integrator.\nThe PID block differentiates the error (Simulink's form); KinetusLab.jl's PID differentiates the measurement.\nProblems are listed on the right. Click one to select its block."),
+    ("KinetusLab ▸ Toolboxes",
+     "Your own blocks in the Library, as MATLAB's toolboxes. Group the blocks (Ctrl+G), give the subsystem a mask with its parameters (Ctrl+M), then right-click it ▸ 💾 Save to Library….\nIt is then under Toolboxes in the Library for every model: drag it, click it, or type its name on the canvas.\nThe model keeps its own copy: it opens on a computer without the toolbox, and an old model does not change when you save the block again.\nCourse rigs comes with KinetusLab: a DC motor, the MinSeg robot and the rotary pendulum. Its examples are in 📚 Examples.\nA toolbox is a folder: 📂 My toolboxes in the Library opens the place where yours are. To give one to a student, copy its folder; to install one, put its folder there.\nA toolbox holds no code, so a subsystem with a Julia Function block cannot be saved in one yet."),
     ("KinetusLab ▸ Labs",
      "📚 Examples has worked models and the Virtual controls lab: cruise control, DC motor and PID labs, and four rigs.\nEach lab opens with a Lab task card: the goal, what to change, what to observe and the numbers to expect.\nEach lab canvas shows only its loop. The rig and its plant-side blocks are one masked block.\nExamples and labs open read-only: change values and ▶ Run freely; to add, move or wire blocks, 💾 Save as… your own copy first."),
     ("KinetusLab ▸ The Analysis window",

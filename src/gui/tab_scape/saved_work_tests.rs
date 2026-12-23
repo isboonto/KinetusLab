@@ -469,3 +469,197 @@ fn opening_edit_plot_is_not_a_change() {
         assert!(r.t.diagram == was, "{units} plots: {:?}", r.t.diagram.scope_styles);
     }
 }
+
+/// Each Scope in a window of its own: every open window is drawn with its own plots only, time is the same
+/// in all of them, a closed one stays closed until it is asked for, and the last ✕ closes the Scopes.
+#[test]
+fn scopes_in_windows_of_their_own() {
+    let mut r = Rig::new();
+    let mut inner = scape::Diagram::default();
+    inner.add_named("Force", BKind::Scope { n: 1 }, [0.0, 0.0]);
+    let a = r.t.diagram.add_named("Speed", BKind::Scope { n: 1 }, [0.0, 0.0]);
+    let sub = r.t.diagram.add_named("Ctl", BKind::Subsystem { inner, mask: None }, [300.0, 0.0]);
+    let (flat, _) = r.t.diagram.flatten();
+    let scopes: Vec<_> = flat.blocks.iter().filter(|b| matches!(b.kind, BKind::Scope { .. })).map(|b| scape::ScopeData {
+        block: b.id, name: b.name.clone(), traces: vec![(format!("sig_{}", b.name), "m".into(), vec![0.0, 1.0, 4.0])], reference: vec![false] }).collect();
+    let names: Vec<String> = scopes.iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names.len(), 2);
+    // the field, not set_scopes_split: a test must not write the settings
+    (r.t.scopes_float, r.t.scopes_split) = (true, true);
+    assert!(!r.t.scopes_are_split(), "nothing to separate before a run");
+    r.t.diagram.stop_time = 2.0;
+    r.t.out = Some(scape::SimOut { t: vec![0.0, 1.0, 2.0], scopes, ..Default::default() });
+    (r.t.show_scopes, r.t.scope_fresh) = (true, true);
+    let draw = |r: &mut Rig| {
+        for _ in 0..4 {
+            r.time += 0.02;
+            let raw = egui::RawInput { time: Some(r.time), focused: true, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1900.0, 1200.0))), ..Default::default() };
+            let t = &mut r.t;
+            let o = r.ctx.run_ui(raw, |ui| t.scope_windows(ui.ctx(), false));
+            r.texts.clear();
+            for c in &o.shapes {
+                shapes_text(&c.shape, &mut r.texts);
+            }
+        }
+        names.iter().map(|n| r.texts.iter().filter(|t| t.1 == format!("📈 {n}")).count()).collect::<Vec<_>>()
+    };
+    assert_eq!(draw(&mut r), [1, 1], "{:?}", r.texts);
+    assert_eq!(r.texts.iter().filter(|t| t.1.contains("Edit plot")).count(), 2, "one plot in each window");
+    // the zoom of one window is that of both
+    r.t.scope_set_x = Some((0.5, 1.5));
+    draw(&mut r);
+    for n in &names {
+        let b = r.t.scope_bounds[&(n.clone(), 0)];
+        assert!((b[0] - 0.5).abs() < 1e-6 && (b[1] - 1.5).abs() < 1e-6, "{n}: {b:?}");
+    }
+    // the block's name in the results, at the top and in a subsystem
+    assert_eq!(r.t.scope_name_of(a).as_deref(), Some("Speed"));
+    r.t.path = vec![sub];
+    let id = r.t.cur().blocks[0].id;
+    let force = r.t.scope_name_of(id).unwrap();
+    assert!(force != "Speed" && force.contains("Force"), "{force}");
+    r.t.path.clear();
+    // close one: it stays closed after the next run (which sets show_scopes), and opens when asked for
+    r.t.close_scope(&force);
+    r.t.show_scopes = true;
+    assert_eq!(draw(&mut r).iter().sum::<usize>(), 1);
+    r.t.open_scope(&force);
+    assert_eq!(draw(&mut r), [1, 1]);
+    // close all: the Scopes are closed; asking for one opens only that one
+    r.t.close_scope("Speed");
+    r.t.close_scope(&force);
+    assert!(!r.t.show_scopes);
+    r.t.open_scope("Speed");
+    assert!(r.t.show_scopes && r.t.split_shown() == ["Speed"]);
+    r.t.show_all_scopes();
+    assert_eq!(r.t.split_shown().len(), 2);
+}
+
+fn with_toolboxes() -> Rig {
+    let mut r = Rig::new();
+    r.t.tools.built_in = false;
+    r.t.tools.user = dir("boxes").join("toolboxes");
+    r.t.tools.refresh();
+    r
+}
+
+/// Toolboxes: save a subsystem with the window's button, click its tile in the Library, drop it, find
+/// it by Quick insert's search; one undo takes a block back out; a read-only example is not changed.
+#[test]
+fn a_subsystem_goes_to_the_library_and_comes_back() {
+    let mut r = with_toolboxes();
+    r.t.lib_only = Some(scape::LIBRARIES.len());
+    r.t.load(scape::dc_motor_masked());
+    r.n(4);
+    assert!(r.texts.iter().any(|t| t.1.starts_with("Your own: right-click a subsystem")), "{:?}", r.texts);
+    // not a subsystem: says what to do
+    r.t.hook_select("PID");
+    r.t.menu_act(MenuAct::ToLibrary);
+    assert!(r.t.tools.save.is_none() && !r.t.msg.as_ref().unwrap().0);
+    r.t.hook_select("Motor");
+    assert!(r.t.menu_items().1.iter().any(|i| i.act == MenuAct::ToLibrary && i.enabled));
+    r.t.menu_act(MenuAct::ToLibrary);
+    r.t.tools.save.as_mut().unwrap().name = "a/b".into();
+    r.n(3);
+    assert!(r.texts.iter().any(|t| t.1.contains("characters cannot be used")), "{:?}", r.texts);
+    let p = r.find("💾 Save", 0.0).unwrap();
+    r.click(p); // disabled
+    assert!(!r.t.tools.user.exists());
+    r.t.tools.save.as_mut().unwrap().name = "Lab motor".into();
+    r.n(3);
+    let p = r.find("💾 Save", 0.0).unwrap();
+    r.click(p);
+    assert!(r.t.tools.save.is_none(), "{:?}", r.texts);
+    assert!(r.t.tools.user.join("My blocks/blocks/Lab motor.kinetus").is_file());
+    // again: it warns before it replaces
+    r.t.menu_act(MenuAct::ToLibrary);
+    r.t.tools.save.as_mut().unwrap().name = "Lab motor".into();
+    r.n(3);
+    assert!(r.find("Replace", 0.0).is_some() && r.texts.iter().any(|t| t.1.contains("will be replaced")), "{:?}", r.texts);
+    let p = r.find("Cancel", 0.0).unwrap();
+    r.click(p);
+    assert!(r.t.tools.save.is_none());
+
+    // a click on its tile adds it to a new model
+    r.t.load(Diagram::default());
+    r.n(6);
+    let p = r.find("Lab motor", 0.0).expect("the tile");
+    r.click(p);
+    assert_eq!(r.t.diagram.blocks.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["Motor"]);
+    let b = |pressed, p| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    // dragged onto the canvas: it lands where it is dropped
+    let to = r.t.canvas_rect.unwrap().center() + vec2(150.0, 120.0);
+    r.f(vec![egui::Event::PointerMoved(p)], egui::Modifiers::NONE);
+    r.f(vec![b(true, p)], egui::Modifiers::NONE);
+    for k in 1..=5 {
+        r.f(vec![egui::Event::PointerMoved(p + (to - p) * (k as f32 / 5.0))], egui::Modifiers::NONE);
+    }
+    r.f(vec![b(false, to)], egui::Modifiers::NONE);
+    r.n(4);
+    assert_eq!(r.t.diagram.blocks.len(), 2);
+    let m = r.t.diagram.by_name("Motor2").expect("a free name");
+    let mid = r.t.to_screen(r.t.canvas_rect.unwrap(), [m.pos[0] + m.width() / 2.0, m.pos[1] + m.height() / 2.0]);
+    assert!((mid - to).length() < 12.0, "{mid:?} {to:?}");
+    r.t.undo();
+    assert_eq!(r.t.diagram.blocks.len(), 1);
+    // the searches
+    assert_eq!(r.t.tools.quick("mot").len(), 1);
+    assert!(r.t.tools.quick("tank").is_empty());
+    r.t.lib_filter = "lab mot".into();
+    r.n(3);
+    assert!(r.find("Lab motor", 0.0).is_some() && !r.texts.iter().any(|t| t.1 == "No block matches."));
+    r.t.lib_filter = "zzqq".into();
+    r.n(3);
+    assert!(r.texts.iter().any(|t| t.1 == "No block matches."));
+    // an example is read-only: nothing is added to it
+    let f = r.t.tools.list[0].blocks[0].path.clone();
+    r.t.set_read_only("example");
+    r.t.add_tool(&f, vec2(0.0, 0.0));
+    assert_eq!(r.t.diagram.blocks.len(), 1);
+}
+
+/// The Library's own tiles: a click adds the block, a right-click offers its help.
+#[test]
+fn a_library_tile_can_be_clicked() {
+    let mut r = with_toolboxes();
+    r.t.load(Diagram::default());
+    r.t.lib_filter = "saturation".into();
+    r.n(6);
+    let p = r.find("Saturation", 0.0).expect("the tile");
+    r.click(p);
+    assert_eq!(r.t.diagram.blocks.iter().map(|b| b.kind.btype()).collect::<Vec<_>>(), [BType::Saturation]);
+    for pressed in [true, false] {
+        r.f(vec![egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() }], egui::Modifiers::NONE);
+    }
+    r.n(3);
+    assert!(r.texts.iter().any(|t| t.1 == "? Help for Saturation"), "{:?}", r.texts);
+}
+
+/// A toolbox's examples have a section of their own; one opens read-only, without its file, so Save
+/// never writes into the toolbox.
+#[test]
+fn a_toolbox_example_opens_read_only() {
+    let mut r = with_toolboxes();
+    let ex = r.t.tools.user.join("Rigs/examples");
+    std::fs::create_dir_all(&ex).unwrap();
+    scape::save_file(&ex.join("My servo.kinetus"), "my_servo", &scape::dc_motor_servo()).unwrap();
+    r.t.tools.refresh();
+    r.t.show_gallery(99); // kept within the sections: the last one
+    r.n(4);
+    assert!(r.texts.iter().any(|t| t.1 == "Rigs  (1)"), "{:?}", r.texts);
+    let p = r.find("My servo", 0.0).expect("its card");
+    r.click(p);
+    assert!(r.t.gallery.is_none());
+    assert_eq!(r.t.name, "my_servo");
+    assert!(r.t.file.is_none() && r.t.locked());
+    assert!(!r.t.modified());
+    // the ones that come with the program: every example opens the same way
+    r.t.tools.built_in = true;
+    r.t.tools.refresh();
+    for x in crate::toolbox::built_in().iter().flat_map(|t| &t.examples) {
+        r.t.open_tool_example(&x.path);
+        r.n(3);
+        assert_eq!(r.t.name, x.model);
+        assert!(r.t.file.is_none() && r.t.locked() && !r.t.modified() && r.t.xml.is_some(), "{}", x.name);
+    }
+}

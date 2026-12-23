@@ -4,7 +4,9 @@
 //! 3-D view replays the motion. The model can drive the main window's graph tabs or be added to
 //! the system list. Engine: [`crate::scape`].
 
-use std::collections::HashMap;
+mod toolbox_ui;
+use toolbox_ui::{ToolDrag, lib_tile};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
@@ -50,6 +52,13 @@ const QUICK_ALIASES: &[(&str, BType)] = &[
     ("out1", BType::Outport), ("lqr", BType::StateFeedback), ("bang-bang", BType::Relay), ("on-off", BType::Relay),
     ("julia", BType::JuliaFcn), ("matlab function", BType::JuliaFcn), ("ground", BType::World),
 ];
+
+/// A line of Quick insert: a block of the Library, or a toolbox's (file, name, description, toolbox).
+#[derive(Clone)]
+enum QuickHit {
+    Block(BType),
+    Tool(std::path::PathBuf, String, String, String),
+}
 
 /// The library blocks that match `q`, best first: the name starts with it, then a word of the name
 /// does, then an alias, then the name or the description contains it. An empty `q` lists them all.
@@ -242,6 +251,14 @@ pub struct ScapeTab {
     pub view_float: bool,
     /// the floating Scope window is open
     pub show_scopes: bool,
+    /// each Scope in a window of its own, as in Simulink (setting "scopes_split"; only while they float)
+    pub scopes_split: bool,
+    /// of those windows, the ones closed by the user (by Scope name; ▶ Run leaves them closed)
+    scope_closed: HashSet<String>,
+    /// of those windows, the one to bring to the front
+    scope_focus: Option<String>,
+    /// the test hook MUJOCO_LAB_SCOPE_WIN_SHOT's frame counter
+    scope_win_frames: u32,
     /// a Julia run is streaming into the Scopes: for each (scope, trace) where its samples come from
     julia: Option<Vec<(usize, usize, JlSrc)>>,
     /// where the sinks of a Julia run (its `out.sinks`) get their samples; None: no such run, or its
@@ -321,8 +338,10 @@ pub struct ScapeTab {
     multi: Vec<u32>,
     /// the library search (F70)
     pub lib_filter: String,
+    /// the toolboxes: blocks and examples in folders
+    pub tools: toolbox_ui::Tools,
     /// the one library shown (None: all)
-    lib_only: Option<usize>,
+    pub lib_only: Option<usize>,
     /// the libraries' icons (MuJoCo, Control, Subsystems), made once
     lib_icons: Vec<Option<egui::TextureHandle>>,
     pub show_keys: bool,
@@ -448,6 +467,8 @@ pub enum Pending {
     Gallery(usize),
     /// New ▸ Blank model
     Blank,
+    /// an example of a toolbox (its file)
+    ToolExample(std::path::PathBuf),
     /// a model of the system list; `true`: as a copy without a file (New ▸ Your models)
     Saved(std::path::PathBuf, bool),
     Quit,
@@ -486,6 +507,8 @@ pub enum MenuAct {
     ResetRoute,
     /// the selected block's help page (F1)
     Help,
+    /// keep the selected subsystem in a toolbox
+    ToLibrary,
 }
 
 /// A menu of the Builder's menu bar. The test hook MUJOCO_LAB_BUILDER_MENU=<its name> keeps it open
@@ -609,6 +632,11 @@ impl ScapeTab {
             view_float: std::env::var_os("MUJOCO_LAB_VIEW_FLOAT").is_some()
                 || super::read_settings().get("view3d_float").and_then(|v| v.as_bool()).unwrap_or(false),
             show_scopes: false,
+            scopes_split: std::env::var("MUJOCO_LAB_SCOPES_SPLIT").map(|v| v == "1").unwrap_or_else(|_|
+                super::read_settings().get("scopes_split").and_then(|v| v.as_bool()).unwrap_or(false)),
+            scope_closed: HashSet::new(),
+            scope_focus: None,
+            scope_win_frames: 0,
             julia: None,
             julia_sinks: None,
             ws_wait: None,
@@ -648,6 +676,7 @@ impl ScapeTab {
             in_window: false,
             read_only: None,
             multi: vec![],
+            tools: Default::default(),
             lib_filter: String::new(),
             lib_only: None,
             lib_icons: vec![],
@@ -1558,6 +1587,7 @@ impl ScapeTab {
                 v.push(it("⧉", "Open in new window", "", true, MenuAct::OpenWindow, false));
                 v.push(it("⧈", "Ungroup (expand subsystem)", "Ctrl+Shift+G", true, MenuAct::Ungroup, false));
                 v.push(it("🎭", if masked { "Edit mask…" } else { "Create mask…" }, "Ctrl+M", true, MenuAct::Mask, false));
+                v.push(it("💾", "Save to Library…", "", true, MenuAct::ToLibrary, false));
             }
             None => v.push(it("🎭", "Group and mask…", "Ctrl+M", true, MenuAct::Mask, false)),
         }
@@ -1629,6 +1659,7 @@ impl ScapeTab {
             MenuAct::LookUnder => self.look_under_mask(),
             MenuAct::Ungroup => self.ungroup_selected(),
             MenuAct::Mask => self.mask_selected(),
+            MenuAct::ToLibrary => self.ask_save_block(),
             MenuAct::Flip => self.flip_selected(),
             MenuAct::Copy => {
                 let n = self.copy_selected();
@@ -2696,26 +2727,10 @@ impl ScapeTab {
                 // test hook MUJOCO_LAB_WIN_SHOT=<file.png>: this window's own screenshot after 150 frames
                 if let Some(file) = std::env::var_os("MUJOCO_LAB_WIN_SHOT") {
                     w.frames += 1;
-                    ui.ctx().request_repaint();
                     if w.frames == 150 && !super::has_size(ui.ctx(), ui.ctx().viewport_id()) {
                         w.frames -= 1; // wait until the window has a size
-                    } else if w.frames == 150 {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
                     }
-                    let img = ui.input(|i| i.raw.events.iter().find_map(|e| match e {
-                        egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                        _ => None,
-                    }));
-                    if let Some(img) = img {
-                        if let Ok(f) = std::fs::File::create(&file) {
-                            let mut enc = png::Encoder::new(std::io::BufWriter::new(f), img.size[0] as u32, img.size[1] as u32);
-                            enc.set_color(png::ColorType::Rgba);
-                            enc.set_depth(png::BitDepth::Eight);
-                            if let Ok(mut wr) = enc.write_header() {
-                                let _ = wr.write_image_data(img.as_raw());
-                            }
-                        }
-                    }
+                    window_shot(ui, w.frames, std::path::Path::new(&file));
                 }
             });
             self.in_window = false;
@@ -2785,6 +2800,110 @@ impl ScapeTab {
         self.scopes_float = float;
         self.show_scopes = float;
         super::write_setting("scopes_float", serde_json::Value::from(float));
+        if !float && self.scopes_split {
+            self.scopes_split = false;
+            super::write_setting("scopes_split", serde_json::Value::from(false));
+        }
+    }
+
+    /// Each Scope in a window of its own (true), or all in one Scopes window.
+    pub fn set_scopes_split(&mut self, split: bool) {
+        if !self.scopes_float {
+            self.set_scopes_float(true);
+        }
+        self.scopes_split = split;
+        self.show_scopes = true;
+        self.scope_closed.clear();
+        // the plots are new ones there: fit them, and the fixed y limits again
+        self.scope_fresh = true;
+        super::write_setting("scopes_split", serde_json::Value::from(split));
+    }
+
+    /// Whether the Scopes are in windows of their own now (before a run there is nothing to separate).
+    pub fn scopes_are_split(&self) -> bool {
+        self.scopes_float && self.scopes_split && self.out.as_ref().is_some_and(|o| !o.scopes.is_empty())
+    }
+
+    /// The names of the Scopes whose own windows are open.
+    fn split_shown(&self) -> Vec<String> {
+        self.out.iter().flat_map(|o| &o.scopes).map(|s| s.name.clone()).filter(|n| !self.scope_closed.contains(n)).collect()
+    }
+
+    /// Open every Scope's own window again (Scopes in the program row).
+    pub fn show_all_scopes(&mut self) {
+        self.scope_closed.clear();
+        self.show_scopes = true;
+    }
+
+    /// Open Scope `name` (its own window comes to the front; the others stay as they are).
+    fn open_scope(&mut self, name: &str) {
+        if self.scopes_are_split() {
+            if !self.show_scopes {
+                self.scope_closed = self.out.iter().flat_map(|o| &o.scopes).map(|s| s.name.clone()).collect();
+            }
+            self.scope_closed.remove(name);
+            self.scope_focus = Some(name.to_string());
+        }
+        self.show_scopes = true;
+    }
+
+    /// ✕ on Scope `name`'s own window.
+    fn close_scope(&mut self, name: &str) {
+        self.scope_closed.insert(name.to_string());
+        if self.split_shown().is_empty() {
+            // the next ▶ Run opens them all again, as it opens the one Scopes window
+            self.show_scopes = false;
+            self.scope_closed.clear();
+        }
+    }
+
+    /// The name in the results of the Scope block `id` of the canvas shown (in a subsystem it has the
+    /// subsystem's name in front).
+    fn scope_name_of(&self, id: u32) -> Option<String> {
+        let mut p = self.path.clone();
+        p.push(id);
+        let name = if self.diagram.needs_flatten() {
+            let (flat, paths) = self.diagram.flatten();
+            flat.blocks.iter().find(|b| paths.get(&b.id) == Some(&p)).map(|b| b.name.clone())
+        } else {
+            self.cur().block(id).map(|b| b.name.clone())
+        }?;
+        self.out.as_ref()?.scopes.iter().any(|s| s.name == name).then_some(name)
+    }
+
+    /// The Scopes in windows of their own: each has the run buttons and the zoom tools, and time, zoom
+    /// and cursors are the same in all of them. `focus`: bring all to the front.
+    pub fn scope_windows(&mut self, ctx: &egui::Context, focus: bool) {
+        let one = self.scope_focus.take();
+        let shot = std::env::var_os("MUJOCO_LAB_SCOPE_WIN_SHOT").map(std::path::PathBuf::from);
+        self.scope_win_frames += u32::from(shot.is_some());
+        let mut f = self.scope_frame();
+        for name in self.split_shown() {
+            let id = egui::ViewportId::from_hash_of(("scope_window", &name));
+            let mut vb = egui::ViewportBuilder::default().with_title(format!("Scope: {name} — {} — KinetusLab", self.model_name()))
+                .with_inner_size([880.0, 520.0]).with_min_inner_size([380.0, 280.0]);
+            if let Some(icon) = super::program_icon(super::Icon::Scopes) {
+                vb = vb.with_icon(icon);
+            }
+            if focus || one.as_deref() == Some(name.as_str()) {
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+            }
+            let mut closed = false;
+            ctx.show_viewport_immediate(id, vb, |ui, _class| {
+                super::taskbar::tag(&format!("Scope: {name} — "), Some("KinetusLab.Scopes"), super::taskbar::ICON_SCOPES);
+                closed = ui.input(|i| i.viewport().close_requested());
+                egui::CentralPanel::default().show(ui, |ui| self.scopes_ui_of(ui, Some(&name), &mut f));
+                // test hook MUJOCO_LAB_SCOPE_WIN_SHOT=<folder>: each window's screenshot as <Scope>.png
+                if let Some(d) = &shot {
+                    window_shot(ui, self.scope_win_frames, &d.join(format!("{name}.png")));
+                }
+            });
+            if closed {
+                self.close_scope(&name);
+            }
+        }
+        self.scope_frame_end(f);
     }
 
     /// The name shown in the Scope window's title.
@@ -2851,6 +2970,8 @@ impl ScapeTab {
         self.out = None;
         self.ran = None;
         self.prev_runs.clear();
+        // another model's Scope of the same name opens as usual
+        self.scope_closed.clear();
     }
 
     fn doc_ctx(&self) -> DocCtx {
@@ -2918,6 +3039,7 @@ impl ScapeTab {
             Pending::Lab(i) => self.load_lab(i),
             Pending::Gallery(k) => self.open_gallery_item(k),
             Pending::Blank => self.new_blank(),
+            Pending::ToolExample(p) => self.open_tool_example(&p),
             Pending::Saved(p, copy) => {
                 self.open_saved(&p, copy);
             }
@@ -4145,6 +4267,12 @@ impl ScapeTab {
                     self.mask_selected();
                     ui.close();
                 }
+                if ui.add_enabled(is_sub, egui::Button::new("💾 Save to Library…"))
+                    .on_hover_text("Keep the selected subsystem in a toolbox: it is then in the Library, for every model")
+                    .on_disabled_hover_text("Select a subsystem first").clicked() {
+                    self.ask_save_block();
+                    ui.close();
+                }
             }).response.on_hover_text("Group the selected blocks into a subsystem, ungroup it, or mask it (as in Simulink)");
         });
     }
@@ -4184,7 +4312,14 @@ impl ScapeTab {
         if self.gallery_models.is_empty() {
             self.gallery_models = scape::gallery();
         }
-        let in_sec = |s: usize, m: &str| if s == 0 { m == "Templates" } else { m == GALLERY_SECTIONS[s].0 };
+        // after the built-in sections, one per toolbox with examples
+        self.tools.keep_fresh(ctx);
+        let tools: Vec<(String, String, Vec<crate::toolbox::ToolExample>)> = self.tools.with_examples().into_iter()
+            .map(|t| (t.info.name.clone(), t.info.description.clone(), t.examples.clone())).collect();
+        let n_built = GALLERY_SECTIONS.len();
+        sec = sec.min(n_built + tools.len() - 1);
+        let in_sec = |s: usize, m: &str| if s == 0 { m == "Templates" } else { GALLERY_SECTIONS.get(s).is_some_and(|g| m == g.0) };
+        let mut tool_pick = None::<std::path::PathBuf>;
         let saved: Vec<String> = if sec == 0 {
             shared.registry.entries.iter().map(|e| e.name.clone())
                 .filter(|n| scape::model_path(&shared.registry.dir, n).exists()).collect()
@@ -4207,14 +4342,27 @@ impl ScapeTab {
                                 sec = i;
                             }
                         }
+                        if !tools.is_empty() {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Toolboxes").small().weak());
+                        }
+                        for (i, (n, about, ex)) in tools.iter().enumerate() {
+                            let r = ui.selectable_label(sec == n_built + i, RichText::new(format!("{n}  ({})", ex.len())).size(14.5));
+                            let r = if about.is_empty() { r } else { r.on_hover_text(about) };
+                            if r.clicked() {
+                                sec = n_built + i;
+                            }
+                        }
                         ui.add_space(10.0);
                         ui.label(RichText::new("Click a card, then ▶ Run. Labs open with a task card above the canvas; \
                                                 examples and labs open read-only (💾 Save as… your own copy to edit them).").small().weak());
                     });
                     ui.separator();
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(GALLERY_SECTIONS[sec].0).strong().size(16.0).color(pal().heading));
-                        ui.label(RichText::new(GALLERY_SECTIONS[sec].1).weak());
+                        let (title, hint) = GALLERY_SECTIONS.get(sec).copied()
+                            .unwrap_or_else(|| tools.get(sec.wrapping_sub(n_built)).map_or(("", ""), |t| (t.0.as_str(), t.1.as_str())));
+                        ui.label(RichText::new(title).strong().size(16.0).color(pal().heading));
+                        ui.label(RichText::new(hint).weak());
                         ui.add_space(4.0);
                         let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]);
                         // screenshot hook: MUJOCO_LAB_GALLERY_SCROLL=<px> scrolls the cards down
@@ -4235,6 +4383,11 @@ impl ScapeTab {
                                         if gallery_card(ui, n, &goal, Some(d), Some(uses_mujoco(d))).clicked() {
                                             pick = Some(k);
                                         }
+                                    }
+                                }
+                                for x in tools.get(sec.wrapping_sub(n_built)).map(|t| t.2.as_slice()).unwrap_or(&[]) {
+                                    if gallery_card(ui, &x.name, &x.about, Some(&x.diagram), Some(uses_mujoco(&x.diagram))).clicked() {
+                                        tool_pick = Some(x.path.clone());
                                     }
                                 }
                             });
@@ -4263,6 +4416,9 @@ impl ScapeTab {
         }
         if let Some(k) = pick {
             self.open_gallery_item(k);
+        }
+        if let Some(p) = tool_pick {
+            self.open_tool_example(&p);
         }
         if let Some(n) = saved_pick {
             let p = scape::model_path(&shared.registry.dir, &n);
@@ -4332,7 +4488,7 @@ impl ScapeTab {
 
     /// Open the New model / Examples window at section `i` (0: New model; hook MUJOCO_LAB_GALLERY=<i>).
     pub fn show_gallery(&mut self, i: usize) {
-        self.gallery = Some(i.min(GALLERY_SECTIONS.len() - 1));
+        self.gallery = Some(i); // the window keeps it within its sections
     }
 
     /// The Builder window's menu bar (File, Edit, View, Diagram, Simulation), as in Simulink: every
@@ -4431,6 +4587,10 @@ impl ScapeTab {
                 if mi(ui, true, if scopes { "Hide the Scopes" } else { "Show the Scopes" }, "") {
                     if self.scopes_float { self.show_scopes = !self.show_scopes; } else { self.set_scopes_float(true); }
                 }
+                let split = self.scopes_float && self.scopes_split;
+                if mi(ui, true, if split { "All Scopes in one window" } else { "Each Scope in its own window" }, "") {
+                    self.set_scopes_split(!split);
+                }
                 let float = self.view_float;
                 if mi(ui, true, if float { "Dock the 3-D view in the side panel" } else { "Float the 3-D view in its own window" }, "") {
                     self.set_view_float(!float);
@@ -4458,6 +4618,7 @@ impl ScapeTab {
                         if mi(ui, n_sel > 0 && ed, "Group and mask…", "Ctrl+M") { act = Some(MenuAct::Mask); }
                     }
                 }
+                if mi(ui, sub.is_some(), "Save to Library…", "") { act = Some(MenuAct::ToLibrary); }
                 ui.separator();
                 if mi(ui, n_sel == 1, "Block parameters…", "") { act = Some(MenuAct::Params); }
                 if mi(ui, true, "Model settings…", "Ctrl+E") { act = Some(MenuAct::ModelSettings); }
@@ -4513,8 +4674,8 @@ impl ScapeTab {
         ui.add(egui::TextEdit::singleline(&mut self.lib_filter).hint_text("🔍 Search blocks").desired_width(f32::INFINITY));
         // show one library at a time (Control is otherwise below the fold on a laptop)
         // one row of short labels, so no option wraps alone and reads as a heading (audit 2026-12-11 #7)
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
             ui.selectable_value(&mut self.lib_only, None, RichText::new("All").size(13.0)).on_hover_text("Show every library");
             for (k, (lib, tip, _)) in scape::LIBRARIES.iter().enumerate() {
                 let col = lib_band(lib).0;
@@ -4525,7 +4686,13 @@ impl ScapeTab {
                     self.lib_only = if on { None } else { Some(k) };
                 }
             }
+            let (k, on) = (scape::LIBRARIES.len(), self.lib_only == Some(scape::LIBRARIES.len()));
+            let text = RichText::new("Toolboxes").size(13.0).color(if on { sub_colour() } else { ui.visuals().text_color() });
+            if ui.selectable_label(on, text).on_hover_text("Blocks that come in folders: ready-made ones and your own").clicked() {
+                self.lib_only = if on { None } else { Some(k) };
+            }
         });
+        self.tools.keep_fresh(ui.ctx());
         let q = self.lib_filter.trim().to_lowercase();
         let hit = |t: &BType| q.is_empty() || t.label().to_lowercase().contains(&q) || t.tip().to_lowercase().contains(&q);
         // N6: two libraries, as Simscape Multibody and Simulink: MuJoCo (physical) and Control (signals)
@@ -4544,7 +4711,7 @@ impl ScapeTab {
             let help_at = std::cell::Cell::new(None::<BType>);
             let tile = |ui: &mut Ui, t: &BType, add_at: &mut Option<BType>, salt: &str, tile_w: f32| {
                 let id = Id::new(("scape_lib", salt, t.label()));
-                let r = ui.dnd_drag_source(id, *t, |ui| {
+                let r = lib_tile(ui, id, *t, |ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(tile_w, 32.0), Sense::hover());
                     let p = ui.painter_at(r);
                     let kc = lib_colour(*t);
@@ -4559,7 +4726,7 @@ impl ScapeTab {
                     let wrap = r.right() - icon.right() - 8.0;
                     let g = tile_name(&p, t.label(), size, wrap);
                     p.galley(pos2(icon.right() + 5.0, r.center().y - g.size().y / 2.0), g, pal().ink);
-                }).response;
+                });
                 let r = r.on_hover_text(format!("{}: {}\n\nRight-click: Help", t.label(), t.tip()));
                 if r.clicked() {
                     *add_at = Some(*t);
@@ -4638,6 +4805,9 @@ impl ScapeTab {
                     });
                 }
                 ui.add_space(6.0);
+            }
+            if self.lib_only.is_none_or(|k| k == scape::LIBRARIES.len()) || !q.is_empty() {
+                any |= self.toolbox_section(ui, &q, two);
             }
             if !any {
                 ui.label(RichText::new("No block matches.").weak());
@@ -5768,6 +5938,13 @@ impl ScapeTab {
     }
 
     pub fn scopes_ui(&mut self, ui: &mut Ui) {
+        let mut f = self.scope_frame();
+        self.scopes_ui_of(ui, None, &mut f);
+        self.scope_frame_end(f);
+    }
+
+    /// The Scopes' tools and plots: all of them, or (`only`) one in its own window.
+    fn scopes_ui_of(&mut self, ui: &mut Ui, only: Option<&str>, f: &mut ScopeFrame) {
         // the floating Scopes run and stop the model too (audit 2026-12-11 #8): F5 and Esc work there
         if self.scopes_float {
             let (f5, esc) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::F5)
@@ -5799,7 +5976,8 @@ impl ScapeTab {
                 self.stop();
             }
             ui.separator();
-            ui.label(RichText::new("📈 Scopes").strong().size(15.0).color(pal().heading));
+            let head = only.map_or("📈 Scopes".to_string(), |n| format!("📈 {n}"));
+            ui.label(RichText::new(head).strong().size(15.0).color(pal().heading));
             // the model and the time span at normal size (audit #8)
             match self.out.as_ref().and_then(|o| o.t.last()) {
                 Some(t) => ui.label(format!("·  {}  ·  0 – {} s", self.model_name(), crate::core::fmt(*t))),
@@ -5823,8 +6001,10 @@ impl ScapeTab {
             right_group(ui, 470.0, |ui| self.scopes_runs_group(ui));
         });
         self.scope_tools(ui);
-        self.scopes(ui);
-        self.scope_edit_window(&ui.ctx().clone());
+        self.scopes(ui, only, f);
+        if only.is_none() || only == self.scope_edit.as_deref() {
+            self.scope_edit_window(&ui.ctx().clone());
+        }
     }
 
     /// File ▸ Scope plots in the Scopes window and in KinetusLab: each Scope's Edit plot and its
@@ -5840,7 +6020,7 @@ impl ScapeTab {
                 if ui.button("✎ Edit plot…").clicked() {
                     ui.close();
                     self.scope_edit = Some(n.clone());
-                    self.show_scopes = true;
+                    self.open_scope(&n);
                 }
                 ui.separator();
                 for (k, text, tip) in SCOPE_EXPORTS {
@@ -6253,7 +6433,13 @@ impl ScapeTab {
                     self.reveal = None;
                 }
             }
-            right_group(ui, if self.scopes_float { 110.0 } else { 300.0 }, |ui| {
+            right_group(ui, if self.scopes_are_split() { 140.0 } else if self.scopes_float { 280.0 } else { 440.0 }, |ui| {
+                if self.scopes_are_split() {
+                    if ui.button("▤ One window").on_hover_text("Show all Scopes together in one Scopes window again").clicked() {
+                        self.set_scopes_split(false);
+                    }
+                    return;
+                }
                 if !self.scopes_float {
                     // size of the docked Scopes (also: drag the bar above them, double-click it to maximise)
                     let maxed = self.scopes_frac >= SCOPES_FRAC_MAX - 1e-3;
@@ -6283,11 +6469,41 @@ impl ScapeTab {
                                                              the program row or Windows ▸ Scopes").clicked() {
                     self.set_scopes_float(true);
                 }
+                let many = !self.scopes_split && self.out.as_ref().is_none_or(|o| o.scopes.len() > 1);
+                if many && ui.button("⧉ Separate windows").on_hover_text("Each Scope in its own window, as in Simulink: put them side by \
+                        side or on another monitor. Time, zoom and cursors stay the same in all of them; double-click a Scope block \
+                        to open its window").clicked() {
+                    self.set_scopes_split(true);
+                }
             });
         });
     }
 
-    fn scopes(&mut self, ui: &mut Ui) {
+    /// Before the Scopes of a frame are drawn (in one window or several).
+    fn scope_frame(&mut self) -> ScopeFrame {
+        // a new run: forget the zoom of the last one (taken once the new run's plots are drawn)
+        let fresh = self.out.is_some() && std::mem::take(&mut self.scope_fresh);
+        // the fixed y limits set in Edit plot: applied after a new run and when changed
+        let apply_lims = std::mem::replace(&mut self.scope_apply_lims, fresh);
+        // the zoom asked for by the tools or a zoom box last frame
+        ScopeFrame { set_x: self.scope_set_x.take(), set_y: self.scope_set_y.take(), fresh, apply_lims, near_prev: self.scope_near,
+                     ..Default::default() }
+    }
+
+    /// After them.
+    fn scope_frame_end(&mut self, f: ScopeFrame) {
+        if !f.drawn {
+            return;
+        }
+        self.scope_near = f.near;
+        self.scope_xr = f.xr;
+        if !f.bounds.is_empty() {
+            self.scope_bounds = f.bounds;
+        }
+        self.scope_hooks();
+    }
+
+    fn scopes(&mut self, ui: &mut Ui, only: Option<&str>, f: &mut ScopeFrame) {
         // test hooks: zoom the time axis once the first run is drawn
         if !self.scope_hook && self.out.is_some() && !self.scope_fresh && self.scope_xr.is_some() {
             self.scope_hook = true;
@@ -6305,25 +6521,17 @@ impl ScapeTab {
                 }
             }
         }
-        // zoom asked for by the tools or a zoom box last frame
-        let (set_x, set_y) = (self.scope_set_x.take(), self.scope_set_y.take());
+        let (set_x, set_y, fresh, apply_lims) = (f.set_x, f.set_y, f.fresh, f.apply_lims);
         let (mode, auto_y, zbox) = (self.scope_mode, self.scope_auto_y, self.scope_box);
         let mut new_box = zbox;
         let mut asked: (Option<(f64, f64)>, Option<((u32, usize), (f64, f64))>) = (None, None);
         let mut xr = None;
         // the data cursors: how many, their times, the one dragged, the pointer on one last frame
         let ncur = self.scope_cursors.min(2) as usize;
-        let (mut ct, mut grab, near_prev) = (self.scope_ct, self.scope_grab, self.scope_near);
+        let (mut ct, mut grab, near_prev) = (self.scope_ct, self.scope_grab, f.near_prev);
         let mut near_any = false;
         // while a run is drawn in real time: its samples up to now
         let upto = self.reveal_time();
-        // a new run: forget the zoom of the last one (taken once the new run's plots are drawn)
-        let fresh = self.out.is_some() && std::mem::take(&mut self.scope_fresh);
-        // the fixed y limits set in Edit plot: applied after a new run and when changed
-        let apply_lims = std::mem::take(&mut self.scope_apply_lims);
-        if fresh {
-            self.scope_apply_lims = true;
-        }
         // a Scope's ✎ Edit plot or ⬇ Export clicked; each plot's shown range
         let mut act: Option<(String, &'static str)> = None;
         let mut bounds: HashMap<(String, usize), [f64; 4]> = HashMap::new();
@@ -6358,15 +6566,16 @@ impl ScapeTab {
         let cursor = if live { None } else { upto.or(self.view.time()) };
         let t_end = self.diagram.stop_time;
         // one stacked plot per unit in each Scope (audit 2026-12-11 #2), with linked time axes and cursor
-        let groups: Vec<Vec<Vec<usize>>> = out.scopes.iter()
+        let list: Vec<&scape::ScopeData> = out.scopes.iter().filter(|s| only.is_none_or(|n| s.name == n)).collect();
+        let groups: Vec<Vec<Vec<usize>>> = list.iter()
             .map(|s| scope_unit_groups(&s.traces.iter().map(|t| t.1.as_str()).collect::<Vec<_>>())).collect();
         let nplots: usize = groups.iter().map(|g| g.len()).sum::<usize>().max(1);
-        let n = out.scopes.len();
+        let n = list.len();
         // the cursors' tables take a row per signal under each Scope
-        let table = if ncur > 0 { out.scopes.iter().map(|s| 18.0 * (s.traces.len() + 1) as f32 + 8.0).sum::<f32>() } else { 0.0 };
+        let table = if ncur > 0 { list.iter().map(|s| 18.0 * (s.traces.len() + 1) as f32 + 8.0).sum::<f32>() } else { 0.0 };
         let h = ((ui.available_height() - 36.0 * n as f32 - 6.0 * nplots as f32 - table) / nplots as f32).max(110.0);
         egui::ScrollArea::vertical().id_salt("scape_scopes").show(ui, |ui| {
-            for (s, groups) in out.scopes.iter().zip(&groups) {
+            for (s, groups) in list.iter().copied().zip(&groups) {
                 let st = self.diagram.scope_styles.get(&s.name).cloned().unwrap_or_default();
                 // (as high as its buttons, so that the name is centred beside them)
                 let row = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 31.0);
@@ -6756,17 +6965,15 @@ impl ScapeTab {
         self.scope_box = new_box;
         self.scope_ct = ct;
         self.scope_grab = grab;
-        self.scope_near = near_any;
-        if !bounds.is_empty() {
-            self.scope_bounds = bounds;
-        }
+        f.near |= near_any;
+        f.bounds.extend(bounds);
+        f.xr = f.xr.or(xr);
+        f.drawn = true;
         match act {
             Some((name, "edit")) => self.scope_edit = Some(name),
             Some((name, k)) => self.export_scope(&name, k, None),
             None => {}
         }
-        self.scope_hooks();
-        self.scope_xr = xr;
         if asked.0.is_some() || asked.1.is_some() {
             self.scope_set_x = asked.0;
             self.scope_set_y = asked.1;
@@ -6945,9 +7152,28 @@ impl ScapeTab {
                              FontId::proportional(12.0), pal().ok);
             }
         }
-        if let Some(t) = resp.dnd_release_payload::<BType>() {
+        // (asking for the wrong type would throw the payload away)
+        let holds = |tool: bool| if tool { egui::DragAndDrop::has_payload_of_type::<ToolDrag>(ui.ctx()) } else { egui::DragAndDrop::has_payload_of_type::<BType>(ui.ctx()) };
+        if let Some(t) = holds(false).then(|| resp.dnd_release_payload::<BType>()).flatten() {
             if let Some(p) = pointer {
                 new_block(self, *t, p);
+            }
+        }
+        // a toolbox's block, clicked in the Library or dropped here
+        let mut new_tool = self.tools.add.take().map(|f| (f, rect.center()));
+        if let (Some(t), Some(p)) = (resp.dnd_hover_payload::<ToolDrag>(), pointer) {
+            let r = Rect::from_center_size(p, vec2(BLOCK_W, 70.0) * self.zoom);
+            painter.rect_stroke(r, 5.0, Stroke::new(1.5, pal().select), StrokeKind::Inside);
+            painter.text(r.center_bottom() + vec2(0.0, 4.0), Align2::CENTER_TOP, format!("Drop to add {}", t.1),
+                         FontId::proportional(12.0), pal().ok);
+        }
+        if let (Some(t), Some(p)) = (holds(true).then(|| resp.dnd_release_payload::<ToolDrag>()).flatten(), pointer) {
+            new_tool = Some((t.0.clone(), p));
+        }
+        if let Some((f, p)) = new_tool {
+            let at = self.to_canvas(rect, p);
+            if let Some(m) = self.add_tool(&f, at) {
+                shared.status = m;
             }
         }
         // Quick insert: a click elsewhere on the canvas closes it
@@ -6956,11 +7182,20 @@ impl ScapeTab {
         }
         if let Some(t) = self.quick_ui(ui, rect) {
             let at = self.quick.take().map(|q| q.at).unwrap_or([0.0, 0.0]);
-            let id = self.cur_mut().add(t.default_kind(), [(at[0] / 10.0).round() * 10.0, (at[1] / 10.0).round() * 10.0]);
-            self.sel = Some(Sel::Block(id));
-            self.multi.clear();
-            self.dirty = true;
-            shared.status = format!("Added {} (Quick insert)", self.cur().block(id).unwrap().name);
+            match t {
+                QuickHit::Block(t) => {
+                    let id = self.cur_mut().add(t.default_kind(), [(at[0] / 10.0).round() * 10.0, (at[1] / 10.0).round() * 10.0]);
+                    self.sel = Some(Sel::Block(id));
+                    self.multi.clear();
+                    self.dirty = true;
+                    shared.status = format!("Added {} (Quick insert)", self.cur().block(id).unwrap().name);
+                }
+                QuickHit::Tool(f, ..) => {
+                    if let Some(m) = self.add_tool(&f, vec2(at[0] + BLOCK_W / 2.0, at[1] + 20.0)) {
+                        shared.status = m;
+                    }
+                }
+            }
         }
 
         // a wire drawn click by click (N9): every click on the canvas places a bend, a click on a port
@@ -7210,7 +7445,10 @@ impl ScapeTab {
             .filter(|id| matches!(self.cur().block(*id).map(|b| &b.kind), Some(BKind::Scope { .. })));
         if resp.double_clicked() && scope_hit.is_some() {
             self.sel = scope_hit.map(Sel::Block);
-            shared.app_req.push("scopes");
+            match scope_hit.and_then(|id| self.scope_name_of(id)).filter(|_| self.scopes_are_split()) {
+                Some(n) => self.open_scope(&n),
+                None => shared.app_req.push("scopes"),
+            }
             return;
         }
         // double-click a subsystem: open it in a tab
@@ -7624,7 +7862,7 @@ impl ScapeTab {
 
     /// The Quick insert box (when open): a text field and the matching blocks. Returns the block to
     /// add (Enter or a click); Esc closes it.
-    fn quick_ui(&mut self, ui: &mut Ui, rect: Rect) -> Option<BType> {
+    fn quick_ui(&mut self, ui: &mut Ui, rect: Rect) -> Option<QuickHit> {
         let at = self.quick.as_ref()?.at;
         let anchor = self.to_screen(rect, [at[0] + BLOCK_W / 2.0, at[1] + 20.0]);
         let pos = pos2(anchor.x.clamp(rect.left() + 4.0, (rect.right() - 290.0).max(rect.left() + 4.0)),
@@ -7637,7 +7875,14 @@ impl ScapeTab {
             self.quick = None;
             return None;
         }
-        let hits = quick_matches(&q.text);
+        let mut hits: Vec<QuickHit> = quick_matches(&q.text).into_iter().map(QuickHit::Block).collect();
+        // a toolbox block whose name fits goes before the blocks found by their description only
+        let tools = self.tools.quick(&q.text).into_iter().map(|(f, n, about, from)| QuickHit::Tool(f, n, about, from));
+        let named = if q.text.trim().is_empty() { hits.len() } else {
+            let t = q.text.trim().to_lowercase();
+            hits.iter().take_while(|h| matches!(h, QuickHit::Block(b) if b.label().to_lowercase().contains(&t))).count()
+        };
+        hits.splice(named..named, tools);
         if down {
             q.pick = (q.pick + 1).min(hits.len().saturating_sub(1));
         }
@@ -7646,7 +7891,7 @@ impl ScapeTab {
         }
         q.pick = q.pick.min(hits.len().saturating_sub(1));
         if enter {
-            return hits.get(q.pick).copied();
+            return hits.get(q.pick).cloned();
         }
         let mut chosen = None;
         egui::Area::new(Id::new("scape_quick_insert")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
@@ -7669,27 +7914,30 @@ impl ScapeTab {
                     ui.label(RichText::new("No block matches.").weak());
                 }
                 egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                    for (k, t) in hits.iter().enumerate() {
+                    for (k, h) in hits.iter().enumerate() {
                         let on = k == q.pick;
                         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
                         let p = ui.painter_at(r);
                         if on || resp.hovered() {
                             p.rect_filled(r, 3.0, blend(pal().canvas, pal().select, if on { 0.22 } else { 0.10 }));
                         }
-                        let kc = lib_colour(*t);
+                        let (t, name, from, tip, kc) = match h {
+                            QuickHit::Block(t) => (*t, t.label(), scape::LIBRARY.iter().find(|(_, items)| items.contains(t)).map(|(g, _)| *g).unwrap_or(""),
+                                                   t.tip(), lib_colour(*t)),
+                            QuickHit::Tool(_, n, about, from) => (BType::Subsystem, n.as_str(), from.as_str(), about.as_str(), sub_colour()),
+                        };
                         let icon = Rect::from_min_size(r.min + vec2(4.0, 3.0), vec2(28.0, 20.0));
                         if matches!(t, BType::Gain | BType::Sum) {
-                            draw_body(&p, icon.shrink2(vec2(3.0, 1.0)), *t, false, 0.5, Color32::TRANSPARENT, Stroke::new(1.2, kc));
+                            draw_body(&p, icon.shrink2(vec2(3.0, 1.0)), t, false, 0.5, Color32::TRANSPARENT, Stroke::new(1.2, kc));
                         }
                         glyph(&p.with_clip_rect(icon.intersect(p.clip_rect())), &t.default_kind(), icon, 0.5, false);
-                        p.text(pos2(icon.right() + 6.0, r.center().y), Align2::LEFT_CENTER, t.label(), FontId::proportional(14.0), pal().ink);
-                        let lib = scape::LIBRARY.iter().find(|(_, items)| items.contains(t)).map(|(g, _)| *g).unwrap_or("");
-                        p.text(r.right_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER, lib, FontId::proportional(11.0), kc);
+                        p.text(pos2(icon.right() + 6.0, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(14.0), pal().ink);
+                        p.text(r.right_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER, from, FontId::proportional(11.0), kc);
                         if on && (up || down) {
                             ui.scroll_to_rect(r, None);
                         }
-                        if resp.on_hover_text(t.tip()).clicked() {
-                            chosen = Some(*t);
+                        if resp.on_hover_text(tip).clicked() {
+                            chosen = Some(h.clone());
                         }
                     }
                 });
@@ -7948,6 +8196,7 @@ impl ScapeTab {
             });
         });
         self.mask_windows(&ui.ctx().clone());
+        self.save_block_window(&ui.ctx().clone());
         self.gallery_window(&ui.ctx().clone(), shared);
         self.view_window(&ui.ctx().clone());
         self.canvas_windows(&ui.ctx().clone(), shared);
@@ -8342,6 +8591,44 @@ pub use crate::scape::scope_unit_groups;
 /// The fast replay speed of the ⏩ 10× button in the Scopes' header (user notes 2026-12-13: the plot
 /// follows the MuJoCo replay in step, at real time, and a button makes both 10× faster).
 const REVEAL_SPEED: f64 = 10.0;
+/// Test hooks: this window's own screenshot into `file`, asked for in frame 150.
+fn window_shot(ui: &Ui, frame: u32, file: &std::path::Path) {
+    ui.ctx().request_repaint();
+    if frame == 150 {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+    }
+    let img = ui.input(|i| i.raw.events.iter().find_map(|e| match e {
+        egui::Event::Screenshot { image, .. } => Some(image.clone()),
+        _ => None,
+    }));
+    if let Some(img) = img {
+        if let Ok(f) = std::fs::File::create(file) {
+            let mut enc = png::Encoder::new(std::io::BufWriter::new(f), img.size[0] as u32, img.size[1] as u32);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            if let Ok(mut wr) = enc.write_header() {
+                let _ = wr.write_image_data(img.as_raw());
+            }
+        }
+    }
+}
+
+/// What the Scopes' plots share in one frame, in one window or in several: the zoom asked for, a new
+/// run to fit, and what the plots drawn report.
+#[derive(Default)]
+struct ScopeFrame {
+    set_x: Option<(f64, f64)>,
+    set_y: Option<((u32, usize), (f64, f64))>,
+    fresh: bool,
+    apply_lims: bool,
+    /// the pointer was on a data cursor in the last frame; is on one now
+    near_prev: bool,
+    near: bool,
+    drawn: bool,
+    xr: Option<(f64, f64)>,
+    bounds: HashMap<(String, usize), [f64; 4]>,
+}
+
 /// docked Scopes: their share of the space below the toolbar (default, smallest, largest)
 const SCOPES_FRAC_DEFAULT: f32 = 0.38;
 const SCOPES_FRAC_MIN: f32 = 0.15;

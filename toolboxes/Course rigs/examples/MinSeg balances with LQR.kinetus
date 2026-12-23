@@ -1,0 +1,1458 @@
+{
+  "format": "mujoco_lab_model_builder",
+  "version": 2,
+  "name": "MinSeg_balances_with_LQR",
+  "diagram": {
+    "blocks": [
+      {
+        "id": 1,
+        "name": "Target",
+        "kind": {
+          "type": "Step",
+          "t0": 14.0,
+          "y0": 0.0,
+          "y1": 1.0
+        },
+        "pos": [
+          -40.0,
+          60.0
+        ]
+      },
+      {
+        "id": 2,
+        "name": "PushOn",
+        "kind": {
+          "type": "Step",
+          "t0": 22.0,
+          "y0": 0.0,
+          "y1": 0.3
+        },
+        "pos": [
+          -40.0,
+          260.0
+        ]
+      },
+      {
+        "id": 3,
+        "name": "PushOff",
+        "kind": {
+          "type": "Step",
+          "t0": 22.05,
+          "y0": 0.0,
+          "y1": 0.3
+        },
+        "pos": [
+          -40.0,
+          360.0
+        ]
+      },
+      {
+        "id": 4,
+        "name": "Tap",
+        "kind": {
+          "type": "Sum",
+          "signs": "+-"
+        },
+        "pos": [
+          200.0,
+          300.0
+        ]
+      },
+      {
+        "id": 5,
+        "name": "LQR",
+        "kind": {
+          "type": "StateFeedback",
+          "k": [
+            -0.63,
+            -1.183,
+            -75.749,
+            -9.486
+          ],
+          "nbar": -0.63
+        },
+        "pos": [
+          240.0,
+          60.0
+        ],
+        "unit": "V"
+      },
+      {
+        "id": 6,
+        "name": "Wheel",
+        "kind": {
+          "type": "Scope",
+          "n": 2
+        },
+        "pos": [
+          760.0,
+          40.0
+        ]
+      },
+      {
+        "id": 7,
+        "name": "Tilt",
+        "kind": {
+          "type": "Scope",
+          "n": 1
+        },
+        "pos": [
+          760.0,
+          170.0
+        ]
+      },
+      {
+        "id": 8,
+        "name": "Voltage",
+        "kind": {
+          "type": "Scope",
+          "n": 1
+        },
+        "pos": [
+          760.0,
+          290.0
+        ]
+      },
+      {
+        "id": 9,
+        "name": "Fallen",
+        "kind": {
+          "type": "StopSim",
+          "limit": 0.6
+        },
+        "pos": [
+          760.0,
+          400.0
+        ]
+      },
+      {
+        "id": 10,
+        "name": "MinSeg",
+        "kind": {
+          "type": "Subsystem",
+          "inner": {
+            "blocks": [
+              {
+                "id": 1,
+                "name": "World",
+                "kind": {
+                  "type": "World"
+                },
+                "pos": [
+                  180.0,
+                  270.0
+                ]
+              },
+              {
+                "id": 2,
+                "name": "Axle",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    0.09,
+                    0.0216
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  320.0,
+                  270.0
+                ],
+                "exprs": {
+                  "Translation z": "radius"
+                }
+              },
+              {
+                "id": 3,
+                "name": "Rolling",
+                "kind": {
+                  "type": "Prismatic",
+                  "axis": "X",
+                  "k": 0.0,
+                  "c": 0.0,
+                  "q_eq": 0.0,
+                  "q0": 0.0,
+                  "v0": 0.0,
+                  "actuated": true,
+                  "sense_q": true,
+                  "sense_v": true
+                },
+                "pos": [
+                  470.0,
+                  270.0
+                ]
+              },
+              {
+                "id": 4,
+                "name": "Tilt",
+                "kind": {
+                  "type": "Revolute",
+                  "axis": "Y",
+                  "k": 0.0,
+                  "c": 0.0,
+                  "q_eq": 0.0,
+                  "q0": 3.0,
+                  "v0": 0.0,
+                  "actuated": true,
+                  "sense_q": true,
+                  "sense_v": true
+                },
+                "pos": [
+                  620.0,
+                  320.0
+                ]
+              },
+              {
+                "id": 5,
+                "name": "BalancePoint",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    0.0,
+                    0.08
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  770.0,
+                  270.0
+                ],
+                "exprs": {
+                  "Translation z": "height"
+                }
+              },
+              {
+                "id": 6,
+                "name": "Board",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Box",
+                  "size": [
+                    0.012,
+                    0.08,
+                    0.13
+                  ],
+                  "mass": 0.2,
+                  "inertia": {
+                    "Custom": [
+                      0.0007,
+                      0.0007,
+                      0.0007
+                    ]
+                  },
+                  "color": [
+                    0.12,
+                    0.35,
+                    0.8
+                  ]
+                },
+                "pos": [
+                  920.0,
+                  270.0
+                ],
+                "exprs": {
+                  "Mass": "mass"
+                }
+              },
+              {
+                "id": 7,
+                "name": "PushForce",
+                "kind": {
+                  "type": "Force",
+                  "dir": "X"
+                },
+                "pos": [
+                  920.0,
+                  390.0
+                ]
+              },
+              {
+                "id": 8,
+                "name": "WheelLeftAt",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    0.035,
+                    0.0
+                  ],
+                  "axis": "X",
+                  "angle": 90.0
+                },
+                "pos": [
+                  320.0,
+                  150.0
+                ]
+              },
+              {
+                "id": 9,
+                "name": "WheelLeft",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Cylinder",
+                  "size": [
+                    0.0216,
+                    0.016,
+                    0.0
+                  ],
+                  "mass": 0.05399999999999999,
+                  "inertia": "PointMass",
+                  "color": [
+                    0.07,
+                    0.07,
+                    0.08
+                  ]
+                },
+                "pos": [
+                  470.0,
+                  150.0
+                ],
+                "exprs": {
+                  "radius": "radius"
+                }
+              },
+              {
+                "id": 10,
+                "name": "WheelRightAt",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    -0.035,
+                    0.0
+                  ],
+                  "axis": "X",
+                  "angle": 90.0
+                },
+                "pos": [
+                  620.0,
+                  150.0
+                ]
+              },
+              {
+                "id": 11,
+                "name": "WheelRight",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Cylinder",
+                  "size": [
+                    0.0216,
+                    0.016,
+                    0.0
+                  ],
+                  "mass": 0.0,
+                  "inertia": "PointMass",
+                  "color": [
+                    0.07,
+                    0.07,
+                    0.08
+                  ]
+                },
+                "pos": [
+                  770.0,
+                  150.0
+                ],
+                "exprs": {
+                  "radius": "radius"
+                }
+              },
+              {
+                "id": 12,
+                "name": "MotorBodyAt",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    0.0,
+                    0.03
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  920.0,
+                  150.0
+                ]
+              },
+              {
+                "id": 13,
+                "name": "MotorBody",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Box",
+                  "size": [
+                    0.03,
+                    0.045,
+                    0.05
+                  ],
+                  "mass": 0.0,
+                  "inertia": "PointMass",
+                  "color": [
+                    0.72,
+                    0.73,
+                    0.76
+                  ]
+                },
+                "pos": [
+                  1070.0,
+                  150.0
+                ]
+              },
+              {
+                "id": 14,
+                "name": "BatteriesAt",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    0.0,
+                    0.09
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  320.0,
+                  60.0
+                ],
+                "exprs": {
+                  "Translation z": "batheight"
+                }
+              },
+              {
+                "id": 15,
+                "name": "Batteries",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Box",
+                  "size": [
+                    0.03,
+                    0.047,
+                    0.058
+                  ],
+                  "mass": 0.16,
+                  "inertia": "FromShape",
+                  "color": [
+                    0.3,
+                    0.3,
+                    0.33
+                  ]
+                },
+                "pos": [
+                  470.0,
+                  60.0
+                ],
+                "exprs": {
+                  "Mass": "battery"
+                }
+              },
+              {
+                "id": 16,
+                "name": "TurnsP",
+                "kind": {
+                  "type": "Gain",
+                  "k": 46.29629629629629
+                },
+                "pos": [
+                  770.0,
+                  470.0
+                ],
+                "exprs": {
+                  "Gain k": "1/radius"
+                }
+              },
+              {
+                "id": 17,
+                "name": "TurnsV",
+                "kind": {
+                  "type": "Gain",
+                  "k": 46.29629629629629
+                },
+                "pos": [
+                  770.0,
+                  550.0
+                ],
+                "exprs": {
+                  "Gain k": "1/radius"
+                }
+              },
+              {
+                "id": 18,
+                "name": "WheelAngle",
+                "kind": {
+                  "type": "Sum",
+                  "signs": "+-"
+                },
+                "pos": [
+                  910.0,
+                  470.0
+                ],
+                "unit": "rad"
+              },
+              {
+                "id": 19,
+                "name": "WheelSpeed",
+                "kind": {
+                  "type": "Sum",
+                  "signs": "+-"
+                },
+                "pos": [
+                  910.0,
+                  550.0
+                ],
+                "unit": "rad/s"
+              },
+              {
+                "id": 20,
+                "name": "Supply",
+                "kind": {
+                  "type": "Saturation",
+                  "lo": -4.9,
+                  "hi": 4.9
+                },
+                "pos": [
+                  180.0,
+                  470.0
+                ]
+              },
+              {
+                "id": 21,
+                "name": "BackEMF",
+                "kind": {
+                  "type": "Gain",
+                  "k": 0.4953
+                },
+                "pos": [
+                  320.0,
+                  550.0
+                ]
+              },
+              {
+                "id": 22,
+                "name": "NetVoltage",
+                "kind": {
+                  "type": "Sum",
+                  "signs": "+-"
+                },
+                "pos": [
+                  320.0,
+                  470.0
+                ]
+              },
+              {
+                "id": 23,
+                "name": "Torque",
+                "kind": {
+                  "type": "Gain",
+                  "k": 0.06145017861214563
+                },
+                "pos": [
+                  450.0,
+                  470.0
+                ]
+              },
+              {
+                "id": 24,
+                "name": "RollForce",
+                "kind": {
+                  "type": "Gain",
+                  "k": 46.29629629629629
+                },
+                "pos": [
+                  580.0,
+                  430.0
+                ],
+                "exprs": {
+                  "Gain k": "1/radius"
+                }
+              },
+              {
+                "id": 25,
+                "name": "Reaction",
+                "kind": {
+                  "type": "Gain",
+                  "k": -1.0
+                },
+                "pos": [
+                  580.0,
+                  510.0
+                ]
+              },
+              {
+                "id": 26,
+                "name": "RotorTorque",
+                "kind": {
+                  "type": "Sum",
+                  "signs": "+--"
+                },
+                "pos": [
+                  580.0,
+                  630.0
+                ]
+              },
+              {
+                "id": 27,
+                "name": "PerInertia",
+                "kind": {
+                  "type": "Gain",
+                  "k": 757.0022710068131
+                },
+                "pos": [
+                  710.0,
+                  630.0
+                ],
+                "exprs": {
+                  "Gain k": "1/rotor"
+                }
+              },
+              {
+                "id": 28,
+                "name": "RotorSpeed",
+                "kind": {
+                  "type": "Integrator",
+                  "x0": 0.0
+                },
+                "pos": [
+                  840.0,
+                  630.0
+                ]
+              },
+              {
+                "id": 29,
+                "name": "Twist",
+                "kind": {
+                  "type": "Sum",
+                  "signs": "+-"
+                },
+                "pos": [
+                  970.0,
+                  630.0
+                ]
+              },
+              {
+                "id": 30,
+                "name": "Gears",
+                "kind": {
+                  "type": "TransferFcn",
+                  "num": [
+                    0.03,
+                    20.0
+                  ],
+                  "den": [
+                    1.0,
+                    0.0
+                  ]
+                },
+                "pos": [
+                  1100.0,
+                  630.0
+                ]
+              },
+              {
+                "id": 31,
+                "name": "WheelAngle",
+                "kind": {
+                  "type": "Outport"
+                },
+                "pos": [
+                  1316.0,
+                  470.0
+                ]
+              },
+              {
+                "id": 32,
+                "name": "TiltAngle",
+                "kind": {
+                  "type": "Outport"
+                },
+                "pos": [
+                  1316.0,
+                  550.0
+                ]
+              },
+              {
+                "id": 33,
+                "name": "TiltRate",
+                "kind": {
+                  "type": "Outport"
+                },
+                "pos": [
+                  1316.0,
+                  630.0
+                ]
+              },
+              {
+                "id": 34,
+                "name": "Volts",
+                "kind": {
+                  "type": "Inport"
+                },
+                "pos": [
+                  20.0,
+                  470.0
+                ]
+              },
+              {
+                "id": 35,
+                "name": "Push",
+                "kind": {
+                  "type": "Inport"
+                },
+                "pos": [
+                  20.0,
+                  550.0
+                ]
+              },
+              {
+                "id": 36,
+                "name": "NearZero",
+                "kind": {
+                  "type": "Gain",
+                  "k": 20.0
+                },
+                "pos": [
+                  840.0,
+                  730.0
+                ],
+                "flip": true
+              },
+              {
+                "id": 37,
+                "name": "FrictionSign",
+                "kind": {
+                  "type": "Saturation",
+                  "lo": -1.0,
+                  "hi": 1.0
+                },
+                "pos": [
+                  710.0,
+                  730.0
+                ],
+                "flip": true
+              },
+              {
+                "id": 38,
+                "name": "Friction",
+                "kind": {
+                  "type": "Gain",
+                  "k": 0.0073
+                },
+                "pos": [
+                  580.0,
+                  730.0
+                ],
+                "flip": true,
+                "exprs": {
+                  "Gain k": "friction"
+                },
+                "unit": "N·m"
+              },
+              {
+                "id": 39,
+                "name": "WheelSpeed",
+                "kind": {
+                  "type": "Outport"
+                },
+                "pos": [
+                  1316.0,
+                  710.0
+                ]
+              }
+            ],
+            "wires": [
+              {
+                "a": {
+                  "block": 1,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 2,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 2,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 3,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 3,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 4,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 4,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 5,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 5,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 6,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 5,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 7,
+                  "port": "F"
+                }
+              },
+              {
+                "a": {
+                  "block": 3,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 8,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 8,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 9,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 3,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 10,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 10,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 11,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 4,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 12,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 12,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 13,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 4,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 14,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 14,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 15,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 3,
+                  "port": "p"
+                },
+                "b": {
+                  "block": 16,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 3,
+                  "port": "v"
+                },
+                "b": {
+                  "block": 17,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 16,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 18,
+                  "port": "in1"
+                }
+              },
+              {
+                "a": {
+                  "block": 4,
+                  "port": "q"
+                },
+                "b": {
+                  "block": 18,
+                  "port": "in2"
+                }
+              },
+              {
+                "a": {
+                  "block": 17,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 19,
+                  "port": "in1"
+                }
+              },
+              {
+                "a": {
+                  "block": 4,
+                  "port": "w"
+                },
+                "b": {
+                  "block": 19,
+                  "port": "in2"
+                }
+              },
+              {
+                "a": {
+                  "block": 20,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 22,
+                  "port": "in1"
+                }
+              },
+              {
+                "a": {
+                  "block": 21,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 22,
+                  "port": "in2"
+                }
+              },
+              {
+                "a": {
+                  "block": 22,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 23,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 23,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 26,
+                  "port": "in1"
+                }
+              },
+              {
+                "a": {
+                  "block": 30,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 26,
+                  "port": "in2"
+                }
+              },
+              {
+                "a": {
+                  "block": 26,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 27,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 27,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 28,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 28,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 21,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 28,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 29,
+                  "port": "in1"
+                }
+              },
+              {
+                "a": {
+                  "block": 19,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 29,
+                  "port": "in2"
+                }
+              },
+              {
+                "a": {
+                  "block": 29,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 30,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 30,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 24,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 30,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 25,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 24,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 3,
+                  "port": "f"
+                }
+              },
+              {
+                "a": {
+                  "block": 25,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 4,
+                  "port": "t"
+                }
+              },
+              {
+                "a": {
+                  "block": 18,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 31,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 4,
+                  "port": "q"
+                },
+                "b": {
+                  "block": 32,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 4,
+                  "port": "w"
+                },
+                "b": {
+                  "block": 33,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 34,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 20,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 35,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 7,
+                  "port": "f"
+                }
+              },
+              {
+                "a": {
+                  "block": 28,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 36,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 36,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 37,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 37,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 38,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 38,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 26,
+                  "port": "in3"
+                }
+              },
+              {
+                "a": {
+                  "block": 19,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 39,
+                  "port": "u"
+                }
+              }
+            ],
+            "next_id": 40,
+            "gravity": [
+              0.0,
+              0.0,
+              -9.81
+            ],
+            "stop_time": 10.0,
+            "timestep": 0.0002
+          },
+          "mask": {
+            "icon": "MinSeg\n(MuJoCo)",
+            "description": "The MinSegMega balancing robot: its motor with rotor, gears and friction, its wheels rolling without slip, and its body tilting about the axle. Inputs: motor voltage Volts [V] (the supply gives at most 4.9 V) and a push on the body Push [N]; outputs: WheelAngle [rad], WheelSpeed [rad/s], TiltAngle [rad], TiltRate [rad/s]. Use a time step of 0.2 ms. Ctrl+U looks under the mask.",
+            "params": [
+              {
+                "name": "radius",
+                "prompt": "Wheel radius",
+                "unit": "m",
+                "value": 0.0216,
+                "targets": []
+              },
+              {
+                "name": "mass",
+                "prompt": "Mass of the body, without wheels and batteries",
+                "unit": "kg",
+                "value": 0.2,
+                "targets": []
+              },
+              {
+                "name": "height",
+                "prompt": "Its balance point above the axle, without batteries",
+                "unit": "m",
+                "value": 0.08,
+                "targets": []
+              },
+              {
+                "name": "battery",
+                "prompt": "Mass of the 6 AA batteries and their holder",
+                "unit": "kg",
+                "value": 0.16,
+                "targets": []
+              },
+              {
+                "name": "batheight",
+                "prompt": "Middle of the batteries above the axle",
+                "unit": "m",
+                "value": 0.09,
+                "targets": []
+              },
+              {
+                "name": "rotor",
+                "prompt": "Inertia of the motor's rotor and gears, at the wheel",
+                "unit": "kg·m²",
+                "value": 0.001321,
+                "targets": []
+              },
+              {
+                "name": "friction",
+                "prompt": "Coulomb friction of the motor",
+                "unit": "N·m",
+                "value": 0.0073,
+                "targets": []
+              },
+              {
+                "name": "tilt0",
+                "prompt": "Tilt at the start (0 = upright)",
+                "unit": "°",
+                "value": 3.0,
+                "targets": [
+                  {
+                    "block": "Tilt",
+                    "field": "q0"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "pos": [
+          490.0,
+          80.0
+        ]
+      }
+    ],
+    "wires": [
+      {
+        "a": {
+          "block": 1,
+          "port": "y"
+        },
+        "b": {
+          "block": 5,
+          "port": "r"
+        }
+      },
+      {
+        "a": {
+          "block": 2,
+          "port": "y"
+        },
+        "b": {
+          "block": 4,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 3,
+          "port": "y"
+        },
+        "b": {
+          "block": 4,
+          "port": "in2"
+        }
+      },
+      {
+        "a": {
+          "block": 4,
+          "port": "y"
+        },
+        "b": {
+          "block": 10,
+          "port": "Push"
+        }
+      },
+      {
+        "a": {
+          "block": 5,
+          "port": "y"
+        },
+        "b": {
+          "block": 10,
+          "port": "Volts"
+        }
+      },
+      {
+        "a": {
+          "block": 10,
+          "port": "WheelAngle"
+        },
+        "b": {
+          "block": 5,
+          "port": "x1"
+        }
+      },
+      {
+        "a": {
+          "block": 10,
+          "port": "WheelSpeed"
+        },
+        "b": {
+          "block": 5,
+          "port": "x2"
+        }
+      },
+      {
+        "a": {
+          "block": 10,
+          "port": "TiltAngle"
+        },
+        "b": {
+          "block": 5,
+          "port": "x3"
+        }
+      },
+      {
+        "a": {
+          "block": 10,
+          "port": "TiltRate"
+        },
+        "b": {
+          "block": 5,
+          "port": "x4"
+        }
+      },
+      {
+        "a": {
+          "block": 1,
+          "port": "y"
+        },
+        "b": {
+          "block": 6,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 10,
+          "port": "WheelAngle"
+        },
+        "b": {
+          "block": 6,
+          "port": "in2"
+        }
+      },
+      {
+        "a": {
+          "block": 10,
+          "port": "TiltAngle"
+        },
+        "b": {
+          "block": 7,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 5,
+          "port": "y"
+        },
+        "b": {
+          "block": 8,
+          "port": "in1"
+        }
+      },
+      {
+        "a": {
+          "block": 10,
+          "port": "TiltAngle"
+        },
+        "b": {
+          "block": 9,
+          "port": "u"
+        }
+      }
+    ],
+    "next_id": 11,
+    "gravity": [
+      0.0,
+      0.0,
+      -9.81
+    ],
+    "stop_time": 30.0,
+    "timestep": 0.0002,
+    "card": {
+      "goal": "Balance the MinSeg robot with LQR state feedback, roll it to a new place and push it.",
+      "change": "Double-click MinSeg: heavier batteries (0.3 kg), a tilt at the start of 6°, or no Coulomb friction of the motor (0).",
+      "observe": "Wheel: the target and the wheel's angle [rad]. Tilt: the body's angle [rad]. Voltage: what LQR asks for [V]; the supply gives at most 4.9 V.",
+      "expect": "It stands up from 3°, rolls 1 rad (about 2 cm) after t = 14 s and recovers from a short 0.3 N push at t = 22 s. The motor's friction makes it rock slowly while it stands. Simulated only: delay and sensor noise are left out."
+    }
+  }
+}

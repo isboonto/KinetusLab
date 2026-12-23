@@ -1,0 +1,7 @@
+{
+  "name": "Course rigs",
+  "version": "1.0",
+  "author": "KinetusLab project",
+  "licence": "CC BY 4.0",
+  "description": "Ready-made rigs of the course: a DC motor, the MinSeg balancing robot and the rotary pendulum, with their parameters"
+}

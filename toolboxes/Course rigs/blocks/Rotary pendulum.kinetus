@@ -1,0 +1,1323 @@
+{
+  "format": "mujoco_lab_model_builder",
+  "version": 2,
+  "name": "Rotary_pendulum",
+  "diagram": {
+    "blocks": [
+      {
+        "id": 6,
+        "name": "RotaryPendulum",
+        "kind": {
+          "type": "Subsystem",
+          "inner": {
+            "blocks": [
+              {
+                "id": 1,
+                "name": "World",
+                "kind": {
+                  "type": "World"
+                },
+                "pos": [
+                  180.0,
+                  560.0
+                ]
+              },
+              {
+                "id": 2,
+                "name": "Column",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    0.0,
+                    0.4
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  320.0,
+                  560.0
+                ]
+              },
+              {
+                "id": 3,
+                "name": "ArmJoint",
+                "kind": {
+                  "type": "Revolute",
+                  "axis": "Z",
+                  "k": 0.0,
+                  "c": 0.005,
+                  "q_eq": 0.0,
+                  "q0": 0.0,
+                  "v0": 0.0,
+                  "actuated": true,
+                  "sense_q": true,
+                  "sense_v": true,
+                  "limited": true,
+                  "range": [
+                    -270.0,
+                    630.0
+                  ]
+                },
+                "pos": [
+                  470.0,
+                  560.0
+                ]
+              },
+              {
+                "id": 4,
+                "name": "ArmCentre",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.1,
+                    0.0,
+                    0.0
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  620.0,
+                  520.0
+                ],
+                "exprs": {
+                  "Translation x": "r/2"
+                }
+              },
+              {
+                "id": 5,
+                "name": "Arm",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Box",
+                  "size": [
+                    0.2,
+                    0.025,
+                    0.025
+                  ],
+                  "mass": 0.1,
+                  "inertia": "FromShape",
+                  "color": [
+                    0.72,
+                    0.73,
+                    0.76
+                  ]
+                },
+                "pos": [
+                  770.0,
+                  520.0
+                ]
+              },
+              {
+                "id": 6,
+                "name": "ArmTip",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.2,
+                    0.0,
+                    0.0
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  620.0,
+                  620.0
+                ]
+              },
+              {
+                "id": 7,
+                "name": "PendJoint",
+                "kind": {
+                  "type": "Revolute",
+                  "axis": "X",
+                  "k": 0.0,
+                  "c": 0.0002,
+                  "q_eq": 0.0,
+                  "q0": 0.0,
+                  "v0": 0.0,
+                  "actuated": false,
+                  "sense_q": true,
+                  "sense_v": true,
+                  "limited": true,
+                  "range": [
+                    -100.0,
+                    100.0
+                  ]
+                },
+                "pos": [
+                  770.0,
+                  620.0
+                ]
+              },
+              {
+                "id": 8,
+                "name": "PendCentre",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    0.0,
+                    0.15
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  920.0,
+                  580.0
+                ],
+                "exprs": {
+                  "Translation z": "L/2"
+                }
+              },
+              {
+                "id": 9,
+                "name": "PendRod",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Cylinder",
+                  "size": [
+                    0.008,
+                    0.3,
+                    0.0
+                  ],
+                  "mass": 0.05,
+                  "inertia": "FromShape",
+                  "color": [
+                    0.16,
+                    0.44,
+                    0.84
+                  ]
+                },
+                "pos": [
+                  1070.0,
+                  580.0
+                ]
+              },
+              {
+                "id": 10,
+                "name": "PendEnd",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    0.0,
+                    0.3
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  920.0,
+                  680.0
+                ]
+              },
+              {
+                "id": 11,
+                "name": "EndCap",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Cylinder",
+                  "size": [
+                    0.012,
+                    0.03,
+                    0.0
+                  ],
+                  "mass": 0.0,
+                  "inertia": "PointMass",
+                  "color": [
+                    0.07,
+                    0.07,
+                    0.08
+                  ]
+                },
+                "pos": [
+                  1070.0,
+                  680.0
+                ]
+              },
+              {
+                "id": 12,
+                "name": "BaseAt",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    0.0,
+                    0.01
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  320.0,
+                  330.0
+                ]
+              },
+              {
+                "id": 13,
+                "name": "Base",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Cylinder",
+                  "size": [
+                    0.17,
+                    0.02,
+                    0.0
+                  ],
+                  "mass": 1.0,
+                  "inertia": "FromShape",
+                  "color": [
+                    0.17,
+                    0.18,
+                    0.2
+                  ]
+                },
+                "pos": [
+                  470.0,
+                  330.0
+                ]
+              },
+              {
+                "id": 14,
+                "name": "TopPlateAt",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    0.0,
+                    0.37
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  620.0,
+                  330.0
+                ]
+              },
+              {
+                "id": 15,
+                "name": "TopPlate",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Cylinder",
+                  "size": [
+                    0.15,
+                    0.015,
+                    0.0
+                  ],
+                  "mass": 1.0,
+                  "inertia": "FromShape",
+                  "color": [
+                    0.17,
+                    0.18,
+                    0.2
+                  ]
+                },
+                "pos": [
+                  770.0,
+                  330.0
+                ]
+              },
+              {
+                "id": 16,
+                "name": "PlateMarkAt",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    0.0,
+                    0.37
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  920.0,
+                  330.0
+                ]
+              },
+              {
+                "id": 17,
+                "name": "PlateMark",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Cylinder",
+                  "size": [
+                    0.06,
+                    0.017,
+                    0.0
+                  ],
+                  "mass": 1.0,
+                  "inertia": "FromShape",
+                  "color": [
+                    0.8,
+                    0.62,
+                    0.28
+                  ]
+                },
+                "pos": [
+                  1070.0,
+                  330.0
+                ]
+              },
+              {
+                "id": 18,
+                "name": "Post1At",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.06,
+                    0.10392,
+                    0.19125
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  320.0,
+                  240.0
+                ]
+              },
+              {
+                "id": 19,
+                "name": "Post1",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Cylinder",
+                  "size": [
+                    0.009,
+                    0.3425,
+                    0.0
+                  ],
+                  "mass": 1.0,
+                  "inertia": "FromShape",
+                  "color": [
+                    0.3,
+                    0.3,
+                    0.33
+                  ]
+                },
+                "pos": [
+                  470.0,
+                  240.0
+                ]
+              },
+              {
+                "id": 20,
+                "name": "Post2At",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    -0.12,
+                    0.0,
+                    0.19125
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  620.0,
+                  240.0
+                ]
+              },
+              {
+                "id": 21,
+                "name": "Post2",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Cylinder",
+                  "size": [
+                    0.009,
+                    0.3425,
+                    0.0
+                  ],
+                  "mass": 1.0,
+                  "inertia": "FromShape",
+                  "color": [
+                    0.3,
+                    0.3,
+                    0.33
+                  ]
+                },
+                "pos": [
+                  770.0,
+                  240.0
+                ]
+              },
+              {
+                "id": 22,
+                "name": "Post3At",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.06,
+                    -0.10392,
+                    0.19125
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  920.0,
+                  240.0
+                ]
+              },
+              {
+                "id": 23,
+                "name": "Post3",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Cylinder",
+                  "size": [
+                    0.009,
+                    0.3425,
+                    0.0
+                  ],
+                  "mass": 1.0,
+                  "inertia": "FromShape",
+                  "color": [
+                    0.3,
+                    0.3,
+                    0.33
+                  ]
+                },
+                "pos": [
+                  1070.0,
+                  240.0
+                ]
+              },
+              {
+                "id": 24,
+                "name": "MotorAt",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    0.0,
+                    0.2925
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  320.0,
+                  150.0
+                ]
+              },
+              {
+                "id": 25,
+                "name": "Motor",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Cylinder",
+                  "size": [
+                    0.04,
+                    0.14,
+                    0.0
+                  ],
+                  "mass": 1.0,
+                  "inertia": "FromShape",
+                  "color": [
+                    0.72,
+                    0.73,
+                    0.76
+                  ]
+                },
+                "pos": [
+                  470.0,
+                  150.0
+                ]
+              },
+              {
+                "id": 26,
+                "name": "HubAt",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  620.0,
+                  150.0
+                ]
+              },
+              {
+                "id": 27,
+                "name": "Hub",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Cylinder",
+                  "size": [
+                    0.03,
+                    0.045,
+                    0.0
+                  ],
+                  "mass": 0.0,
+                  "inertia": "PointMass",
+                  "color": [
+                    0.8,
+                    0.62,
+                    0.28
+                  ]
+                },
+                "pos": [
+                  770.0,
+                  150.0
+                ]
+              },
+              {
+                "id": 28,
+                "name": "ArmBackAt",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    -0.055,
+                    0.0,
+                    0.0
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  920.0,
+                  150.0
+                ]
+              },
+              {
+                "id": 29,
+                "name": "ArmBack",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Box",
+                  "size": [
+                    0.11,
+                    0.02,
+                    0.02
+                  ],
+                  "mass": 0.0,
+                  "inertia": "PointMass",
+                  "color": [
+                    0.72,
+                    0.73,
+                    0.76
+                  ]
+                },
+                "pos": [
+                  1070.0,
+                  150.0
+                ]
+              },
+              {
+                "id": 30,
+                "name": "CounterweightAt",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    -0.12,
+                    0.0,
+                    0.0
+                  ],
+                  "axis": "Y",
+                  "angle": 90.0
+                },
+                "pos": [
+                  320.0,
+                  60.0
+                ]
+              },
+              {
+                "id": 31,
+                "name": "Counterweight",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Cylinder",
+                  "size": [
+                    0.026,
+                    0.05,
+                    0.0
+                  ],
+                  "mass": 0.0,
+                  "inertia": "PointMass",
+                  "color": [
+                    0.07,
+                    0.07,
+                    0.08
+                  ]
+                },
+                "pos": [
+                  470.0,
+                  60.0
+                ]
+              },
+              {
+                "id": 32,
+                "name": "PivotBlockAt",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    -0.03,
+                    0.0,
+                    0.0
+                  ],
+                  "axis": "Y",
+                  "angle": 90.0
+                },
+                "pos": [
+                  620.0,
+                  60.0
+                ]
+              },
+              {
+                "id": 33,
+                "name": "PivotBlock",
+                "kind": {
+                  "type": "Solid",
+                  "shape": "Cylinder",
+                  "size": [
+                    0.02,
+                    0.05,
+                    0.0
+                  ],
+                  "mass": 0.0,
+                  "inertia": "PointMass",
+                  "color": [
+                    0.07,
+                    0.07,
+                    0.08
+                  ]
+                },
+                "pos": [
+                  770.0,
+                  60.0
+                ]
+              },
+              {
+                "id": 34,
+                "name": "ArmAngle",
+                "kind": {
+                  "type": "Outport"
+                },
+                "pos": [
+                  1286.0,
+                  560.0
+                ]
+              },
+              {
+                "id": 35,
+                "name": "PendAngle",
+                "kind": {
+                  "type": "Outport"
+                },
+                "pos": [
+                  1286.0,
+                  640.0
+                ]
+              },
+              {
+                "id": 36,
+                "name": "Torque",
+                "kind": {
+                  "type": "Inport"
+                },
+                "pos": [
+                  20.0,
+                  560.0
+                ]
+              },
+              {
+                "id": 37,
+                "name": "Place",
+                "kind": {
+                  "type": "Transform",
+                  "t": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ],
+                  "axis": "Z",
+                  "angle": 0.0
+                },
+                "pos": [
+                  250.0,
+                  470.0
+                ]
+              },
+              {
+                "id": 38,
+                "name": "ArmRate",
+                "kind": {
+                  "type": "Outport"
+                },
+                "pos": [
+                  1286.0,
+                  720.0
+                ]
+              },
+              {
+                "id": 39,
+                "name": "PendRate",
+                "kind": {
+                  "type": "Outport"
+                },
+                "pos": [
+                  1286.0,
+                  800.0
+                ]
+              },
+              {
+                "id": 40,
+                "name": "MotorLimit",
+                "kind": {
+                  "type": "Saturation",
+                  "lo": -1.5,
+                  "hi": 1.5
+                },
+                "pos": [
+                  180.0,
+                  680.0
+                ],
+                "exprs": {
+                  "Lower limit": "-tmax"
+                }
+              }
+            ],
+            "wires": [
+              {
+                "a": {
+                  "block": 37,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 2,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 2,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 3,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 37,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 12,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 12,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 13,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 37,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 14,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 14,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 15,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 37,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 16,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 16,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 17,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 37,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 18,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 18,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 19,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 37,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 20,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 20,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 21,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 37,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 22,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 22,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 23,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 37,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 24,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 24,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 25,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 3,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 26,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 26,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 27,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 3,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 28,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 28,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 29,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 3,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 30,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 30,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 31,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 6,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 32,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 32,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 33,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 3,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 4,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 4,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 5,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 3,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 6,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 6,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 7,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 7,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 8,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 8,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 9,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 7,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 10,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 10,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 11,
+                  "port": "R"
+                }
+              },
+              {
+                "a": {
+                  "block": 3,
+                  "port": "q"
+                },
+                "b": {
+                  "block": 34,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 7,
+                  "port": "q"
+                },
+                "b": {
+                  "block": 35,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 40,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 3,
+                  "port": "t"
+                }
+              },
+              {
+                "a": {
+                  "block": 1,
+                  "port": "F"
+                },
+                "b": {
+                  "block": 37,
+                  "port": "B"
+                }
+              },
+              {
+                "a": {
+                  "block": 36,
+                  "port": "y"
+                },
+                "b": {
+                  "block": 40,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 3,
+                  "port": "w"
+                },
+                "b": {
+                  "block": 38,
+                  "port": "u"
+                }
+              },
+              {
+                "a": {
+                  "block": 7,
+                  "port": "w"
+                },
+                "b": {
+                  "block": 39,
+                  "port": "u"
+                }
+              }
+            ],
+            "next_id": 41,
+            "gravity": [
+              0.0,
+              0.0,
+              -9.81
+            ],
+            "stop_time": 10.0,
+            "timestep": 0.001
+          },
+          "mask": {
+            "icon": "Rotary\npendulum\n(MuJoCo)",
+            "description": "The rotary (Furuta) pendulum: an arm turned by the motor and a pendulum on a pivot at its tip; base, posts, plate and motor are look only. Input: motor torque Torque [N·m]; outputs: ArmAngle [rad], PendAngle [rad] (0 = upright), ArmRate and PendRate [rad/s]. The arm turns from −270° to 630°, the pendulum ±100°. Ctrl+U looks under the mask.",
+            "params": [
+              {
+                "name": "r",
+                "prompt": "Arm length",
+                "unit": "m",
+                "value": 0.2,
+                "targets": [
+                  {
+                    "block": "ArmTip",
+                    "field": "t[0]"
+                  },
+                  {
+                    "block": "Arm",
+                    "field": "size[0]"
+                  }
+                ]
+              },
+              {
+                "name": "ma",
+                "prompt": "Arm mass",
+                "unit": "kg",
+                "value": 0.1,
+                "targets": [
+                  {
+                    "block": "Arm",
+                    "field": "mass"
+                  }
+                ]
+              },
+              {
+                "name": "L",
+                "prompt": "Pendulum length",
+                "unit": "m",
+                "value": 0.3,
+                "targets": [
+                  {
+                    "block": "PendRod",
+                    "field": "size[1]"
+                  },
+                  {
+                    "block": "PendEnd",
+                    "field": "t[2]"
+                  }
+                ]
+              },
+              {
+                "name": "mp",
+                "prompt": "Pendulum mass",
+                "unit": "kg",
+                "value": 0.05,
+                "targets": [
+                  {
+                    "block": "PendRod",
+                    "field": "mass"
+                  }
+                ]
+              },
+              {
+                "name": "ca",
+                "prompt": "Friction of the arm's axis",
+                "unit": "N·m·s/rad",
+                "value": 0.005,
+                "targets": [
+                  {
+                    "block": "ArmJoint",
+                    "field": "c"
+                  }
+                ]
+              },
+              {
+                "name": "cp",
+                "prompt": "Friction of the pendulum's pivot",
+                "unit": "N·m·s/rad",
+                "value": 0.0002,
+                "targets": [
+                  {
+                    "block": "PendJoint",
+                    "field": "c"
+                  }
+                ]
+              },
+              {
+                "name": "tilt0",
+                "prompt": "Pendulum angle at the start (0 = upright)",
+                "unit": "°",
+                "value": 0.0,
+                "targets": [
+                  {
+                    "block": "PendJoint",
+                    "field": "q0"
+                  }
+                ]
+              },
+              {
+                "name": "tmax",
+                "prompt": "Largest motor torque",
+                "unit": "N·m",
+                "value": 1.5,
+                "targets": [
+                  {
+                    "block": "MotorLimit",
+                    "field": "hi"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "pos": [
+          60.0,
+          60.0
+        ]
+      }
+    ],
+    "wires": [],
+    "next_id": 7,
+    "gravity": [
+      0.0,
+      0.0,
+      -9.81
+    ],
+    "stop_time": 10.0,
+    "timestep": 0.001
+  }
+}

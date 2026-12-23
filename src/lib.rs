@@ -53,4 +53,5 @@ pub mod link;
 pub mod mj;
 pub mod plotfig;
 pub mod models;
+pub mod toolbox;
 pub mod update;
