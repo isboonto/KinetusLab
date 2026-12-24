@@ -10,9 +10,71 @@ use eframe::glow::{self, HasContext};
 use crate::core::Plant;
 use crate::mj::{GlScene, mjtGeom_};
 
+/// The background of a model without a sky: the middle of the built-in models' sky.
+const BACKGROUND: [f32; 3] = [0.87, 0.89, 0.95];
+
+/// The GL objects of [`fill_background`], made at the first use.
+type Backdrop = Option<(glow::Program, glow::VertexArray)>;
+
+/// MuJoCo leaves what it does not draw transparent, which shows as black or white by chance: put
+/// [`BACKGROUND`] behind its drawing in the view `[left, bottom, width, height]` (only where the alpha
+/// is below 1; the rest of the window stays as it is).
+unsafe fn fill_background(gl: &glow::Context, made: &mut Backdrop, v: [i32; 4]) {
+    unsafe {
+        if made.is_none() {
+            let [r, g, b] = BACKGROUND;
+            let vertex = "#version 130\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }";
+            let fragment = format!("#version 130\nvoid main() {{ gl_FragColor = vec4({r:.3}, {g:.3}, {b:.3}, 1.0); }}");
+            let link = || -> Result<(glow::Program, glow::VertexArray), String> {
+                let p = gl.create_program()?;
+                for (kind, source) in [(glow::VERTEX_SHADER, vertex), (glow::FRAGMENT_SHADER, fragment.as_str())] {
+                    let s = gl.create_shader(kind)?;
+                    gl.shader_source(s, source);
+                    gl.compile_shader(s);
+                    gl.attach_shader(p, s);
+                    gl.delete_shader(s);
+                }
+                gl.link_program(p);
+                if !gl.get_program_link_status(p) {
+                    return Err(gl.get_program_info_log(p));
+                }
+                Ok((p, gl.create_vertex_array()?))
+            };
+            match link() {
+                Ok(x) => *made = Some(x),
+                Err(e) => return super::log_line(&format!("3-D background: {e}")),
+            }
+        }
+        let Some((program, vao)) = *made else { return };
+        let depth = gl.is_enabled(glow::DEPTH_TEST);
+        let cull = gl.is_enabled(glow::CULL_FACE);
+        gl.disable(glow::DEPTH_TEST);
+        gl.disable(glow::CULL_FACE);
+        gl.viewport(v[0], v[1], v[2], v[3]);
+        gl.enable(glow::SCISSOR_TEST);
+        gl.scissor(v[0], v[1], v[2], v[3]);
+        gl.enable(glow::BLEND);
+        gl.blend_equation(glow::FUNC_ADD);
+        gl.blend_func(glow::ONE_MINUS_DST_ALPHA, glow::ONE);
+        gl.use_program(Some(program));
+        gl.bind_vertex_array(Some(vao));
+        gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        gl.bind_vertex_array(None);
+        gl.use_program(None);
+        gl.disable(glow::BLEND);
+        if depth {
+            gl.enable(glow::DEPTH_TEST);
+        }
+        if cull {
+            gl.enable(glow::CULL_FACE);
+        }
+    }
+}
+
 pub struct View3D {
     id: &'static str,
     scene: Option<Arc<Mutex<GlScene>>>,
+    backdrop: Arc<Mutex<Backdrop>>,
     name: String,
     pub traj_t: Vec<f64>,
     traj_q: Vec<f64>,
@@ -31,7 +93,7 @@ pub struct View3D {
 
 impl View3D {
     pub fn new(id: &'static str) -> Self {
-        View3D { id, scene: None, name: String::new(), traj_t: vec![], traj_q: vec![], nq: 0, idx: 0,
+        View3D { id, scene: None, backdrop: Default::default(), name: String::new(), traj_t: vec![], traj_q: vec![], nq: 0, idx: 0,
                  playing: false, play_wall: Instant::now(), play_sim: 0.0, speed: 1.0, looping: true,
                  follow: false, slides: vec![] }
     }
@@ -303,6 +365,7 @@ impl View3D {
                 self.reset_camera();
             }
             let sc = s.clone();
+            let backdrop = self.backdrop.clone();
             let cb = egui_glow::CallbackFn::new(move |info, painter| {
                 let gl = painter.gl();
                 // WP57: a GL error left by egui before MuJoCo draws (logged, then cleared)
@@ -323,6 +386,11 @@ impl View3D {
                 let vp = info.viewport_in_pixels();
                 if let Ok(mut s) = sc.lock() {
                     unsafe { s.paint((vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px)) };
+                    if !s.model().has_skybox() {
+                        if let Ok(mut b) = backdrop.lock() {
+                            unsafe { fill_background(gl, &mut b, [vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px]) };
+                        }
+                    }
                 }
                 // WP57 (F315): give egui back the pixel-store state its texture uploads assume. egui_glow
                 // sets only UNPACK_ALIGNMENT before uploading new glyphs; a row length, skip or unpack

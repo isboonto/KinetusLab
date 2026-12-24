@@ -1490,7 +1490,7 @@
     "stop_time": 6.0,
     "timestep": 0.0005,
     "card": {
-      "goal": "Turn the arm of the rotary pendulum by 90° while the pendulum stays upright, with LQR state feedback.",
+      "goal": "Turn the arm of the rotary pendulum by 90° while the pendulum stays upright, with LQR state feedback. Its K is a discrete LQR design at a 10 ms sample time with Q = diag(1, 10, 0.02, 0.1), R = 20 (⚙ Design K (LQR)… solves the continuous problem, so it gives somewhat different gains).",
       "change": "Target's final value (3.14 rad is a half turn), or double-click RotaryPendulum: a pendulum length of 0.4 m, or a pendulum angle at the start of 10°.",
       "observe": "Arm: the target and the arm's angle [rad]. Pendulum: its angle [rad], 0 = upright. Torque: what LQR asks for [N·m]; the motor gives at most 1.5 N·m.",
       "expect": "The arm first moves the wrong way for a moment, to tip the pendulum towards the turn, then reaches 1.57 rad with the pendulum upright again."

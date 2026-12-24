@@ -128,6 +128,10 @@ impl Model {
     pub fn na(&self) -> usize { self.raw().na as usize }
     pub fn njnt(&self) -> usize { self.raw().njnt as usize }
     pub fn ngeom(&self) -> usize { self.raw().ngeom as usize }
+    /// A sky texture: MuJoCo then paints the background itself.
+    pub fn has_skybox(&self) -> bool {
+        self.islice(self.raw().tex_type, self.raw().ntex as usize).contains(&ffi::mjtTexture_::mjTEXTURE_SKYBOX)
+    }
     pub fn nsensor(&self) -> usize { self.raw().nsensor as usize }
     pub fn nsensordata(&self) -> usize { self.raw().nsensordata as usize }
     pub fn nbody(&self) -> usize { self.raw().nbody as usize }

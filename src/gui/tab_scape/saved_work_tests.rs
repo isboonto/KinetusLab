@@ -663,3 +663,186 @@ fn a_toolbox_example_opens_read_only() {
         assert!(r.t.file.is_none() && r.t.locked() && !r.t.modified() && r.t.xml.is_some(), "{}", x.name);
     }
 }
+
+/// A diagram with a Sine wired to two Scopes, one of them in a subsystem, their windows separate.
+fn split_rig() -> (Rig, Vec<String>) {
+    let mut r = Rig::new();
+    // the fields, not set_scopes_split: a test must not write the settings
+    (r.t.scopes_float, r.t.scopes_split, r.t.show_scopes) = (true, true, true);
+    let d = &mut r.t.diagram;
+    d.stop_time = 0.05;
+    let sine = d.add_named("Sine", BType::Sine.default_kind(), [0.0, 0.0]);
+    let a = d.add_named("Speed", BKind::Scope { n: 1 }, [300.0, 0.0]);
+    let b = d.add_named("Force", BKind::Scope { n: 1 }, [300.0, 200.0]);
+    for s in [a, b] {
+        let from = scape::PortRef::new(sine, &d.block(sine).unwrap().kind.ports().iter().find(|p| p.kind == scape::PortKind::Out).unwrap().name);
+        let to = scape::PortRef::new(s, &d.block(s).unwrap().kind.ports()[0].name);
+        d.connect(from, to).unwrap();
+    }
+    r.t.dirty = true;
+    r.n(2);
+    (r, vec!["Speed".into(), "Force".into()])
+}
+
+/// Draw frames until the run that was started is over.
+fn finish(r: &mut Rig) {
+    for _ in 0..600 {
+        let (t, s) = (&mut r.t, &mut r.s);
+        let _ = r.ctx.run_ui(Default::default(), |ui| t.poll_job(s, ui.ctx()));
+        if r.t.job.is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the run does not end");
+}
+
+/// B1: the Scopes' own windows are there from ▶ Run to the result, with and without kept runs.
+#[test]
+fn scope_windows_stay_open_through_a_run() {
+    for keep in [false, true] {
+        let (mut r, names) = split_rig();
+        r.t.keep_runs = keep;
+        for k in 0..3 {
+            r.t.run(&r.ctx.clone());
+            assert!(r.t.scopes_are_split() && r.t.split_shown() == names, "keep {keep}, run {k}: {:?} at ▶ Run", r.t.split_shown());
+            finish(&mut r);
+            assert!(r.t.scopes_are_split() && r.t.split_shown() == names, "keep {keep}, run {k}: {:?}", r.t.split_shown());
+        }
+        // a closed one stays closed, during the run and after it
+        r.t.close_scope("Force");
+        r.t.run(&r.ctx.clone());
+        assert_eq!(r.t.split_shown(), ["Speed"]);
+        finish(&mut r);
+        assert_eq!(r.t.split_shown(), ["Speed"]);
+        r.t.show_all_scopes();
+        // a deleted Scope loses its window at once, and does not come back with a run
+        let force = r.t.diagram.by_name("Force").unwrap().id;
+        r.t.diagram.blocks.retain(|b| b.id != force);
+        r.t.diagram.wires.retain(|w| w.a.block != force && w.b.block != force);
+        assert_eq!(r.t.split_shown(), ["Speed"], "keep {keep}");
+        r.t.run(&r.ctx.clone());
+        assert_eq!(r.t.split_shown(), ["Speed"]);
+        finish(&mut r);
+        assert_eq!(r.t.split_shown(), ["Speed"]);
+        // another model: none of the old one's windows
+        r.t.load(scape::dc_motor_masked());
+        assert!(!r.t.scopes_are_split(), "{:?}", r.t.split_shown());
+    }
+}
+
+/// B1: a run that fails, a Julia Function run and a board run leave the windows open too.
+#[test]
+fn scope_windows_stay_open_without_a_result() {
+    // fails: a loop of two gains has no value to start from
+    let (mut r, names) = split_rig();
+    r.t.run(&r.ctx.clone());
+    finish(&mut r);
+    let d = &mut r.t.diagram;
+    let g = d.add_named("G1", BKind::Gain { k: 1.0 }, [0.0, 400.0]);
+    let h = d.add_named("G2", BKind::Gain { k: 1.0 }, [200.0, 400.0]);
+    let port = |d: &Diagram, id: u32, out: bool| scape::PortRef::new(id, &d.block(id).unwrap().kind.ports().iter()
+        .find(|p| (p.kind == scape::PortKind::Out) == out).unwrap().name);
+    let (a, b, c, e) = (port(d, g, true), port(d, h, false), port(d, h, true), port(d, g, false));
+    d.connect(a, b).unwrap();
+    d.connect(c, e).unwrap();
+    r.t.dirty = true;
+    r.t.run(&r.ctx.clone());
+    finish(&mut r);
+    assert!(!r.t.msg.as_ref().unwrap().0 && r.t.out.is_none(), "the run failed: {:?}", r.t.msg);
+    assert!(r.t.scopes_are_split() && r.t.split_shown() == names);
+    // each window says so, under its name
+    let mut f = r.t.scope_frame();
+    let t = &mut r.t;
+    let o = r.ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))), ..Default::default() },
+                         |ui| t.scopes_ui_of(ui, Some("Speed"), &mut f));
+    let mut texts = vec![];
+    o.shapes.iter().for_each(|c| shapes_text(&c.shape, &mut texts));
+    assert!(texts.iter().any(|t| t.1 == "📈 Speed") && texts.iter().any(|t| t.1.starts_with("No result from this run")), "{texts:?}");
+
+    // a Julia Function block: the app runs it in Julia Editor, the result comes later
+    let (mut r, names) = split_rig();
+    r.t.run(&r.ctx.clone());
+    finish(&mut r);
+    r.t.diagram.add_named("Julia", BType::JuliaFcn.default_kind(), [0.0, 400.0]);
+    r.t.dirty = true;
+    r.t.run(&r.ctx.clone());
+    assert!(r.t.run_in_julia && r.t.out.is_none());
+    assert!(r.t.scopes_are_split() && r.t.split_shown() == names);
+
+    // a board run (on a port that does not exist: no board is touched)
+    for keep in [false, true] {
+        let (mut r, names) = split_rig();
+        r.t.keep_runs = keep;
+        r.t.run(&r.ctx.clone());
+        finish(&mut r);
+        r.t.diagram.add_named("Pin", BType::AnalogIn.default_kind(), [0.0, 400.0]);
+        r.t.diagram.arduino.port = "COM250".into();
+        r.t.dirty = true;
+        r.t.run(&r.ctx.clone());
+        assert!(r.t.scopes_are_split() && r.t.split_shown() == names, "keep {keep}: at ▶ Run");
+        r.t.stop();
+        finish(&mut r);
+        assert!(r.t.scopes_are_split() && r.t.split_shown() == names, "keep {keep}: after it");
+    }
+}
+
+/// B3: Save to Library does not stay open for another model's block of the same id.
+#[test]
+fn save_to_library_closes_with_its_model() {
+    let mut r = with_toolboxes();
+    r.t.load(scape::dc_motor_masked());
+    r.n(3);
+    r.t.hook_select("Motor");
+    r.t.menu_act(MenuAct::ToLibrary);
+    r.n(2);
+    assert!(r.t.tools.save.is_some());
+    r.t.load(scape::dc_motor_masked());
+    assert!(r.t.tools.save.is_none(), "open after another model was opened");
+    // and after Undo went back to the model before
+    r.n(2);
+    r.t.hook_select("Motor");
+    r.t.menu_act(MenuAct::ToLibrary);
+    r.n(2);
+    assert!(r.t.tools.save.is_some());
+    r.t.undo();
+    assert!(r.t.tools.save.is_none(), "open after Undo went to another model");
+    // undo that takes the subsystem away, and a new one that gets its id
+    r.t.load(gain("G"));
+    let id = r.t.diagram.by_name("G").unwrap().id;
+    r.t.history.commit(&r.t.diagram);
+    r.n(2);
+    r.t.sel = Some(Sel::Block(id));
+    r.t.group_selected();
+    r.n(2);
+    r.t.ask_save_block();
+    r.n(2);
+    assert!(r.t.tools.save.is_some(), "{:?}", r.t.msg);
+    r.t.undo();
+    r.n(1);
+    assert!(r.t.tools.save.is_none(), "open although Undo removed the subsystem");
+}
+
+/// B4: a block goes into the toolbox where it already is, also in an earlier version's place.
+#[test]
+fn a_toolbox_is_saved_to_where_it_is() {
+    let mut r = with_toolboxes();
+    let before = dir("before");
+    std::fs::create_dir_all(before.join("My blocks/blocks")).unwrap();
+    r.t.tools.old = vec![before.clone()];
+    r.t.tools.refresh();
+    r.t.load(scape::dc_motor_masked());
+    r.n(3);
+    r.t.hook_select("Motor");
+    r.t.ask_save_block();
+    let mut s = r.t.tools.save.clone().unwrap();
+    assert_eq!(s.to.as_deref(), Some(before.join("My blocks").as_path()));
+    r.t.save_block_now(&s).unwrap();
+    // "New toolbox…" with the name of one that is there writes into it, not into a second one
+    (s.to, s.name, s.new_box) = (None, "Second".into(), "my blocks".into());
+    r.t.save_block_now(&s).unwrap();
+    assert!(before.join("My blocks/blocks/Second.kinetus").is_file() && !r.t.tools.user.exists());
+    s.new_box = "Other".into();
+    r.t.save_block_now(&s).unwrap();
+    assert!(r.t.tools.user.join("Other/blocks/Second.kinetus").is_file());
+}

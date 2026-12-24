@@ -873,6 +873,16 @@ impl App {
         }
     }
 
+    /// Quit, unless the Model Editor's text would be lost: then its question comes first.
+    fn request_quit(&mut self, ctx: &egui::Context) {
+        if self.shot.is_none() && self.editor.guard(tab_editor::Ask::Quit) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        } else {
+            self.close_ok = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     fn open_editor(&mut self) {
         self.show_editor = true;
         self.focus_editor = true;
@@ -919,7 +929,12 @@ impl App {
     }
 
     fn open_model(&mut self) {
-        if let Some(path) = rfd::FileDialog::new().add_filter("MuJoCo MJCF", &["xml"]).pick_file() {
+        // unsaved MJCF text: the Model Editor asks first
+        if self.editor.guard(tab_editor::Ask::Open) {
+            self.open_editor();
+            return;
+        }
+        if let Some(path) = tab_editor::pick_mjcf() {
             match self.editor.load_file(&path) {
                 Ok(()) => {
                     self.open_editor();
@@ -1392,6 +1407,10 @@ impl App {
             self.child_geom(ui, 1);
             if ui.input(|i| i.viewport().close_requested()) {
                 self.show_editor = false;
+                // closing this window keeps its text: a waiting replacement is given up
+                if self.editor.ask != Some(tab_editor::Ask::Quit) {
+                    self.editor.ask = None;
+                }
             }
             if let Some(s) = &mut self.shot {
                 if s.image.is_none() && SHOTS.get(s.idx) == Some(&Shot::Editor) {
@@ -1426,6 +1445,10 @@ impl App {
             status_bar(ui, "editor_status", &self.mj_version, &self.status_editor, self.builder.integrator());
             std::mem::swap(&mut self.shared.status, &mut self.status_editor);
             self.editor.ui(ui, &mut self.shared);
+            // (the question before quitting is asked in KinetusLab's window)
+            if self.editor.ask != Some(tab_editor::Ask::Quit) {
+                self.editor.ask_ui(ui.ctx(), &mut self.shared);
+            }
             std::mem::swap(&mut self.shared.status, &mut self.status_editor);
             self.help_windows(ui);
         });
@@ -1457,6 +1480,12 @@ impl App {
         // unsaved work first (WP58): Save / Don't save / Cancel; either answer but Cancel closes
         // everything without the second question
         if ctx.input(|i| i.viewport().close_requested()) && !self.close_ok && self.shot.is_none() && self.builder.guard_quit() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            return;
+        }
+        // then the Model Editor's unsaved text, the same way
+        if ctx.input(|i| i.viewport().close_requested()) && !self.close_ok && self.shot.is_none() && self.editor.guard(tab_editor::Ask::Quit) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             return;
@@ -1522,8 +1551,8 @@ impl App {
         match answer {
             Some(true) => {
                 self.close_ask = None;
-                self.close_ok = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                // (text typed in the Model Editor since the question came)
+                self.request_quit(ctx);
             }
             Some(false) => self.close_ask = None,
             None => {}
@@ -1586,9 +1615,8 @@ impl eframe::App for App {
         if std::mem::take(&mut self.builder.run_in_julia) {
             self.run_builder_in_julia();
         }
-        if std::mem::take(&mut self.quit) || std::mem::take(&mut self.builder.quit_now) {
-            self.close_ok = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        if std::mem::take(&mut self.quit) | std::mem::take(&mut self.builder.quit_now) {
+            self.request_quit(&ctx);
         }
         self.confirm_close(&ctx);
         // the model's name in the title: two KinetusLab windows are told apart (also on the taskbar)
@@ -1614,9 +1642,14 @@ impl eframe::App for App {
         }
         self.sync_builder();
         if let Some((name, xml)) = self.shared.to_editor.take() {
-            self.editor.load_text(&name, xml);
+            if self.editor.send(&name, xml) {
+                self.status_editor = format!("KinetusLab: opened the generated MJCF of '{name}' here");
+            }
             self.open_editor();
-            self.status_editor = format!("KinetusLab: opened the generated MJCF of '{name}' here");
+        }
+        if self.editor.ask == Some(tab_editor::Ask::Quit) && self.editor.ask_ui(&ctx, &mut self.shared) {
+            self.close_ok = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
         self.help_windows(ui);
@@ -1833,9 +1866,9 @@ const GUIDE: &[(&str, &str)] = &[
     ("KinetusLab ▸ Wiring",
      "Drag from a port to another port. Blue squares are frames: connected frames coincide.\nA joint moves its follower frame F relative to its base frame B. Triangles are signals, from an output to an input.\nTick a joint's Actuation for a force input, and its Sensing for angle and rate outputs.\nJoints can form a closed loop (a four-bar linkage, a slider-crank: New ▸ Closed mechanisms). One joint of the loop becomes a constraint, the start position is moved until the loop closes, and the linear model has only the independent joints as states.\nA joint can also have Coulomb friction, end stops and a torque/force limit. Linearisation leaves these out and says so.\nDrag a wire segment to move it. Double-click a wire to route it again. A dot marks a branch point.\nThe arrow keys move the selected blocks (Shift+arrow: five times further). Drag the background to select the blocks in a rectangle (Shift adds to the selection).\nAs in Simulink: the wheel zooms, Space+drag or middle-drag pans, Space fits the diagram, Ctrl+drag or right-drag on a block copies it, Shift while dragging keeps the move straight.\nQuick insert: type a block name on the empty canvas (or double-click it) and press Enter.\nRight-click a block, the selection, a wire or the background (or Shift+F10) for its menu (Block parameters, Create subsystem, Mask, Flip, Cut, Copy, Duplicate, Delete …).\nSubsystems: select blocks and press ⧉ Group (Ctrl+G), the ⧉ Group chip next to the selection, or right-click ▸ Create subsystem from selection. Double-click a subsystem to open it in a tab; ⧉ New window (or right-click ▸ Open in new window) shows a level in its own window.\n🎭 Mask (Ctrl+M) gives a subsystem its own icon and parameters. Ctrl+U looks under the mask."),
     ("KinetusLab ▸ Running",
-     "▶ Run (F5) simulates with MuJoCo at the fixed time step h. It always starts over: a run in progress stops, the Scopes are cleared (Keep previous runs keeps up to 8 earlier runs) and the 3-D view goes back to the start. ■ Stop or Esc ends the run and keeps the result so far.\nThe Scopes plot the signals, and the 3-D view replays the motion. Earlier runs are drawn pale and dotted, the current run solid.\nEach run is named by what changed, for example 'run 2 · Kd: k 0 → 0.05'; only the traces that changed carry it.\nBlocks see y(t_k); their outputs are held over the step h (a ZOH at h).\nTransfer Fcn/Lead-Lag integrate their state with RK4 under that held input, Integrator/PID with Euler.\nThe mechanics use implicitfast (first order, the default) or RK4 (fourth order, about 4× the cost): Model settings ▸ Integrator.\nThe PID block differentiates the error (Simulink's form); KinetusLab.jl's PID differentiates the measurement.\nProblems are listed on the right. Click one to select its block."),
+     "▶ Run (F5) simulates with MuJoCo at the fixed time step h. It always starts over: a run in progress stops, the Scopes are cleared (⋯ More ▸ Keep previous runs keeps up to 8 earlier runs) and the 3-D view goes back to the start. ■ Stop or Esc ends the run and keeps the result so far.\nThe Scopes plot the signals, and the 3-D view replays the motion. Earlier runs are drawn pale and dotted, the current run solid.\nEach run is named by what changed, for example 'run 2 · Kd: k 0 → 0.05'; only the traces that changed carry it.\nBlocks see y(t_k); their outputs are held over the step h (a ZOH at h).\nTransfer Fcn/Lead-Lag integrate their state with RK4 under that held input, Integrator/PID with Euler.\nThe mechanics use implicitfast (first order, the default) or RK4 (fourth order, about 4× the cost): Model settings ▸ Integrator.\nThe PID block differentiates the error (Simulink's form); KinetusLab.jl's PID differentiates the measurement.\nProblems are listed on the right. Click one to select its block."),
     ("KinetusLab ▸ Toolboxes",
-     "Your own blocks in the Library, as MATLAB's toolboxes. Group the blocks (Ctrl+G), give the subsystem a mask with its parameters (Ctrl+M), then right-click it ▸ 💾 Save to Library….\nIt is then under Toolboxes in the Library for every model: drag it, click it, or type its name on the canvas.\nThe model keeps its own copy: it opens on a computer without the toolbox, and an old model does not change when you save the block again.\nCourse rigs comes with KinetusLab: a DC motor, the MinSeg robot and the rotary pendulum. Its examples are in 📚 Examples.\nA toolbox is a folder: 📂 My toolboxes in the Library opens the place where yours are. To give one to a student, copy its folder; to install one, put its folder there.\nA toolbox holds no code, so a subsystem with a Julia Function block cannot be saved in one yet."),
+     "Your own blocks in the Library, as MATLAB's toolboxes. Group the blocks (Ctrl+G), give the subsystem a mask with its parameters (Ctrl+M), then right-click it ▸ 💾 Save to Library….\nIt is then under Toolboxes in the Library for every model: drag it, click it, or type its name on the canvas.\nThe model keeps its own copy: it opens on a computer without the toolbox, and an old model does not change when you save the block again.\nCourse rigs comes with KinetusLab: a DC motor, the MinSeg robot and the rotary pendulum. Its examples are in 📚 Examples.\nA toolbox is a folder: 📂 My toolboxes in the Library opens Documents\\KinetusLab\\toolboxes, where new ones are made (those an earlier version saved are still read). To give one to a student, copy its folder; to install one, put its folder there.\nA toolbox holds no code, so a subsystem with a Julia Function block cannot be saved in one yet."),
     ("KinetusLab ▸ Labs",
      "📚 Examples has worked models and the Virtual controls lab: cruise control, DC motor and PID labs, and four rigs.\nEach lab opens with a Lab task card: the goal, what to change, what to observe and the numbers to expect.\nEach lab canvas shows only its loop. The rig and its plant-side blocks are one masked block.\nExamples and labs open read-only: change values and ▶ Run freely; to add, move or wire blocks, 💾 Save as… your own copy first."),
     ("KinetusLab ▸ The Analysis window",
@@ -1843,7 +1876,8 @@ const GUIDE: &[(&str, &str)] = &[
     ("Model Editor (own window)",
      "Write or load your own MJCF model (File ▸ Open model, Ctrl+O). Compile it to see its joints, actuators and \
       sensors, then Add to system list to analyse it in the Analysis window.\nModels are stored in the user_models \
-      folder (%APPDATA%\\KinetusLab\\user_models when installed; shared with the Python edition when run from source)."),
+      folder (%APPDATA%\\KinetusLab\\user_models when installed; shared with the Python edition when run from source).\n\
+      Changed text that is not saved (Save XML or Add to system list) is asked about before it is replaced and before KinetusLab quits. Closing only this window keeps it."),
     ("Layout and themes",
      "Drag the dividers between the panels to resize them; double-click a divider to reset it.\n\
       View ▸ Theme: Light, Dark, High contrast (for projectors), Sepia (low glare), Midnight blue and Colour-blind safe.\n\
@@ -2807,4 +2841,178 @@ mod guide_tests {
 /// (opening, minimised) panics inside egui_glow ("chunk size must be non-zero", Dyad retest N3).
 pub fn has_size(ctx: &egui::Context, id: egui::ViewportId) -> bool {
     ctx.input_for(id, |i| i.viewport().inner_rect.is_some_and(|r| r.width() >= 1.0 && r.height() >= 1.0))
+}
+
+/// B2: the Model Editor's typed text is never taken without asking (the app driven frame by frame).
+#[cfg(test)]
+mod editor_work_tests {
+    use super::*;
+
+    struct Rig {
+        ctx: egui::Context,
+        app: App,
+        time: f64,
+        texts: Vec<(egui::Rect, String)>,
+        commands: Vec<egui::ViewportCommand>,
+    }
+
+    fn texts(s: &egui::Shape, out: &mut Vec<(egui::Rect, String)>) {
+        match s {
+            egui::Shape::Text(t) => out.push((t.galley.rect.translate(t.pos.to_vec2()), t.galley.text().to_string())),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            _ => {}
+        }
+    }
+
+    impl Rig {
+        fn new() -> Rig {
+            let ctx = egui::Context::default();
+            let mut app = App::new(&ctx);
+            ctx.set_embed_viewports(true);
+            app.recover = None;
+            let mut r = Rig { ctx, app, time: 0.0, texts: vec![], commands: vec![] };
+            r.n(4);
+            r
+        }
+        /// One frame; `close`: the ✕ of KinetusLab was pressed.
+        fn f(&mut self, events: Vec<egui::Event>, close: bool) {
+            self.time += 0.05;
+            let mut raw = egui::RawInput { events, time: Some(self.time), focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1900.0, 1100.0))), ..Default::default() };
+            if close {
+                raw.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+            }
+            let app = &mut self.app;
+            let mut frame = eframe::Frame::_new_kittest();
+            let o = self.ctx.run_ui(raw, |ui| eframe::App::ui(app, ui, &mut frame));
+            self.texts.clear();
+            for c in &o.shapes {
+                texts(&c.shape, &mut self.texts);
+            }
+            self.commands = o.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default();
+        }
+        fn n(&mut self, k: usize) {
+            for _ in 0..k {
+                self.f(vec![], false);
+            }
+        }
+        fn closed(&self) -> bool {
+            self.commands.contains(&egui::ViewportCommand::Close)
+        }
+        /// Click the button that says `s`; true when KinetusLab was told to close in one of the frames.
+        fn click(&mut self, s: &str) -> bool {
+            let p = self.texts.iter().rfind(|t| t.1 == s).unwrap_or_else(|| panic!("no '{s}' in {:?}", self.texts)).0.center();
+            let b = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            self.f(vec![egui::Event::PointerMoved(p)], false);
+            self.n(1);
+            self.f(vec![b(true)], false);
+            let mut closed = self.closed();
+            self.f(vec![b(false)], false);
+            closed |= self.closed();
+            for _ in 0..4 {
+                self.n(1);
+                closed |= self.closed();
+            }
+            closed
+        }
+        fn asks(&self) -> bool {
+            self.texts.iter().any(|t| t.1.starts_with("Save changes to ") && t.1.ends_with("in the Model Editor?"))
+        }
+        fn editor_text(&mut self) -> String {
+            self.app.editor.text_mut().clone()
+        }
+    }
+
+    /// The Model Editor open, with text typed into it.
+    fn typed() -> (Rig, String) {
+        let mut r = Rig::new();
+        r.app.open_editor();
+        r.app.editor.text_mut().push_str("<!-- typed -->");
+        r.n(4);
+        let text = r.editor_text();
+        (r, text)
+    }
+
+    #[test]
+    fn load_template_and_the_diagrams_mjcf_ask_first() {
+        let (mut r, text) = typed();
+        r.click("Load template");
+        assert!(r.editor_text() == text, "Load template took the typed text");
+        assert!(r.asks(), "{:?}", r.texts);
+        r.click("Cancel");
+        assert!(!r.asks() && r.editor_text() == text);
+        // closing the Model Editor's window keeps the text
+        r.app.show_editor = false;
+        r.n(3);
+        // the diagram's "Open the MJCF in the Model Editor"
+        let sent = text.replace("typed", "from the diagram");
+        r.app.shared.to_editor = Some(("diagram".into(), sent.clone()));
+        r.n(4);
+        assert!(r.editor_text() == text, "the diagram's MJCF took the typed text");
+        assert!(r.app.show_editor && r.asks(), "{:?}", r.texts);
+        r.click("Don't save");
+        assert!(r.editor_text() == sent && !r.asks() && !r.app.editor.unsaved());
+        // nothing typed since: no question
+        r.app.shared.to_editor = Some(("diagram".into(), text.clone()));
+        r.n(4);
+        assert!(!r.asks() && r.editor_text() == text);
+    }
+
+    #[test]
+    fn open_model_asks_before_the_file_dialog() {
+        let (mut r, text) = typed();
+        // File ▸ Open model / Ctrl+O of the Analysis window or the Model Editor
+        r.app.open_model_requested = true;
+        r.n(4);
+        assert!(r.editor_text() == text && r.asks(), "{:?}", r.texts);
+        r.click("Cancel");
+        assert!(!r.asks() && r.editor_text() == text);
+    }
+
+    #[test]
+    fn quitting_asks_about_the_editors_text() {
+        // ✕ on KinetusLab, also with the Model Editor closed
+        for open in [true, false] {
+            let (mut r, text) = typed();
+            r.app.show_editor = open;
+            r.n(3);
+            r.f(vec![], true);
+            assert!(r.commands.contains(&egui::ViewportCommand::CancelClose), "open {open}: {:?}", r.commands);
+            r.n(3);
+            assert!(r.asks() && !r.texts.iter().any(|t| t.1 == "Close KinetusLab?"), "open {open}: {:?}", r.texts);
+            assert!(!r.click("Cancel"), "Cancel must not quit");
+            assert!(!r.asks() && r.editor_text() == text);
+            // File ▸ Quit
+            r.app.quit = true;
+            r.f(vec![], false);
+            assert!(!r.closed(), "File ▸ Quit dropped the typed text");
+            r.n(3);
+            assert!(r.asks());
+            assert!(r.click("Don't save") && r.app.close_ok, "Don't save quits");
+        }
+        // untouched: File ▸ Quit goes at once
+        let mut r = Rig::new();
+        r.app.quit = true;
+        r.f(vec![], false);
+        assert!(r.closed() && !r.asks());
+    }
+
+    /// The diagram's question comes first, then the editor's; never the windows question after them.
+    #[test]
+    fn quitting_with_both_unsaved() {
+        let (mut r, text) = typed();
+        r.app.builder.recover(&{
+            let p = std::env::temp_dir().join(format!("kl_both_{}.kinetus", std::process::id()));
+            crate::scape::save_file(&p, "m", &crate::scape::blank()).unwrap();
+            p
+        });
+        r.n(4);
+        assert!(r.app.builder.modified());
+        r.f(vec![], true);
+        r.n(3);
+        assert!(r.texts.iter().any(|t| t.1 == "Save changes to 'm'?") && !r.asks(), "{:?}", r.texts);
+        assert!(!r.click("Don't save"), "the editor's text is still unsaved");
+        assert!(r.asks() && r.editor_text() == text, "{:?}", r.texts);
+        assert!(r.click("Don't save"));
+    }
 }

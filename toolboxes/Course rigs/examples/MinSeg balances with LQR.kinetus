@@ -255,7 +255,10 @@
                   270.0
                 ],
                 "exprs": {
-                  "Mass": "mass"
+                  "Mass": "mass",
+                  "Ixx": "0.0007*(mass/0.2)",
+                  "Iyy": "0.0007*(mass/0.2)",
+                  "Izz": "0.0007*(mass/0.2)"
                 }
               },
               {
@@ -1449,7 +1452,7 @@
     "stop_time": 30.0,
     "timestep": 0.0002,
     "card": {
-      "goal": "Balance the MinSeg robot with LQR state feedback, roll it to a new place and push it.",
+      "goal": "Balance the MinSeg robot with LQR state feedback, roll it to a new place and push it. Its K is a discrete LQR design at a 10 ms sample time, made from the robot's equations, with Q = diag(0.5, 0.05, 400, 4), R = 1 (⚙ Design K (LQR)… solves the continuous problem, so it gives somewhat different gains).",
       "change": "Double-click MinSeg: heavier batteries (0.3 kg), a tilt at the start of 6°, or no Coulomb friction of the motor (0).",
       "observe": "Wheel: the target and the wheel's angle [rad]. Tilt: the body's angle [rad]. Voltage: what LQR asks for [V]; the supply gives at most 4.9 V.",
       "expect": "It stands up from 3°, rolls 1 rad (about 2 cm) after t = 14 s and recovers from a short 0.3 N push at t = 22 s. The motor's friction makes it rock slowly while it stands. Simulated only: delay and sensor noise are left out."

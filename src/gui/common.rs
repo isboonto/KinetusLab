@@ -1615,6 +1615,47 @@ pub fn emptiest_corner(series: &[(&[f64], &[f64])]) -> egui_plot::Corner {
     emptiest_corner_share(series).0
 }
 
+/// Signal names cut to the part after the last dot ("RotaryPendulum.ArmAngle" → "ArmAngle"), for
+/// places too narrow for the full name. Two different signals that would then read alike keep
+/// more of their path ("Hinge.q", "Slider.q"). A name with a space is prose and stays whole.
+pub fn short_names(full: &[String]) -> Vec<String> {
+    let tail = |name: &str, k: usize| -> String {
+        if name.contains(' ') {
+            return name.to_string();
+        }
+        match name.rmatch_indices('.').nth(k - 1) {
+            // "0.5" is a number, not a path
+            Some((i, _)) if name[i + 1..].starts_with(char::is_alphabetic) => name[i + 1..].to_string(),
+            _ => name.to_string(),
+        }
+    };
+    let mut k = vec![1; full.len()];
+    loop {
+        let out: Vec<String> = full.iter().zip(&k).map(|(n, &k)| tail(n, k)).collect();
+        let grow: Vec<usize> = (0..full.len()).filter(|&i| out[i] != full[i]
+            && (0..full.len()).any(|j| full[j] != full[i] && out[j] == out[i])).collect();
+        if grow.is_empty() {
+            return out;
+        }
+        grow.into_iter().for_each(|i| k[i] += 1);
+    }
+}
+
+/// `text`, cut with "…" when it is wider than `max` (`width` measures a text).
+pub fn elide(text: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(text) <= max {
+        return text.to_string();
+    }
+    let mut t: String = text.to_string();
+    while t.pop().is_some() {
+        let cut = format!("{}…", t.trim_end());
+        if width(&cut) <= max {
+            return cut;
+        }
+    }
+    "…".into()
+}
+
 /// A computed font size rounded to 0.5 px (WP57, F315): epaint keeps a glyph set per exact size,
 /// so text that scales with the zoom would rasterise new glyphs at every zoom step and fill the
 /// font atlas. Use it for every size that is computed, not written as a constant.

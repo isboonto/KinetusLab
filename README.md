@@ -185,7 +185,9 @@ Documents\KinetusLab\toolboxes\        (📂 My toolboxes in the Library opens i
     examples\*.kinetus    models: a section of their own in 📚 Examples, opened read-only
 ```
 
-To install one, copy its folder there; to remove a block, delete its file (right-click its tile ▸ *📂 Show its file*).
+`Documents` is the folder Windows shows as Documents, also when OneDrive has moved it. Toolboxes that 1.0.0-beta.11 saved
+under `%USERPROFILE%\Documents` are still read and saved to where they are; nothing is
+moved. To install one, copy its folder there; to remove a block, delete its file (right-click its tile ▸ *📂 Show its file*).
 KinetusLab reads the folders again when you come back to its window. A file it cannot use is named under the toolbox
 (⚠, hover it for the reason) and the others still work. A toolbox holds no code: a subsystem with a Julia Function block
 cannot be saved in one yet. `MUJOCO_LAB_TOOLBOXES=<folder>` uses another folder.
@@ -448,9 +450,9 @@ one library at a time, and the blocks sit in two columns when the Library is wid
 lines *A mechanism …* and *A control loop …* are links: a click puts those blocks on the canvas in a row, to connect; ▶ Run always
 starts over: a run in progress stops, the Scopes are cleared (unless *Keep previous runs* is on) and the 3-D view
 goes back to the start. The Scopes then draw the run in step with the 3-D replay of the MuJoCo model, at real time
-("● t = … (real time)" in their header). A model without moving MuJoCo parts (the Control basics and other
-block-diagram-only examples) has no 3-D replay: its Scopes draw the whole run in at most 8 s (a 600 s run at 75×). *⏩ 10×* in the Scopes' second row replays both 10× faster (a 16 s run takes
-1.6 s; click again for real time; the 3-D view's speed menu sets the same speed), and *⏭ Show all* draws the rest at once. A new model (*New ▸ Blank model*, and the model KinetusLab
+("● t = … (real time)" beside the first Scope's name). A model without moving MuJoCo parts (the Control basics and other
+block-diagram-only examples) has no 3-D replay: its Scopes draw the whole run in at most 8 s (a 600 s run at 75×). *⏩ 10×* in the Scopes' toolbar replays both 10× faster (a 16 s run takes
+1.6 s; click again for real time; the 3-D view's speed menu sets the same speed), and *⏭ Show all*, beside the first Scope's name, draws the rest at once. A new model (*New ▸ Blank model*, and the model KinetusLab
 opens with) is a blank canvas named my_model, which shows both ways to start (a mechanism, a control loop) instead of
 an error. *📄 New ▾* on the toolbar has *New model…* (Ctrl+N, File ▸ New…) and *Examples…*: both open the **New model or example** window, like Simulink's
 Start Page: sections on the left (New model: blank and templates · Control basics · Process control · Vehicle
@@ -657,13 +659,16 @@ are two variables), and a To Workspace name must be a Julia variable name: one t
 Arduino run every output is switched off. A model with a Julia Function block runs in Julia, which leaves it out.
 
 **Design helpers:** the State Feedback block shows on the canvas which signal is wired to each x input (the gains
-follow that order), and its *⚙ Design K (LQR)…* panel linearises the model (exactly, as the Linearisation page,
+follow that order; the block names them inside, *x1 ArmAngle*, with the full names on hover), and its *⚙ Design K (LQR)…* panel linearises the model (exactly, as the Linearisation page,
 about the initial-position-zero state with zero input) in the order of the wired states, solves the continuous
 Riccati equation for K = lqr(A, B, Q, R) with Q = diag(q1 … qn) and R (matrix-sign-function solution polished by
 Newton–Kleinman; no extra library), and gives N = −1/(C(A−BK)⁻¹B) for the chosen state, the closed- and open-loop
-poles and an *Apply* button. Every plant state must be wired to one x input, straight from a joint's position or
-speed output; the panel says what is missing (for example "also wire Pole.w"). The output may reach the actuator
-through Gain and Saturation blocks (the gain is included). The MPC block's *⚙ Model from linearisation* sets its
+poles and an *Apply* button. Every plant state must be wired to one x input; the panel says what is missing (for
+example "also wire Pole.w"). The plant may be inside subsystems and toolbox blocks, and may reach its joints through
+motor blocks (gains, sums, back-EMF): then the whole open loop is linearised from the controller's output to the
+signals on x1 … xn, which are taken as the state. A stiff gear or other mode at least 10 times faster than the rest,
+whose states are not wired, is taken as settled at once, and friction built from blocks (a steep Gain into a
+Saturation of ±1) is left out as a joint's friction is; the panel says both. The MPC block's *⚙ Model from linearisation* sets its
 model G(s) to the linearised plant from the input it drives to the signal on *mo* (minimal form, 6 significant
 digits). An MPC sample time that is not a multiple of the step is run at the nearest multiple, with a warning.
 
@@ -671,14 +676,18 @@ The MPC Controller holds an internal model G(s) (numerator/denominator), discret
 sample time; every sample it predicts the output over the prediction horizon Np, chooses Nc input moves that
 minimise Q·Σ(ref − ŷ)² + R·ΣΔu² subject to the input limits (a box-constrained QP solved by warm-started coordinate
 descent, finished by an active-set solve when that has not settled, so the moves are the optimum), applies the first move and holds it until the next sample; the difference between the measured output and
-the model is treated as a constant output disturbance, so there is no steady-state offset when the model is not
-exact. Its inputs are *ref* and the measured output *mo*. The generated Julia controller does the same arithmetic,
+the model is treated as a constant output disturbance. For a stable model without a pole at 0 this leaves no
+steady-state offset, even when the model is not exact. A model with a pole at 0 keeps a steady error under a constant
+disturbance at the plant's input, and an unstable model lets the output run away (the diagram warns: use State MPC or
+State Feedback). Its inputs are *ref* and the measured output *mo*. The generated Julia controller does the same arithmetic,
 so Julia and ▶ Run agree.
 
 The **State MPC (tube)** block plans from the measured state: inputs *ref* and x1 … xn, a model x' = A x + B u (A
 typed row by row, rows separated by ;), discretised with a zero-order hold. Every sample it chooses Nc moves (the
-last held to Np) that minimise Σ(x − x_ref)ᵀQ(x − x_ref) + r·Σu² + rd·ΣΔu² with a terminal weight P from the
-discrete Riccati equation (as dlqr), within the input limits; x_ref = (ref, 0, …, 0). With **Tube MPC** ticked
+last held to Np) that minimise Σ(x − x_ref)ᵀQ(x − x_ref) + r·Σ(u − u_ref)² + rd·ΣΔu² with a terminal weight P from
+the discrete Riccati equation (as dlqr), within the input limits. (x_ref, u_ref) is the steady state that holds the
+first state at the reference (x_ref = Ad·x_ref + Bd·u_ref), so a plant that needs a steady input, such as a mass on a
+spring, reaches it; where nothing is needed to stay there, x_ref = (ref, 0, …, 0) and u_ref = 0. With **Tube MPC** ticked
 (Mayne, Seron and Raković, 2005) the plan is made for the model's own nominal state z (z⁺ = Ad·z + Bd·v, started at
 the first measured state) with the limits tightened by the margin, and the block applies u = v − K(x − z) with the
 ancillary gain K = dlqr(Ad, Bd, Q, ρ·r): the feedback keeps the real state in a tube around the plan whatever the
@@ -712,15 +721,15 @@ signals and the 3-D view replays the motion.
 window): show or hide it with *Scopes* in any window's strip or *Windows ▸ Scopes*; its header has its own *▶ Run* and
 *■ Stop* (F5 and Esc work there too), the model's name and time span, and, with kept runs, *Runs ▾*: a tick box
 per earlier run to show or hide it (hidden runs are still exported); the window has File · View · Windows · Help
-menus as the others; *⇲ Dock in the Model
-Builder* puts them back below the canvas (*⇱ Float* floats them again).
+menus as the others; *⋯ More ▸ ⇲ Dock*
+puts them back below the canvas (*⋯ More ▸ ⇱ Float* floats them again).
 
-**Each Scope in its own window**, as in Simulink: *⧉ Separate windows* in the Scopes' second row (also *View ▸ Each
+**Each Scope in its own window**, as in Simulink: *⧉ Separate windows* in the Scopes' toolbar (also *View ▸ Each
 Scope in its own window*, and *File* in the Scopes window). After a run every Scope then has a window named after it,
 to put side by side or on another monitor. The windows share the time axis, the zoom, the cursors and the replay, and
 each has its own *▶ Run*, *Edit plot* and *Export plot*. Double-clicking a Scope block opens that Scope's window; a
 window you close stays closed when you run again, *Scopes* in the program row opens them all, and *▤ One window* puts
-them together again. The choice is kept for the next start.
+them together again. The windows stay where you put them while a run is going and when it fails. The choice is kept for the next start.
 
 **Planar drone** (*📚 Examples ▸ Mechanisms ▸ Planar drone (2 rotors, cascaded PID)*, `scape::planar_drone`): a
 1 kg drone in a vertical plane (x and z sliders, a pitch hinge), two rotors at ±0.2 m whose External Force has
@@ -923,7 +932,10 @@ kept as `<name>.kinetus.bak`). A file opened here takes the name in
 words for the common mistakes (a moving body without mass, a tag not closed, a misspelt attribute or element, a bad
 keyword or number, a repeated name, an actuator on a missing joint, a missing mesh file, unphysical inertia, a zero
 size), followed by MuJoCo's own message with the element and line; the same wording appears wherever a model fails
-to compile. Can also open the model in MuJoCo's `simulate.exe`.
+to compile. Can also open the model in MuJoCo's `simulate.exe`. Text that you changed and did not save (*Save XML* or
+*Add to system list*) is not lost without a question: *Save…*, *Don't save* or *Cancel* comes before quitting KinetusLab,
+*Load template*, *Open model* and *Open the MJCF in the Model Editor*. Closing only the Model Editor window keeps the text.
+A model without a sky gets a plain light background in the preview.
 
 ### Control — ⨍ Julia Editor
 
@@ -1084,17 +1096,23 @@ the root locus, pole–zero map and Nyquist plot have their legend as a row abov
 ×, ○, ■ and + shapes. References are named *r: position* (*r₁: …* with several loops). In the Scopes a
 second signal of the same unit is dashed (traces on top of each other stay visible), the time axis starts at
 0, the cursor's time is written at the bottom edge, and stacked Scopes share one left edge.
-KinetusLab's Scopes window has *Keep previous runs (max 8)* (earlier runs drawn thinner, paler and
+The Scopes' toolbar is one row (two in a narrow window): *▶ Run*, *■ Stop*, the mouse mode, zoom, cursors,
+replay, the window buttons and *⋯ More*. *⋯ More ▸ Keep previous runs (max 8)* keeps runs (earlier runs drawn thinner, paler and
 dotted, the current run solid; each run is named by what changed, *run 2 · Kd: k 0 → 0.05*, and only the
-traces that changed carry the name), *💾 Export CSV…* (columns `t [s]`, then `Scope: signal [unit]` for each Scope's
+traces that changed carry the name); *⋯ More* also has *💾 Export CSV…* (columns `t [s]`, then `Scope: signal [unit]` for each Scope's
 signals in port order) and, with kept runs, *💾 Export all runs…* (one file, a first column `run` with each run's
 label, the header listing every run's diagram SHA-1).
-**Zoom and autoscale** (the row under the Scopes' header, as the toolbar of Simulink's Scope): the *Mouse:* drop-down chooses what a drag does: ✋ Pan (drag
+**Zoom and autoscale** (the Scopes' toolbar, as that of Simulink's Scope): the mouse-mode drop-down chooses what a drag does: ✋ Pan (drag
 moves; Ctrl+wheel zooms, right-drag draws a zoom box, double-click fits), ⬚ Zoom box (drag a box), ↔ Zoom t (drag across
 a time span: every plot follows, their time axes are linked) or ↕ Zoom y (drag up or down on one plot); *🔍+ / 🔍−*
-halve or double the time span shown; *⤢ Autoscale* fits every plot to its data again; *Auto-scale y* keeps each
+halve or double the time span shown; *⤢ Autoscale* fits every plot to its data again; *⋯ More ▸ Auto-scale y* keeps each
 plot's y axis fitted to the data in the time span shown, so zooming in time rescales y (a ↕ zoom turns it off).
-A new run always starts fitted. **Data cursors** (*📍 Cursors*, as Simulink's Cursor Measurements): a vertical line
+A new run always starts fitted. **Legends and axis names:** a Scope's legend sits in a corner that covers no
+curve; when every corner holds one, it is a row above the plot (click a name there to hide or show its line). A
+signal name too long for a low plot is shortened on the y axis (the part after the last dot, then only the unit);
+the legend keeps it whole. A block's *Output unit* (sources, Gain, Sum, Saturation and the controllers: PID,
+Lead-Lag, State Feedback, MPC, State MPC, Relay) labels its signal on the axis, the legend, the cursor table and
+the CSV. **Data cursors** (*📍 Cursors*, as Simulink's Cursor Measurements): a vertical line
 across every plot that you drag along time (the pointer turns into ↔ over it); each signal gets a dot and its value
 where the cursor crosses it, and a table under each Scope lists t and every signal's value [unit]. *Two (Δ)* adds a
 second, dashed cursor and the differences Δt (with 1/Δt in Hz) and Δy: read a period, a rise time or an overshoot.

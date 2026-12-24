@@ -3617,3 +3617,65 @@ fn close_ports_ahead_get_a_forward_wire() {
     assert!(r.iter().all(|q| q[1] <= p1[1].max(p2[1]) + 0.01), "goes below its ends: {r:?}");
     assert!(r.windows(2).all(|s| s[0][0] <= s[1][0] + 0.01), "doubles back: {r:?}");
 }
+
+/// The State MPC block's plant x' = A x + B u stepped with its own discretisation: it must end on the
+/// reference. Returns (x1, u) after 20 s.
+fn smpc_end(r: f64, rd: f64, limit: f64, tube: bool) -> (f64, f64) {
+    let spec = scape::StateMpcSpec { a: vec![0.0, 1.0, -20.0, -2.0], b: vec![0.0, 1.0], ts: 0.05, np: 30, nc: 5, q: vec![100.0, 1.0],
+                                     r, rd, lo: -limit, hi: limit, tube, margin: 0.0, rho: 0.1 };
+    let p = scape::smpc_design(&spec, 0.001).unwrap();
+    let (ad, bd) = (p.ad.clone(), p.bd.clone());
+    let mut s = scape::SMpcState::new(p);
+    let (mut x, mut u) = (vec![0.0, 0.0], 0.0);
+    for _ in 0..400 {
+        for k in 0..s.p.m {
+            let v = s.step(1.0, &x);
+            if k == 0 { u = v; }
+        }
+        x = (0..2).map(|i| ad[2 * i] * x[0] + ad[2 * i + 1] * x[1] + bd[i] * u).collect();
+    }
+    (x[0], u)
+}
+
+/// A plant that needs a steady input (a mass on a spring: u = 20 holds x = 1) reaches the reference,
+/// whatever the input weight; with a limit below that it settles at the limit (x = 10/20).
+#[test]
+fn state_mpc_reaches_a_reference_that_needs_a_steady_input() {
+    for (r, rd) in [(0.1, 0.0), (0.01, 0.0), (0.001, 0.0), (0.0, 0.01), (0.1, 0.5)] {
+        for tube in [false, true] {
+            if tube && r == 0.0 { continue; }
+            let (x, u) = smpc_end(r, rd, 100.0, tube);
+            assert!((x - 1.0).abs() < 1e-4 && (u - 20.0).abs() < 2e-3, "r = {r}, rd = {rd}, tube {tube}: x1 = {x}, u = {u}");
+        }
+    }
+    let (x, u) = smpc_end(0.01, 0.0, 10.0, false);
+    assert!((x - 0.5).abs() < 1e-4 && (u - 10.0).abs() < 1e-9, "x1 = {x}, u = {u}");
+}
+
+/// The MPC block's model runs on its own: an unstable one is warned about, an integrating or a stable
+/// one is not, and no model that comes with the program is.
+#[test]
+fn an_mpc_with_an_unstable_model_is_warned_about() {
+    let msgs = |den: Vec<f64>| -> Vec<String> {
+        let mut d = scape::mpc_mass_spring();
+        let id = d.by_name("MPC").unwrap().id;
+        if let BKind::Mpc(m) = &mut d.block_mut(id).unwrap().kind { m.num = vec![1.0]; m.den = den; }
+        d.issues("t").iter().filter(|i| i.msg.contains("unstable")).map(|i| {
+            assert!(!i.error && i.block == Some(id), "{}", i.msg);
+            i.msg.clone()
+        }).collect()
+    };
+    let w = msgs(vec![1.0, -1.0]);
+    assert!(w.len() == 1 && w[0].starts_with("MPC: ") && w[0].contains("pole at s = 1)") && w[0].contains("State MPC"), "{w:?}");
+    assert!(msgs(vec![1.0, -0.4, 4.0])[0].contains("pole at s = 0.2 ± 1.99"), "{:?}", msgs(vec![1.0, -0.4, 4.0]));
+    for den in [vec![1.0, 2.0, 20.0], vec![1.0, 0.0], vec![1.0, 0.0, 0.0], vec![1.0, 1.0, 0.0], vec![1.0, 0.0, 4.0], vec![1.0, 0.0, 0.0, 0.0]] {
+        assert!(msgs(den.clone()).is_empty(), "{den:?}: {:?}", msgs(den.clone()));
+    }
+    let mut all: Vec<(String, Diagram)> = scape::gallery().into_iter().map(|(n, _, d)| (n.to_string(), d)).collect();
+    all.extend(scape::labs().into_iter().map(|(n, d)| (n.to_string(), d)));
+    all.extend(scape::examples().into_iter().map(|(n, d)| (n.to_string(), d)));
+    all.extend(kinetuslab::toolbox::built_in().into_iter().flat_map(|t| t.examples).map(|e| (e.name, e.diagram)));
+    for (name, d) in &all {
+        assert!(!d.issues("t").iter().any(|i| i.msg.contains("is unstable (a pole")), "{name}");
+    }
+}

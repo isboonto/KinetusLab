@@ -190,3 +190,159 @@ fn the_changes_the_task_cards_suggest_work() {
         run("Rotary pendulum with LQR", b, par, v, "Pendulum");
     }
 }
+
+fn example(name: &str) -> Diagram {
+    toolbox::built_in().iter().flat_map(|t| &t.examples).find(|x| x.name == name).unwrap().diagram.clone()
+}
+
+fn close(a: &[f64], b: &[f64], rel: f64) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() <= rel * b.abs())
+}
+
+/// The LQR helper with the plant inside a toolbox block: the rotary rig gives the K of the same rig
+/// at the top level (rounded: what a designer would see), by the direct route.
+#[test]
+fn lqr_design_reaches_the_rotary_rig_inside_its_block() {
+    let d = example("Rotary pendulum with LQR");
+    let id = d.by_name("LQR").unwrap().id;
+    let q = [1.0, 10.0, 0.02, 0.1];
+    let l = d.lqr_design(id, &q, 20.0, Some(0)).unwrap();
+    // (the Furuta equations written out on their own, in Python: the same, and at 10 ms the example's K)
+    assert!(close(&l.k, &[-0.223607, 1.812250, -0.131706, 0.235039], 1e-4), "K = {:?}", l.k);
+    assert_eq!(l.states, ["RotaryPendulum.ArmAngle", "RotaryPendulum.PendAngle", "RotaryPendulum.ArmRate", "RotaryPendulum.PendRate"]);
+    assert_eq!(l.input, "RotaryPendulum.Torque");
+    assert_eq!(d.position_input_at(&[], id), Some(0));
+    assert!((l.nbar.unwrap() - l.k[0]).abs() < 1e-9, "N = {:?}", l.nbar);
+    // the same rig with its blocks at the top level
+    let mut flat = d.clone();
+    let sub = flat.by_name("RotaryPendulum").unwrap().id;
+    flat.expand(sub, false);
+    let f = flat.lqr_design(flat.by_name("LQR").unwrap().id, &q, 20.0, Some(0)).unwrap();
+    assert!(close(&l.k, &f.k, 1e-6), "inside {:?}, at the top {:?}", l.k, f.k);
+    // a state that is not wired is named as the block shows it
+    let mut cut = d.clone();
+    cut.wires.retain(|w| !(w.b.block == id && w.b.port == "x4"));
+    if let BKind::StateFeedback { k, .. } = &mut cut.block_mut(id).unwrap().kind { k.truncate(3); }
+    let e = cut.lqr_design(id, &q[..3], 20.0, None).unwrap_err();
+    assert!(e.contains("also wire RotaryPendulum.PendRate"), "{e}");
+}
+
+/// The MinSeg: the voltage goes through the motor's blocks (supply, back-EMF, gears), the friction
+/// is made of blocks and the gears add a fast mode. Expected values from the equations of the block
+/// written out on their own in Python (motor, compliant gears, no friction; the fast gear mode taken
+/// as settled): continuous lqr(A, B, diag(0.5, 0.05, 400, 4), 1). Rigid gears give the same to 2e-4.
+#[test]
+fn lqr_design_reaches_the_minseg_through_its_motor() {
+    let d = example("MinSeg balances with LQR");
+    let id = d.by_name("LQR").unwrap().id;
+    let q = [0.5, 0.05, 400.0, 4.0];
+    let l = d.lqr_design(id, &q, 1.0, Some(0)).unwrap();
+    assert!(close(&l.k, &[-0.707107, -1.262089, -81.25777, -10.12046], 1e-5), "K = {:?}", l.k);
+    assert!((l.nbar.unwrap() - l.k[0]).abs() < 1e-3, "N = {:?}", l.nbar);
+    assert_eq!(l.input, "MinSeg.Volts");
+    // the whole plant, gear resonance included, is stable with it
+    assert!(l.poles.len() == 6 && l.poles.iter().all(|p| p.re < 0.0), "{:?}", l.poles);
+    let note = l.note.unwrap();
+    assert!(note.contains("Coulomb friction") && note.contains("fast mode") && note.contains("RotorSpeed (inside MinSeg)"), "{note}");
+}
+
+/// A steep Gain into a Saturation ±1 on the controller's own way to the plant is an actuator's limit, not
+/// friction: it stays in the design model (20 · 0.05 = 1, so K is the same as without the three blocks).
+#[test]
+fn a_limit_on_the_controllers_output_is_not_friction() {
+    let mut d = example("MinSeg balances with LQR");
+    let id = d.by_name("LQR").unwrap().id;
+    let q = [0.5, 0.05, 400.0, 4.0];
+    let want = d.lqr_design(id, &q, 1.0, Some(0)).unwrap();
+    let y = PortRef::new(id, "y");
+    let sub = d.by_name("MinSeg").unwrap().id;
+    let at = d.wires.iter().position(|w| w.a == y && w.b.block == sub).unwrap();
+    let volts = d.wires.remove(at).b;
+    let g = d.add(BKind::Gain { k: 20.0 }, [0.0, 0.0]);
+    let lim = d.add_named("Limit", BKind::Saturation { lo: -1.0, hi: 1.0 }, [0.0, 0.0]);
+    let back = d.add(BKind::Gain { k: 0.05 }, [0.0, 0.0]);
+    d.wires.push(scape::Wire::new(y, PortRef::new(g, "u")));
+    d.wires.push(scape::Wire::new(PortRef::new(g, "y"), PortRef::new(lim, "u")));
+    d.wires.push(scape::Wire::new(PortRef::new(lim, "y"), PortRef::new(back, "u")));
+    d.wires.push(scape::Wire::new(PortRef::new(back, "y"), volts));
+    let l = d.lqr_design(id, &q, 1.0, Some(0)).unwrap();
+    assert!(close(&l.k, &want.k, 1e-6), "{:?} vs {:?}", l.k, want.k);
+    let note = l.note.unwrap();
+    assert!(note.contains("FrictionSign") && !note.contains("Limit"), "{note}");
+}
+
+/// A State Feedback block that is itself inside a subsystem, and an MPC model of a plant inside one.
+#[test]
+fn design_helpers_work_across_subsystems() {
+    let d = scape::lqr_cart_pole();
+    let id = d.by_name("LQR").unwrap().id;
+    let top = d.lqr_design(id, &scape::CART_POLE_LQR_Q, 0.1, Some(0)).unwrap();
+    let mut g = d.clone();
+    let sub = g.group(&[id]).unwrap();
+    let inner = g.at_path(&[sub]).unwrap().by_name("LQR").unwrap().id;
+    let l = g.lqr_design_at(&[sub], inner, &scape::CART_POLE_LQR_Q, 0.1, Some(0)).unwrap();
+    assert!(close(&l.k, &top.k, 1e-6), "{:?} vs {:?}", l.k, top.k);
+    // the MPC: the plant grouped, the model is the same
+    let mut m = scape::mpc_mass_spring();
+    let mid = m.by_name("MPC").unwrap().id;
+    let top = m.mpc_model(mid).unwrap();
+    let ids: Vec<u32> = ["Slider", "Mass"].iter().map(|n| m.by_name(n).unwrap().id).collect();
+    m.group(&ids).unwrap();
+    let got = m.mpc_model(mid).unwrap();
+    assert_eq!((got.num, got.den), (top.num, top.den));
+}
+
+/// A toolbox block dropped on the canvas: the warnings name the ports the user sees, once each, on
+/// the block itself, not the blocks under its mask.
+#[test]
+fn open_ports_of_a_block_are_named_as_on_the_canvas() {
+    let all = toolbox::built_in();
+    let clip = &all.iter().flat_map(|t| &t.blocks).find(|b| b.name.contains("DC motor")).unwrap().clip;
+    let mut d = Diagram::default();
+    d.paste_copied(&[], clip, [0.0, 0.0]);
+    let motor = d.by_name("Motor").unwrap().id;
+    let open: Vec<(Option<u32>, String)> = d.issues("t").into_iter().filter(|i| i.msg.contains("not connected")).map(|i| (i.block, i.msg)).collect();
+    assert_eq!(open, [(Some(motor), "Motor: input V is not connected (it is 0)".to_string()),
+                      (Some(motor), "Motor: input w is not connected (it is 0)".to_string())]);
+    // inside another subsystem: the outermost port that is really open, then the inner one once wired
+    let outer = d.group(&[motor]).unwrap();
+    let name = d.block(outer).unwrap().name.clone();
+    let msgs = |d: &Diagram| d.issues("t").into_iter().filter(|i| i.msg.contains("not connected")).map(|i| i.msg).collect::<Vec<_>>();
+    assert_eq!(msgs(&d), [format!("{name}/Motor: input V is not connected (it is 0)"), format!("{name}/Motor: input w is not connected (it is 0)")]);
+    // one port that feeds two inner blocks is named once; an inner block's own open input keeps its path
+    let mut two = Diagram::default();
+    let a = two.add(scape::BType::Gain.default_kind(), [0.0, 0.0]);
+    let b = two.add(scape::BType::Gain.default_kind(), [0.0, 100.0]);
+    let s = two.add_named("Own", scape::BType::Sum.default_kind(), [0.0, 200.0]);
+    let src = two.add(BKind::Constant { v: 1.0 }, [-100.0, 0.0]);
+    two.wires.push(scape::Wire::new(PortRef::new(src, "y"), PortRef::new(a, "u")));
+    two.wires.push(scape::Wire::new(PortRef::new(src, "y"), PortRef::new(b, "u")));
+    let sub = two.group(&[a, b, s]).unwrap();
+    two.wires.retain(|w| w.a.block != src);
+    let sname = two.block(sub).unwrap().name.clone();
+    let got = msgs(&two);
+    let port = two.block(sub).unwrap().kind.ports()[0].name.to_string();
+    assert_eq!(got.iter().filter(|m| **m == format!("{sname}: input {port} is not connected (it is 0)")).count(), 1, "{got:?}");
+    assert!(got.contains(&format!("{sname}/Own: input in1 is not connected (it is 0)")), "{got:?}");
+}
+
+/// The MinSeg's "Mass of the body" also sets its inertia (in proportion, 0.0007 kg·m² at 0.2 kg),
+/// and at 0.2 kg nothing changes.
+#[test]
+fn minseg_body_inertia_follows_its_mass() {
+    let block = toolbox::built_in().iter().flat_map(|t| &t.blocks).find(|b| b.name.contains("MinSeg")).unwrap().clip.clone();
+    for base in [example("MinSeg balances with LQR"), block] {
+        for mass in [0.2, 0.4] {
+            let mut d = base.clone();
+            if let BKind::Subsystem { mask: Some(m), .. } = &mut d.blocks.iter_mut().find(|b| b.name == "MinSeg").unwrap().kind {
+                m.params.iter_mut().find(|p| p.name == "mass").unwrap().value = mass;
+            }
+            let (flat, _) = d.flatten();
+            let board = flat.blocks.iter().find(|b| b.name.ends_with("Board")).unwrap();
+            let BKind::Solid { mass: got, inertia: scape::Inertia::Custom(i), .. } = &board.kind else { panic!("{:?}", board.kind) };
+            assert_eq!(*got, mass);
+            let want = if mass == 0.2 { 0.0007 } else { 0.0014 };
+            assert_eq!(*i, [want; 3], "mass {mass}");
+        }
+    }
+}

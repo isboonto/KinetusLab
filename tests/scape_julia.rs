@@ -108,6 +108,23 @@ fn mpc_long_horizon() -> Diagram {
     d
 }
 
+/// State MPC on a mass on a spring: holding it at the reference takes a steady force (20 N/m).
+fn smpc_spring() -> Diagram {
+    let mut d = scape::mpc_mass_spring();
+    let id = d.by_name("MPC").unwrap().id;
+    let slider = d.by_name("Slider").unwrap().id;
+    if let scape::BKind::Prismatic(j) = &mut d.block_mut(slider).unwrap().kind {
+        j.sense_v = true;
+    }
+    d.block_mut(id).unwrap().kind = scape::BKind::StateMpc(scape::StateMpcSpec { a: vec![0.0, 1.0, -20.0, -2.0], b: vec![0.0, 1.0],
+        ts: 0.05, np: 30, nc: 5, q: vec![100.0, 1.0], r: 0.01, rd: 0.0, lo: -10.0, hi: 10.0, tube: false, margin: 0.0, rho: 0.1 });
+    d.wires.retain(|w| !(w.b.block == id && w.b.port == "mo"));
+    for (from, to) in [("p", "x1"), ("v", "x2")] {
+        d.wires.push(scape::Wire::new(scape::PortRef::new(slider, from), scape::PortRef::new(id, to)));
+    }
+    d
+}
+
 fn rk4(mut d: Diagram) -> Diagram {
     d.integrator = scape::Integrator::Rk4;
     d
@@ -148,6 +165,7 @@ fn cases() -> Vec<(&'static str, Diagram)> {
         ("mpc_exact", mpc_long_horizon()),
         // State MPC and tube MPC (the wet road: the real car and the plan part)
         ("car_mpc", scape::car_lane_change_mpc()),
+        ("smpc_spring", smpc_spring()),
         ("lqr_cart_pole", scape::lqr_cart_pole()),
         ("relay", scape::relay_mass_spring()),
         ("lead_lag", lead_lag_loop()),

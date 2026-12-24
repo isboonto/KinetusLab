@@ -15,6 +15,10 @@ const STARTER: &str = r#"<mujoco model="my_system">
   <!-- A minimal template: one actuated joint with a sensor.
        Inputs = <actuator> entries, outputs = <sensor> entries (plus every hinge/slide joint). -->
   <option timestep="0.001" integrator="implicitfast"/>
+  <asset>
+    <!-- the sky behind the model -->
+    <texture name="sky" type="skybox" builtin="gradient" rgb1=".96 .97 1" rgb2=".78 .82 .9" width="256" height="256"/>
+  </asset>
   <worldbody>
     <light pos="0 -1 3" dir="0 0.3 -1"/>
     <geom type="plane" size="2 2 .1" rgba=".9 .9 .9 1"/>
@@ -40,8 +44,23 @@ enum Template {
     Custom(String),
 }
 
+/// What would take the editor's unsaved text away: the question comes first.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    Template,
+    Open,
+    /// (name, MJCF) sent from KinetusLab's diagram
+    Text(String, String),
+    Quit,
+}
+
 pub struct EditorTab {
     text: String,
+    /// the text as last loaded or saved: another one is work that must not be lost
+    saved: String,
+    /// the Save question now open, and what it is for
+    pub ask: Option<Ask>,
+    ask_new: bool,
     name: String,
     base_dir: Option<PathBuf>,
     template: Template,
@@ -51,6 +70,14 @@ pub struct EditorTab {
     msg: Option<(bool, String)>,
     /// the status line a failed compile leaves ("Compile failed (line 3)"), set on the next frame
     fail_status: Option<String>,
+}
+
+/// The "Open model (MJCF)" file dialog (tests never open a real one).
+pub(super) fn pick_mjcf() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    rfd::FileDialog::new().add_filter("MuJoCo MJCF", &["xml"]).pick_file()
 }
 
 /// Simple MJCF syntax colouring: tags, attribute names, strings, comments.
@@ -110,6 +137,9 @@ impl EditorTab {
     pub fn new() -> Self {
         let mut ed = EditorTab {
             text: STARTER.into(),
+            saved: STARTER.into(),
+            ask: None,
+            ask_new: false,
             name: "my_system".into(),
             base_dir: None,
             template: Template::Blank,
@@ -124,8 +154,118 @@ impl EditorTab {
         ed
     }
 
+    /// The text differs from the one last loaded or saved (screenshot runs never ask).
+    pub fn unsaved(&self) -> bool {
+        self.text != self.saved && std::env::var_os("MUJOCO_LAB_SCREENSHOT").is_none()
+    }
+
+    /// Ask Save… / Don't save / Cancel before `a` loses unsaved text: true when asked (`a` waits).
+    pub fn guard(&mut self, a: Ask) -> bool {
+        if !self.unsaved() {
+            return false;
+        }
+        self.ask = Some(a);
+        self.ask_new = true;
+        true
+    }
+
+    /// Text sent from KinetusLab's diagram: true when it is shown now, false when the question comes first.
+    pub fn send(&mut self, name: &str, xml: String) -> bool {
+        if xml != self.text && self.guard(Ask::Text(name.to_string(), xml.clone())) {
+            return false;
+        }
+        self.load_text(name, xml);
+        true
+    }
+
+    /// The Save changes? question, as KinetusLab's for the diagram. True when the answer lets the
+    /// program quit.
+    pub fn ask_ui(&mut self, ctx: &egui::Context, shared: &mut Shared) -> bool {
+        let Some(a) = self.ask.clone() else { return false };
+        // the code editor must not get the Enter or Escape that answers
+        if std::mem::take(&mut self.ask_new) {
+            ctx.memory_mut(|m| if let Some(f) = m.focused() { m.surrender_focus(f) });
+        }
+        let mut answer = None;
+        egui::Modal::new(egui::Id::new("ask_save_mjcf")).show(ctx, |ui| {
+            ui.set_max_width(440.0);
+            ui.label(RichText::new(format!("Save changes to '{}' in the Model Editor?", self.name)).strong().size(16.0));
+            ui.add_space(4.0);
+            ui.label(match a {
+                Ask::Quit => "KinetusLab is closing: the Model Editor's text is lost if it is not saved.",
+                Ask::Text(..) => "The MJCF of the diagram replaces the text in the Model Editor: changes that are not saved are lost.",
+                _ => "The model you load next replaces the text in the Model Editor: changes that are not saved are lost.",
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let save = egui::Button::new(RichText::new("💾 Save…").strong().color(super::theme::on_fill(pal().ok))).fill(pal().ok);
+                if ui.add(save).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    answer = Some(1);
+                }
+                if ui.button("Don't save").clicked() {
+                    answer = Some(2);
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    answer = Some(0);
+                }
+            });
+        });
+        let Some(answer) = answer else { return false };
+        self.ask = None;
+        match answer {
+            1 if self.save_dialog(shared) => self.proceed(a, shared),
+            2 => self.proceed(a, shared),
+            // Cancel, or nothing was saved: the text stays
+            _ => false,
+        }
+    }
+
+    /// Do what was asked for; true: quit.
+    fn proceed(&mut self, a: Ask, shared: &mut Shared) -> bool {
+        match a {
+            Ask::Template => self.load_template(&shared.registry),
+            Ask::Open => self.open_dialog(shared),
+            Ask::Text(name, xml) => {
+                self.load_text(&name, xml);
+                shared.status = format!("KinetusLab: opened the generated MJCF of '{name}' here");
+            }
+            Ask::Quit => return true,
+        }
+        false
+    }
+
+    fn open_dialog(&mut self, shared: &mut Shared) {
+        if let Some(p) = pick_mjcf() {
+            match self.load_file(&p) {
+                Ok(()) => shared.status = format!("Loaded {}", p.display()),
+                Err(e) => shared.status = format!("Could not open: {e}"),
+            }
+        }
+    }
+
+    /// 💾 Save XML…; true when the file was written.
+    fn save_dialog(&mut self, shared: &mut Shared) -> bool {
+        let dialog = rfd::FileDialog::new().set_file_name(format!("{}.xml", self.name)).add_filter("MuJoCo MJCF", &["xml"]);
+        dialog.save_file().is_some_and(|p| self.save_to(&p, shared))
+    }
+
+    fn save_to(&mut self, p: &Path, shared: &mut Shared) -> bool {
+        match std::fs::write(p, &self.text) {
+            Ok(()) => {
+                self.saved = self.text.clone();
+                shared.status = format!("Saved {}", p.display());
+                true
+            }
+            Err(e) => {
+                shared.status = format!("Could not save: {e}");
+                false
+            }
+        }
+    }
+
     /// Show MJCF text (e.g. generated by the System Builder) and compile it.
     pub fn load_text(&mut self, name: &str, xml: String) {
+        self.saved = xml.clone();
         self.text = xml;
         self.name = name.to_string();
         self.base_dir = None;
@@ -134,6 +274,7 @@ impl EditorTab {
 
     pub fn load_file(&mut self, path: &Path) -> Result<(), String> {
         let xml = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        self.saved = xml.clone();
         self.text = xml;
         // the name the XML gives the model (<mujoco model="…">), else the file's name
         self.name = model_attr(&self.text).or_else(|| path.file_stem().map(|s| s.to_string_lossy().to_string()))
@@ -147,18 +288,21 @@ impl EditorTab {
         match &self.template {
             Template::Blank => {
                 self.text = STARTER.into();
+                self.saved = self.text.clone();
                 self.name = "my_system".into();
                 self.base_dir = None;
             }
             Template::Builtin(k) => {
                 let sd = models::system(k).unwrap();
                 self.text = (sd.build_xml)(&sd.defaults());
+                self.saved = self.text.clone();
                 self.name = format!("my_{k}");
                 self.base_dir = None;
             }
             Template::Custom(n) => {
                 if let Some(e) = reg.get(n) {
                     self.text = e.xml.clone();
+                    self.saved = self.text.clone();
                     self.name = e.name.clone();
                     self.base_dir = e.base_dir.clone();
                 }
@@ -215,26 +359,15 @@ impl EditorTab {
                         ui.selectable_value(&mut self.template, Template::Custom(n.clone()), format!("Custom: {n}"));
                     }
                 });
-                if ui.button("Load template").clicked() {
+                if ui.button("Load template").clicked() && !self.guard(Ask::Template) {
                     self.load_template(&shared.registry);
                 }
                 ui.separator();
-                if ui.button("📂 Open model (MJCF)…").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("MuJoCo MJCF", &["xml"]).pick_file() {
-                        match self.load_file(&p) {
-                            Ok(()) => shared.status = format!("Loaded {}", p.display()),
-                            Err(e) => shared.status = format!("Could not open: {e}"),
-                        }
-                    }
+                if ui.button("📂 Open model (MJCF)…").clicked() && !self.guard(Ask::Open) {
+                    self.open_dialog(shared);
                 }
                 if ui.button("💾 Save XML…").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().set_file_name(format!("{}.xml", self.name))
-                        .add_filter("MuJoCo MJCF", &["xml"]).save_file() {
-                        shared.status = match std::fs::write(&p, &self.text) {
-                            Ok(()) => format!("Saved {}", p.display()),
-                            Err(e) => format!("Could not save: {e}"),
-                        };
-                    }
+                    self.save_dialog(shared);
                 }
                 ui.separator();
                 if big_button(ui, "⚙ Compile & preview") {
@@ -251,7 +384,7 @@ impl EditorTab {
                     self.compile();
                     if self.msg.as_ref().is_some_and(|m| m.0) {
                         shared.status = match shared.registry.add(&self.name, &self.text, self.base_dir.clone()) {
-                            Ok(kept) => format!("Added '{}' to the system list ({}){}", self.name, shared.registry.dir.display(), super::common::kept_text(&kept)),
+                            Ok(kept) => { self.saved = self.text.clone(); format!("Added '{}' to the system list ({}){}", self.name, shared.registry.dir.display(), super::common::kept_text(&kept)) }
                             Err(e) => format!("Could not store model: {e}"),
                         };
                     }
@@ -345,4 +478,60 @@ fn summary(p: &Plant) -> Vec<Item> {
     }
     it.push(Item::Note("Add the model to the system list to analyse it in the Analysis window.".into()));
     it
+}
+
+#[cfg(test)]
+impl EditorTab {
+    /// The text, as typing changes it.
+    pub(super) fn text_mut(&mut self) -> &mut String {
+        &mut self.text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// B5: the preview of a new model has a sky (a black or white background otherwise).
+    #[test]
+    fn the_blank_template_has_a_sky() {
+        let ed = EditorTab::new();
+        assert!(ed.plant.as_ref().unwrap().model.has_skybox());
+        let bare = Plant::new("<mujoco><worldbody><body><joint/><geom size=\".1\"/></body></worldbody></mujoco>", "bare", None, None, None).unwrap();
+        assert!(!bare.model.has_skybox());
+    }
+
+    /// B2: what is loaded or saved is not asked about; a changed text is, until it is saved.
+    #[test]
+    fn only_unsaved_text_is_asked_about() {
+        let dir = std::env::temp_dir().join(format!("kl_editor_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg = Registry::new(dir.join("list"));
+        let mut ed = EditorTab::new();
+        for t in [Template::Blank, Template::Builtin(models::systems()[0].key)] {
+            ed.template = t;
+            ed.load_template(&reg);
+            assert!(!ed.guard(Ask::Quit), "an untouched template asks");
+        }
+        ed.text.push_str("<!-- typed -->");
+        for a in [Ask::Template, Ask::Open, Ask::Quit, Ask::Text("d".into(), STARTER.into())] {
+            assert!(ed.guard(a.clone()) && ed.ask == Some(a));
+        }
+        let file = dir.join("m.xml");
+        assert!(!ed.save_to(&dir, &mut shared_stub(&dir)), "a folder is not a file");
+        assert!(ed.unsaved(), "a failed save must not count");
+        assert!(ed.save_to(&file, &mut shared_stub(&dir)));
+        assert!(!ed.unsaved() && std::fs::read_to_string(&file).unwrap() == ed.text);
+        // a file as it was opened
+        std::fs::write(&file, "<mujoco>\r\n</mujoco>\r\n").unwrap();
+        ed.load_file(&file).unwrap();
+        assert!(!ed.unsaved());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn shared_stub(dir: &Path) -> Shared {
+        Shared { registry: Registry::new(dir.join("list")), status: String::new(), to_editor: None, follow_builder: false, analysis_empty: true,
+                 model: SharedModel::new(), loop_spec: super::super::loop_diagram::LoopSpec::new(), julia: super::super::julia_run::JuliaHost::new(),
+                 timing: Default::default(), link: Default::default(), app_req: vec![], open: [false; 3] }
+    }
 }

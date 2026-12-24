@@ -409,7 +409,9 @@ pub enum BKind {
 ///   Σ q·(ref − ŷ)²  +  Σ r·Δu²,   lo ≤ u ≤ hi (when lo < hi),
 /// a box-constrained QP. The first move is applied and held until the next sample (receding
 /// horizon). The model's output error at the current sample is taken as a constant output
-/// disturbance over the horizon, which removes steady-state error when the model is not exact.
+/// disturbance over the horizon. That removes steady-state error only for a stable model without a
+/// pole at 0: an integrating model keeps one under a constant disturbance at the plant's input, and
+/// an unstable one runs away (the model runs open loop; `signal_graph` warns).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MpcSpec {
     /// the controller's model of the plant: numerator and denominator in descending powers of s
@@ -1026,8 +1028,8 @@ pub struct Block {
     /// so it can be edited again; dropped when the value is changed another way
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub exprs: BTreeMap<String, String>,
-    /// the unit of a source's output (Constant, Step, Sine: one of [`SOURCE_UNITS`]); it labels the
-    /// Scopes' y axis (F215)
+    /// the unit of the block's output, for the kinds of [`has_source_unit`] (one of [`SOURCE_UNITS`]);
+    /// it labels the Scopes' y axis (F215)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub unit: String,
     /// the size the user dragged the block to (canvas units); None: the default for its kind
@@ -1035,15 +1037,17 @@ pub struct Block {
     pub size: Option<[f32; 2]>,
 }
 
-/// The units a source block (Constant, Step, Sine) can give its output.
+/// The units a block's output can be given (Properties ▸ Output unit).
 pub const SOURCE_UNITS: [&str; 13] = ["", "rad", "°", "m", "rad/s", "m/s", "N", "N·m", "V", "A", "W", "mph", "rpm"];
 
 /// Whether a block kind's output may carry a unit: the sources, a Gain (which often converts
-/// one: Speed_mph = 2.237·m/s, ToDegrees; F267), and a PID, Sum or Saturation (a controller's
-/// command: a drone's pitch command [rad], a rotor force [N]; WP56).
+/// one: Speed_mph = 2.237·m/s, ToDegrees; F267), a Sum or Saturation, and every controller block,
+/// whose output is a command: a torque [N·m], a voltage [V], a rotor force [N] (WP56). A Julia
+/// Function has none: its outputs may differ.
 pub fn has_source_unit(k: &BKind) -> bool {
     matches!(k, BKind::Constant { .. } | BKind::Step { .. } | BKind::Sine { .. } | BKind::SigGen { .. } | BKind::Gain { .. }
-        | BKind::Pid { .. } | BKind::Sum { .. } | BKind::Saturation { .. })
+        | BKind::Pid { .. } | BKind::Sum { .. } | BKind::Saturation { .. } | BKind::LeadLag { .. } | BKind::StateFeedback { .. }
+        | BKind::Mpc(_) | BKind::StateMpc(_) | BKind::Relay { .. })
 }
 
 /// A field's label as the panel and the run tags show it: "Gain K" (as on the canvas, "K = 100")
@@ -1720,7 +1724,8 @@ impl Diagram {
     pub fn port(&self, r: &PortRef) -> Option<Port> {
         let b = self.block(r.block)?;
         let mut p = b.kind.ports().into_iter().find(|p| p.name == r.port)?;
-        if has_source_unit(&b.kind) && p.unit.is_empty() {
+        // the block's unit is its output's: an input (a state x1, the reference) has its source's
+        if has_source_unit(&b.kind) && p.kind == PortKind::Out && p.unit.is_empty() {
             p.unit = SOURCE_UNITS.iter().find(|u| **u == b.unit).copied().unwrap_or("");
         }
         Some(p)
@@ -3058,7 +3063,8 @@ impl Diagram {
         if self.needs_flatten() {
             // build the expanded model; problems point at the top-level block (the subsystem)
             let (flat, origin) = self.flatten();
-            let top = |v: Vec<Issue>| -> Vec<Issue> {
+            let top = |mut v: Vec<Issue>| -> Vec<Issue> {
+                self.name_as_seen(&flat, &origin, &mut v);
                 v.into_iter().map(|mut i| {
                     i.block = i.block.and_then(|b| origin.get(&b)).and_then(|p| p.first().copied());
                     i
@@ -4657,8 +4663,14 @@ pub fn smpc_design(spec: &StateMpcSpec, dt: f64) -> Result<SMpcDesign, String> {
         return Err("the MPC problem is singular: make the input weight r > 0".into());
     }
     let gx = &pw * &f;
-    let xr = DMatrix::<f64>::from_fn(np * n, 1, |i, _| if i % n == 0 { 1.0 } else { 0.0 });
-    let gr = &pw * xr;
+    // the steady state that holds x1 at 1 (x_ss = Ad·x_ss + Bd·u_ss): the cost is on the deviations from
+    // r·(x_ss, u_ss), so a plant that needs an input to stay there reaches r without offset
+    let (xss, uss) = steady_state(&ad, &bd);
+    let xr = DMatrix::<f64>::from_fn(np * n, 1, |i, _| xss[i % n]);
+    let mut gr = &pw * xr;
+    if uss != 0.0 {
+        gr.add_scalar_mut(spec.r * uss);
+    }
     let k = if spec.tube {
         dare(&ad, &bd, &qm, spec.rho * spec.r).ok_or("tube MPC: no stabilising feedback K for these weights")?.1.iter().copied().collect()
     } else {
@@ -4672,6 +4684,30 @@ pub fn smpc_design(spec: &StateMpcSpec, dt: f64) -> Result<SMpcDesign, String> {
         return Err("the MPC model gives non-finite predictions (an unstable model over a long horizon?)".into());
     }
     Ok(out)
+}
+
+/// The state and input at which x(k+1) = Ad·x + Bd·u holds still with x1 = 1. (e1, 0) exactly when
+/// that already holds (a position with nothing pulling it back), and when there is no one answer.
+fn steady_state(ad: &nalgebra::DMatrix<f64>, bd: &nalgebra::DMatrix<f64>) -> (Vec<f64>, f64) {
+    let n = ad.nrows();
+    let mut e1 = vec![0.0; n];
+    e1[0] = 1.0;
+    let still = (0..n).all(|i| (ad[(i, 0)] - e1[i]).abs() <= 1e-12 * ad.amax().max(1.0));
+    if still {
+        return (e1, 0.0);
+    }
+    let m = nalgebra::DMatrix::<f64>::from_fn(n + 1, n + 1, |i, j| match (i < n, j < n) {
+        (true, true) => f64::from(u8::from(i == j)) - ad[(i, j)],
+        (true, false) => -bd[(i, 0)],
+        (false, true) => f64::from(u8::from(j == 0)),
+        (false, false) => 0.0,
+    });
+    let sv = m.clone().svd(false, false).singular_values;
+    let rhs = nalgebra::DVector::<f64>::from_fn(n + 1, |i, _| f64::from(u8::from(i == n)));
+    match (sv.min() > 1e-12 * sv.max()).then(|| m.lu().solve(&rhs)).flatten() {
+        Some(x) => (x.iter().take(n).copied().collect(), x[n]),
+        None => (e1, 0.0),
+    }
 }
 
 /// The State MPC's online part: the plan's state (z: the nominal state for tube MPC), the last plan
@@ -4894,6 +4930,17 @@ impl Diagram {
             if let Err(e) = b.kind.check_signal(dt_model).and_then(|_| b.kind.check_pins(crate::arduino::pins(&self.arduino.board))) {
                 errors.push(err(Some(b.id), format!("{}: {e}", b.name)));
             }
+            // the model runs open loop (no state estimate): an unstable one drifts from the plant for good
+            if let BKind::Mpc(m) = &b.kind {
+                let poles = crate::linalg::roots(&m.den);
+                let tol = crate::core::marginal_tol(&poles);
+                if let Some(p) = poles.iter().filter(|p| p.re > tol).max_by(|a, b| a.re.total_cmp(&b.re)) {
+                    let im = if p.im.abs() > tol { format!(" ± {}j", crate::core::fmt(p.im.abs())) } else { String::new() };
+                    warnings.push(warn(Some(b.id), format!("{}: its model G(s) is unstable (a pole at s = {}{im}). The MPC predicts with \
+                        the model alone, so a small disturbance or model error makes the output run away. Use State MPC or State \
+                        Feedback, which work from the measured state", b.name, crate::core::fmt(p.re))));
+                }
+            }
             let mpc_ts = match &b.kind { BKind::Mpc(m) => Some(m.ts), BKind::StateMpc(m) => Some(m.ts), _ => None };
             if let Some(ts) = mpc_ts {
                 let r = ts / dt_model;
@@ -5069,13 +5116,89 @@ impl Diagram {
         v
     }
 
+    /// The names of the blocks down `path`, as the canvas shows them ("Motor/Armature").
+    fn path_name(&self, path: &[u32]) -> String {
+        let mut at = self;
+        let mut names = vec![];
+        for id in path {
+            let Some(b) = at.block(*id) else { break };
+            names.push(b.name.clone());
+            if let BKind::Subsystem { inner, .. } = &b.kind {
+                at = inner;
+            }
+        }
+        names.join("/")
+    }
+
+    /// `text` with the flat copy's block names ("MinSeg_Tilt") replaced by paths ("MinSeg/Tilt").
+    fn paths_for_copies(&self, flat: &Diagram, origin: &HashMap<u32, Vec<u32>>, mut text: String) -> String {
+        let mut inner: Vec<(&str, String)> = flat.blocks.iter()
+            .filter_map(|b| origin.get(&b.id).filter(|p| p.len() > 1).map(|p| (b.name.as_str(), self.path_name(p)))).collect();
+        inner.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+        for (name, path) in inner {
+            text = text.replace(name, &path);
+        }
+        text
+    }
+
+    /// Problems found on the flat copy, named as the canvas shows them: a block inside a subsystem
+    /// by its path ("Motor/Armature", not the copy's "Motor_Armature"), and an input left open by
+    /// the outermost port that is really unconnected ("Motor: input V"), once however many inner
+    /// blocks it feeds.
+    fn name_as_seen(&self, flat: &Diagram, origin: &HashMap<u32, Vec<u32>>, issues: &mut Vec<Issue>) {
+        let path_name = |path: &[u32]| self.path_name(path);
+        // what is open behind the input `port` of the block at `path`
+        let open_at = |path: &[u32], port: &str| -> Option<String> {
+            let (mut path, mut port) = (path.to_vec(), port.to_string());
+            for _ in 0..100 {
+                let (&id, up) = path.split_last()?;
+                let level = self.at_path(up)?;
+                let Some(src) = level.source_of(&PortRef::new(id, &port)) else {
+                    return Some(match level.block(id) {
+                        Some(b) if b.kind == BKind::Outport => format!("{}: output {} is not connected inside (it is 0)", path_name(up), b.name),
+                        _ => format!("{}: input {port} is not connected (it is 0)", path_name(&path)),
+                    });
+                };
+                let s = level.block(src.block)?;
+                match &s.kind {
+                    BKind::Inport => {
+                        port = s.name.clone();
+                        path = up.to_vec();
+                    }
+                    BKind::Subsystem { inner, .. } => {
+                        let o = inner.blocks.iter().find(|x| x.kind == BKind::Outport && x.name == src.port)?;
+                        path = [up, &[s.id, o.id]].concat();
+                        port = "u".into();
+                    }
+                    _ => return None,
+                }
+            }
+            None
+        };
+        for i in issues.iter_mut() {
+            let Some((b, path)) = i.block.and_then(|id| Some((flat.block(id)?, origin.get(&id)?))).filter(|(_, p)| p.len() > 1) else { continue };
+            // "<name>.<port> is not connected…": a signal input is traced out to the open port
+            let open = i.msg.strip_prefix(&format!("{}.", b.name)).and_then(|rest| rest.split_once(" is not connected"))
+                .filter(|(port, _)| b.kind.ports().iter().any(|p| p.name == *port && p.kind == PortKind::In))
+                .and_then(|(port, _)| open_at(path, port));
+            match open {
+                Some(msg) => i.msg = msg,
+                None => i.msg = i.msg.replace(&b.name, &path_name(path)),
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        issues.retain(|i| seen.insert((i.msg.clone(), i.error)));
+    }
+
     /// The signal blocks' errors and warnings (see `signal_graph`); inside a subsystem they point
     /// at the subsystem block.
     pub fn signal_issues(&self) -> Vec<Issue> {
         if self.needs_flatten() {
             let (flat, origin) = self.flatten();
             let top = |b: u32| origin.get(&b).and_then(|p| p.first().copied());
-            return flat.signal_issues().into_iter().map(|mut i| {
+            let mut v = flat.signal_issues();
+            self.name_as_seen(&flat, &origin, &mut v);
+            return v.into_iter().map(|mut i| {
                 i.block = i.block.and_then(top);
                 let mut bl: Vec<u32> = i.blocks.iter().filter_map(|b| top(*b)).collect();
                 bl.dedup();
@@ -12596,11 +12719,16 @@ impl Diagram {
     /// LQR design for a State Feedback block: linearise the Model Builder plant (exact, as the
     /// Linearisation page) in the order of the signals wired to x1 … xn, solve the continuous
     /// Riccati equation with Q = diag(`q`) and R = `r`, and give K, N for x`track`+1 and the
-    /// closed-loop poles. Every plant state must be wired to one x input, straight from a joint's
-    /// position or speed output.
+    /// closed-loop poles. The plant may be inside subsystems (toolbox blocks) and may reach its
+    /// joints through motor blocks.
     pub fn lqr_design(&self, ctrl: u32, q: &[f64], r: f64, track: Option<usize>) -> Result<LqrDesign, String> {
-        use crate::linalg::{self, Mat};
-        let Some(BKind::StateFeedback { k, .. }) = self.block(ctrl).map(|b| &b.kind) else { return Err("not a State Feedback block".into()) };
+        self.lqr_design_at(&[], ctrl, q, r, track)
+    }
+
+    /// [`lqr_design`](Self::lqr_design) for block `ctrl` of the level `path` (inside subsystems).
+    pub fn lqr_design_at(&self, path: &[u32], ctrl: u32, q: &[f64], r: f64, track: Option<usize>) -> Result<LqrDesign, String> {
+        let level = self.at_path(path).ok_or("no such block")?;
+        let Some(BKind::StateFeedback { k, .. }) = level.block(ctrl).map(|b| &b.kind) else { return Err("not a State Feedback block".into()) };
         let n_in = k.len();
         if q.len() != n_in {
             return Err(format!("give one weight per state ({n_in})"));
@@ -12608,6 +12736,29 @@ impl Diagram {
         if q.iter().any(|v| !(*v >= 0.0)) || !(r > 0.0) {
             return Err("the weights need Q ≥ 0 and R > 0".into());
         }
+        let (flat, origin, fid) = self.design_flat(path, ctrl)?;
+        // the signals as the user's own level shows them
+        let shown: Vec<String> = (1..=n_in).map(|i| level.source_of(&PortRef::new(ctrl, &format!("x{i}"))).map(|r| level.signal_name(r))
+            .unwrap_or_default()).collect();
+        // straight from the joints to the actuator: the exact linearisation of the mechanics
+        if !(self.has_subsystems() && flat.other_computed_actuator(fid)) {
+            if let Ok(mut d) = flat.lqr_direct(fid, q, r, track) {
+                if self.has_subsystems() {
+                    d.states = shown;
+                    d.input = level.driven_name(ctrl).unwrap_or(d.input);
+                    d.note = d.note.map(|n| self.paths_for_copies(&flat, &origin, n));
+                }
+                return Ok(d);
+            }
+        }
+        self.lqr_general(level, &flat, &origin, ctrl, fid, q, r, track, &shown)
+    }
+
+    /// The direct route of [`lqr_design`](Self::lqr_design) (on a flat diagram): every plant state
+    /// wired straight from a joint, y straight (or through Gain and Saturation) to one actuator.
+    fn lqr_direct(&self, ctrl: u32, q: &[f64], r: f64, track: Option<usize>) -> Result<LqrDesign, String> {
+        use crate::linalg::{self, Mat};
+        let n_in = q.len();
         let dp = self.design_plant(ctrl)?;
         let nx = dp.lin.a.nrows();
         let mut idx = vec![];
@@ -12658,9 +12809,51 @@ impl Diagram {
     /// The MPC block's model from linearisation: the transfer function from the plant input the
     /// block drives to the signal wired to its `mo` input (minimal form, den monic).
     pub fn mpc_model(&self, ctrl: u32) -> Result<MpcModel, String> {
-        if !matches!(self.block(ctrl).map(|b| &b.kind), Some(BKind::Mpc(_))) {
+        self.mpc_model_at(&[], ctrl)
+    }
+
+    /// [`mpc_model`](Self::mpc_model) for block `ctrl` of the level `path` (inside subsystems).
+    pub fn mpc_model_at(&self, path: &[u32], ctrl: u32) -> Result<MpcModel, String> {
+        let level = self.at_path(path).ok_or("no such block")?;
+        if !matches!(level.block(ctrl).map(|b| &b.kind), Some(BKind::Mpc(_))) {
             return Err("not an MPC block".into());
         }
+        let (flat, origin, fid) = self.design_flat(path, ctrl)?;
+        if !(self.has_subsystems() && flat.other_computed_actuator(fid)) {
+            if let Ok(mut m) = flat.mpc_direct(fid) {
+                if self.has_subsystems() {
+                    m.note = m.note.map(|n| self.paths_for_copies(&flat, &origin, n));
+                    m.input = level.driven_name(ctrl).unwrap_or(m.input);
+                    m.output = level.source_of(&PortRef::new(ctrl, "mo")).map(|r| level.signal_name(r)).unwrap_or(m.output);
+                }
+                return Ok(m);
+            }
+        }
+        let cname = level.block(ctrl).map(|b| b.name.clone()).unwrap_or_default();
+        if level.source_of(&PortRef::new(ctrl, "mo")).is_none() {
+            return Err("mo (the measured output) is not connected: wire the plant's output to it".into());
+        }
+        let src = flat.source_of(&PortRef::new(fid, "mo")).cloned()
+            .ok_or("mo gets no signal from outside the subsystem: wire the plant's output to the subsystem's port")?;
+        let shown = level.source_of(&PortRef::new(ctrl, "mo")).map(|r| level.signal_name(r)).unwrap_or_default();
+        let op = self.open_loop(&flat, &origin, fid, &cname, std::slice::from_ref(&src))?;
+        let b = nalgebra::DVector::from_column_slice(op.lin.b.column(0).as_slice());
+        let c = nalgebra::DVector::from_fn(op.lin.a.nrows(), |i, _| op.lin.c[(0, i)]);
+        if c.amax() == 0.0 && op.lin.d[0] == 0.0 {
+            return Err(format!("mo must be wired straight from a joint's position or speed output, or from another signal of the plant: \
+                                {shown} does not change with {cname}'s output"));
+        }
+        if op.lin.d[0].abs() > 1e-9 {
+            return Err(format!("{shown} follows {cname}'s output at once (direct feedthrough), and the MPC model needs a delay or \
+                                dynamics between them: wire a plant state to mo"));
+        }
+        let (num, den) = crate::linalg::ss2tf_min(&op.lin.a, &b, &c, 0.0);
+        let input = level.driven_name(ctrl).unwrap_or_else(|| format!("{cname}'s output"));
+        mpc_tf(&num, &den, input, shown, op.note())
+    }
+
+    /// The direct route of [`mpc_model`](Self::mpc_model) (on a flat diagram).
+    fn mpc_direct(&self, ctrl: u32) -> Result<MpcModel, String> {
         let dp = self.design_plant(ctrl)?;
         let src = self.source_of(&PortRef::new(ctrl, "mo")).ok_or("mo (the measured output) is not connected")?;
         let si = self.state_index(&dp, src).ok_or_else(|| format!(
@@ -12668,22 +12861,352 @@ impl Diagram {
         let nx = dp.lin.a.nrows();
         let c = nalgebra::DVector::from_fn(nx, |i, _| if i == si { 1.0 } else { 0.0 });
         let (num, den) = crate::linalg::ss2tf_min(&dp.lin.a, &dp.b, &c, 0.0);
-        if den.is_empty() || den[0] == 0.0 {
-            return Err("the linearised model has no dynamics".into());
-        }
-        let d0 = den[0];
-        let scale = num.iter().chain(den.iter()).map(|v| (v / d0).abs()).fold(0.0, f64::max);
-        let clean = |v: &[f64]| -> Vec<f64> {
-            let w: Vec<f64> = v.iter().map(|x| { let y = x / d0; if y.abs() < 1e-9 * scale { 0.0 } else { sig6(y) } }).collect();
-            let first = w.iter().position(|x| *x != 0.0).unwrap_or(w.len().saturating_sub(1));
-            w[first..].to_vec()
-        };
-        let (num, den) = (clean(&num), clean(&den));
-        if num.iter().all(|v| *v == 0.0) {
-            return Err(format!("{} does not respond to {} in the linearised model", dp.names[si], dp.input));
-        }
-        Ok(MpcModel { num, den, input: dp.input, output: dp.names[si].clone(), note: dp.note })
+        mpc_tf(&num, &den, dp.input, dp.names[si].clone(), dp.note)
     }
+
+    // ---- the general design route: the whole open loop, for plants behind subsystems and blocks ----
+
+    /// The flat diagram a design works on, where each of its blocks came from, and the controller's
+    /// block in it.
+    fn design_flat(&self, path: &[u32], ctrl: u32) -> Result<(Diagram, HashMap<u32, Vec<u32>>, u32), String> {
+        if !self.needs_flatten() {
+            return Ok((self.clone(), self.blocks.iter().map(|b| (b.id, vec![b.id])).collect(), ctrl));
+        }
+        if let Some(i) = self.mask_issues().into_iter().find(|i| i.error) {
+            return Err(format!("the model does not build: {}", i.msg));
+        }
+        let (flat, origin) = self.flatten();
+        let mut want = path.to_vec();
+        want.push(ctrl);
+        let fid = origin.iter().find(|(id, p)| **p == want && flat.block(**id).is_some()).map(|(id, _)| *id).ok_or("no such block")?;
+        Ok((flat, origin, fid))
+    }
+
+    /// Whether an actuator the controller does not drive directly gets a computed signal (a plant's
+    /// own motor blocks): the direct route would leave that out.
+    fn other_computed_actuator(&self, ctrl: u32) -> bool {
+        let Ok(ph) = self.physics("design") else { return false };
+        ph.actuators.iter().any(|(b, p, _)| {
+            let mut at = self.source_of(&PortRef::new(*b, p)).cloned();
+            for _ in 0..200 {
+                let Some(r) = at else { return false };
+                if r.block == ctrl {
+                    return false;
+                }
+                match self.block(r.block).map(|x| &x.kind) {
+                    Some(BKind::Gain { .. } | BKind::Saturation { .. }) => at = self.source_of(&PortRef::new(r.block, "u")).cloned(),
+                    Some(k) if source_value(k).is_some() => return false,
+                    _ => return true,
+                }
+            }
+            true
+        })
+    }
+
+    /// Whether block `id`'s inputs follow block `src`'s output within the same step: through signal blocks
+    /// with no state (nor any mechanics or circuit) between them.
+    fn follows_at_once(&self, id: u32, src: u32) -> bool {
+        let mut todo = vec![id];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(b) = todo.pop() {
+            for w in self.wires.iter().filter(|w| w.b.block == b) {
+                if w.a.block == src {
+                    return true;
+                }
+                let at_once = |k: &BKind| Self::feedthrough(k) && !k.btype().is_physical() && !k.btype().is_electrical();
+                if self.block(w.a.block).is_some_and(|x| at_once(&x.kind)) && seen.insert(w.a.block) {
+                    todo.push(w.a.block);
+                }
+            }
+        }
+        false
+    }
+
+    /// The signal a controller's y drives, when that is a subsystem's input ("RotaryPendulum.Torque").
+    fn driven_name(&self, ctrl: u32) -> Option<String> {
+        let w = self.wires.iter().find(|w| w.a == PortRef::new(ctrl, "y"))?;
+        let b = self.block(w.b.block)?;
+        matches!(b.kind, BKind::Subsystem { .. }).then(|| format!("{}.{}", b.name, w.b.port))
+    }
+
+    /// Which x input follows r for N: the first that is a position or an angle.
+    pub fn position_input_at(&self, path: &[u32], ctrl: u32) -> Option<usize> {
+        let level = self.at_path(path)?;
+        let (flat, _, fid) = self.design_flat(path, ctrl).ok()?;
+        let Some(BKind::StateFeedback { k, .. }) = level.block(ctrl).map(|b| &b.kind) else { return None };
+        (0..k.len()).find(|i| {
+            let x = format!("x{}", i + 1);
+            let joint = flat.source_of(&PortRef::new(fid, &x)).is_some_and(|r| (r.port == "p" || r.port == "q")
+                && flat.block(r.block).is_some_and(|b| matches!(b.kind, BKind::Revolute(_) | BKind::Prismatic(_))));
+            joint || level.source_of(&PortRef::new(ctrl, &x)).map(|r| level.signal_name(r))
+                .is_some_and(|n| n.ends_with("Angle") || n.ends_with("Position"))
+        })
+    }
+
+    /// The plant as the controller `fid` sees it: the controller taken out, a source in its place, and
+    /// the whole diagram linearised from it to the signals `outputs`, as the Linearisation page does.
+    fn open_loop(&self, flat: &Diagram, origin: &HashMap<u32, Vec<u32>>, fid: u32, cname: &str, outputs: &[PortRef]) -> Result<OpenLoop, String> {
+        let y = PortRef::new(fid, "y");
+        let dests: Vec<PortRef> = flat.wires.iter().filter(|w| w.a == y).map(|w| w.b.clone()).collect();
+        if dests.is_empty() {
+            return Err(format!("{cname}'s output y is not connected: wire it to the plant's input"));
+        }
+        let mut d = flat.clone();
+        d.remove(fid);
+        let u = d.add(BKind::Constant { v: 0.0 }, [0.0, 0.0]);
+        for p in dests {
+            d.wires.push(Wire::new(PortRef::new(u, "y"), p));
+        }
+        // a block's place as the user knows it: "RotorSpeed (inside MinSeg)"
+        let inside = |id: u32| -> String {
+            let path = origin.get(&id).cloned().unwrap_or_default();
+            let mut at = self;
+            let mut subs = vec![];
+            for (i, b) in path.iter().enumerate() {
+                let Some(b) = at.block(*b) else { break };
+                if let BKind::Subsystem { inner, .. } = &b.kind {
+                    if i + 1 < path.len() {
+                        subs.push(b.name.clone());
+                        at = inner;
+                        continue;
+                    }
+                }
+                return if subs.is_empty() { b.name.clone() } else { format!("{} (inside {})", b.name, subs.join("/")) };
+            }
+            flat.block(id).map(|b| b.name.clone()).unwrap_or_default()
+        };
+        // Coulomb friction built from blocks (a steep Gain into a Saturation ±1, a smooth sign()) is
+        // left out as a joint's friction is (F144): its slope at rest is no damping the robot has
+        let smooth_sign: Vec<u32> = d.blocks.iter().filter(|b| matches!(b.kind, BKind::Saturation { lo, hi } if lo == -1.0 && hi == 1.0))
+            .filter(|b| d.source_of(&PortRef::new(b.id, "u")).and_then(|r| d.block(r.block))
+                .is_some_and(|g| matches!(g.kind, BKind::Gain { k } if k.abs() >= 10.0)))
+            // (not a limit on the controller's own signal, on its way to the plant: friction follows a speed)
+            .filter(|b| !d.follows_at_once(b.id, u))
+            .map(|b| b.id).collect();
+        let mut notes = vec![];
+        for id in smooth_sign {
+            d.block_mut(id).unwrap().kind = BKind::Gain { k: 0.0 };
+            notes.push(format!("{} is a smooth sign() after a steep Gain: taken as Coulomb friction and left out of the design model", inside(id)));
+        }
+        if let Some(b) = d.blocks.iter().find(|b| matches!(b.kind, BKind::Relay { .. } | BKind::Mpc(_) | BKind::StateMpc(_) | BKind::JuliaFcn { .. })
+                                                   || b.kind.btype().is_arduino()) {
+            return Err(format!("{} ({}) has no linear model, so there is no plant to design on: take it out, or put linear blocks \
+                                in its place, while you design", inside(b.id), b.btype_label()));
+        }
+        // the outputs as Scope signals
+        let mut names = vec![];
+        for chunk in outputs.chunks(8) {
+            let sc = d.add(BKind::Scope { n: chunk.len() as u8 }, [0.0, 0.0]);
+            for (i, p) in chunk.iter().enumerate() {
+                d.wires.push(Wire::new(p.clone(), PortRef::new(sc, &format!("in{}", i + 1))));
+                names.push(d.signal_name(p));
+            }
+        }
+        let lin = d.linear_loop("design", u, &names)
+            .map_err(|e| format!("the model cannot be linearised: {}", self.paths_for_copies(flat, origin, e.replace(": only the measured points", ""))))?;
+        if let Some(n) = lin.not_at_rest() {
+            notes.push(format!("the plant is not at rest at its initial-position-zero state ({n}); the design uses the linearisation there"));
+        }
+        notes.extend(lin.left_out.iter().map(|n| self.paths_for_copies(flat, origin, n.clone())));
+        // each state by the name the user knows
+        let leaves = self.port_leaves();
+        let states = lin.state_names.iter().enumerate().map(|(i, n)| {
+            let joint = n.strip_suffix("_dot").unwrap_or(n);
+            let block = d.blocks.iter().find(|b| b.name == joint.split('[').next().unwrap_or(joint));
+            let Some(b) = block else { return n.clone() };
+            if i >= lin.n_mech {
+                return inside(b.id);
+            }
+            let port = match (&b.kind, n.ends_with("_dot")) {
+                (BKind::Revolute(_), false) => "q",
+                (BKind::Revolute(_), true) => "w",
+                (BKind::Prismatic(_), false) => "p",
+                (BKind::Prismatic(_), true) => "v",
+                _ => return n.clone(),
+            };
+            let path = origin.get(&b.id);
+            if let Some((_, _, name)) = leaves.iter().find(|(p, q, _)| Some(p) == path && q == port) {
+                return name.clone();
+            }
+            match path {
+                Some(p) if p.len() > 1 => {
+                    let full = inside(b.id);
+                    let (own, rest) = full.split_once(' ').unwrap_or((full.as_str(), ""));
+                    format!("{own}.{port} {rest}")
+                }
+                _ => format!("{}.{port}", b.name),
+            }
+        }).collect();
+        Ok(OpenLoop { lin, states, notes })
+    }
+
+    /// LQR on [`open_loop`](Self::open_loop): the wired signals are the state (A' = C A C⁻¹, B' = C B).
+    #[allow(clippy::too_many_arguments)]
+    fn lqr_general(&self, level: &Diagram, flat: &Diagram, origin: &HashMap<u32, Vec<u32>>, ctrl: u32, fid: u32, q: &[f64], r: f64,
+                   track: Option<usize>, shown: &[String]) -> Result<LqrDesign, String> {
+        use crate::linalg::{self, Mat};
+        let cname = level.block(ctrl).map(|b| b.name.clone()).unwrap_or_default();
+        let m = q.len();
+        let mut srcs: Vec<PortRef> = vec![];
+        for i in 0..m {
+            let port = PortRef::new(ctrl, &format!("x{}", i + 1));
+            if level.source_of(&port).is_none() {
+                return Err(format!("x{} is not connected: wire a plant state (a position or a speed) to it", i + 1));
+            }
+            let src = flat.source_of(&PortRef::new(fid, &port.port)).cloned().ok_or_else(|| format!(
+                "x{} gets no signal from outside the subsystem: wire the subsystem's port {} there", i + 1, shown[i]))?;
+            if let Some(j) = srcs.iter().position(|s| *s == src) {
+                return Err(format!("x{} and x{} both get {}", j + 1, i + 1, shown[i]));
+            }
+            srcs.push(src);
+        }
+        let op = self.open_loop(flat, origin, fid, &cname, &srcs)?;
+        let (a, b, c) = (&op.lin.a, &op.lin.b, &op.lin.c);
+        let n = a.nrows();
+        if let Some(i) = (0..m).find(|&i| op.lin.d[i].abs() > 1e-9) {
+            return Err(format!("x{} ({}) follows {cname}'s output at once, with no dynamics between: it is not a state of the plant. \
+                                Wire a position or a speed of the plant to it", i + 1, shown[i]));
+        }
+        if let Some(i) = (0..m).find(|&i| (0..n).all(|j| c[(i, j)] == 0.0)) {
+            return Err(format!("x{} gets {}, which {cname}'s output does not change: wire a plant state (a position or a speed) to it",
+                               i + 1, shown[i]));
+        }
+        // the states no x input sees, by name
+        let unseen: Vec<String> = (0..n).filter(|&j| (0..m).all(|i| c[(i, j)].abs() < 1e-9)).map(|j| op.states[j].clone()).collect();
+        let missing = || if unseen.is_empty() {
+            format!("the plant has {n} states and the x inputs do not give them one by one: wire each position and speed of the plant \
+                     to an x input of its own (the States slider adds inputs)")
+        } else {
+            format!("the plant has {n} states and the block gets {m}: also wire {} (add x inputs with the States slider)", unseen.join(", "))
+        };
+        if m > n {
+            return Err(format!("the plant has only {n} states and the block has {m} x inputs: set the States slider to {n}"));
+        }
+        let mut notes = op.notes.clone();
+        // fewer inputs than states: only when the rest are much faster modes, which settle at once
+        let (ar, br, cr) = if m == n {
+            (a.clone(), b.clone(), c.clone())
+        } else {
+            let (ar, br, cr, w) = slow_part(a, b, c, m).ok_or_else(&missing)?;
+            notes.push(format!("{} of the plant's {n} states are not wired{}: they belong to a fast mode (|λ| ≥ {} rad/s, stable), which the \
+                                design takes as settled at once", n - m,
+                               if unseen.is_empty() { String::new() } else { format!(" ({})", unseen.join(", ")) }, crate::core::fmt(w)));
+            (ar, br, cr)
+        };
+        let sv = cr.clone().svd(false, false).singular_values;
+        if !(sv.min() > 1e-9 * sv.max()) {
+            return Err(if m < n { missing() } else {
+                format!("x1 … x{m} are not {m} independent states (one of them follows from the others): wire each position and speed once")
+            });
+        }
+        let ci = cr.clone().try_inverse().ok_or_else(&missing)?;
+        let ax = &cr * &ar * &ci;
+        let bx: Mat = &cr * &br;
+        if bx.amax() == 0.0 {
+            return Err(format!("{cname}'s output does not move the wired states: check that y reaches the plant's input"));
+        }
+        let qm = Mat::from_diagonal(&nalgebra::DVector::from_column_slice(q));
+        let rm = Mat::from_element(1, 1, r);
+        let p = linalg::care(&ax, &bx, &qm, &rm).ok_or(
+            "no stabilising LQR solution: the plant cannot be stabilised from this input, or a weight of 0 hides an unstable state")?;
+        let kk = (bx.transpose() * &p) / r;
+        // the loop on the whole linear model, the fast modes included
+        let acl = a - b * (&kk * c);
+        let poles = linalg::eig(&acl);
+        let tol = crate::core::marginal_tol(&poles);
+        if m < n && poles.iter().any(|p| p.re > tol) {
+            return Err(format!("this K does not hold the whole plant: the states left out matter. {}", missing()));
+        }
+        let nbar = track.and_then(|t| {
+            let inv = acl.clone().try_inverse()?;
+            let g: f64 = (c.row(t) * &inv * b)[(0, 0)];
+            (g.abs() > 1e-12).then(|| -1.0 / g)
+        });
+        Ok(LqrDesign {
+            k: kk.iter().copied().collect(),
+            nbar,
+            poles,
+            open_poles: linalg::eig(a),
+            states: shown.to_vec(),
+            input: level.driven_name(ctrl).unwrap_or_else(|| format!("{cname}'s output")),
+            note: (!notes.is_empty()).then(|| notes.join(". ")),
+        })
+    }
+}
+
+/// What [`Diagram::open_loop`] gives: the linear model, its states' names and the remarks.
+struct OpenLoop {
+    lin: LoopLinear,
+    states: Vec<String>,
+    notes: Vec<String>,
+}
+
+impl OpenLoop {
+    fn note(&self) -> Option<String> {
+        (!self.notes.is_empty()).then(|| self.notes.join(". "))
+    }
+}
+
+/// The model of A, B, C without its n − m fastest modes, each at rest (singular perturbation), with
+/// the smallest |λ| left out. None unless those modes are stable and at least 10 times faster than
+/// the rest (a motor's gear resonance), and the kept m states are a whole set of modes.
+fn slow_part(a: &crate::linalg::Mat, b: &crate::linalg::Mat, c: &crate::linalg::Mat, m: usize)
+             -> Option<(crate::linalg::Mat, crate::linalg::Mat, crate::linalg::Mat, f64)> {
+    use crate::linalg::Mat;
+    let n = a.nrows();
+    let mut ev = crate::linalg::eig(a);
+    ev.sort_by(|x, y| x.norm().total_cmp(&y.norm()));
+    let (slow, fast) = ev.split_at(m);
+    let wf = fast.first()?.norm();
+    let ws = slow.last()?.norm();
+    if !(wf >= 10.0 * ws) || fast.iter().any(|l| !(l.re < 0.0)) {
+        return None;
+    }
+    let k = n - m;
+    // the fast modes' subspace of a matrix, by orthogonal iteration (each step gains a factor ≥ 10)
+    let dominant = |x: &Mat| -> Mat {
+        let mut v = Mat::from_fn(n, k, |i, j| 1.0 / (1.0 + (i * 7 + j * 3) as f64 % 11.0) + if i == j { 1.0 } else { 0.0 });
+        for _ in 0..60 {
+            v = (x * v).qr().q();
+        }
+        v
+    };
+    // the orthogonal complement: the other modes' subspace on the other side
+    let complement = |v: &Mat| -> Mat {
+        let p = Mat::identity(n, n) - v * v.transpose();
+        let svd = p.svd(true, false);
+        let u = svd.u.unwrap();
+        let mut idx: Vec<usize> = (0..n).collect();
+        idx.sort_by(|&i, &j| svd.singular_values[j].total_cmp(&svd.singular_values[i]));
+        Mat::from_fn(n, m, |i, j| u[(i, idx[j])])
+    };
+    let (vf, wfast) = (dominant(a), dominant(&a.transpose()));
+    let vs = complement(&wfast);
+    let t = Mat::from_fn(n, n, |i, j| if j < m { vs[(i, j)] } else { vf[(i, j - m)] });
+    let ti = t.clone().try_inverse()?;
+    let asys = &ti * a * &t;
+    let ar = asys.view((0, 0), (m, m)).into_owned();
+    let br = (&ti * b).rows(0, m).into_owned();
+    Some((ar, br, c * vs, wf))
+}
+
+/// The MPC model's coefficients from a transfer function: den monic, finite-difference noise dropped.
+fn mpc_tf(num: &[f64], den: &[f64], input: String, output: String, note: Option<String>) -> Result<MpcModel, String> {
+    if den.is_empty() || den[0] == 0.0 {
+        return Err("the linearised model has no dynamics".into());
+    }
+    let d0 = den[0];
+    let scale = num.iter().chain(den.iter()).map(|v| (v / d0).abs()).fold(0.0, f64::max);
+    let clean = |v: &[f64]| -> Vec<f64> {
+        let w: Vec<f64> = v.iter().map(|x| { let y = x / d0; if y.abs() < 1e-9 * scale { 0.0 } else { sig6(y) } }).collect();
+        let first = w.iter().position(|x| *x != 0.0).unwrap_or(w.len().saturating_sub(1));
+        w[first..].to_vec()
+    };
+    let (num, den) = (clean(num), clean(den));
+    if num.iter().all(|v| *v == 0.0) {
+        return Err(format!("{output} does not respond to {input} in the linearised model"));
+    }
+    Ok(MpcModel { num, den, input, output, note })
 }
 
 // =====================================================================================

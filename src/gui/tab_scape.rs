@@ -245,6 +245,8 @@ pub struct ScapeTab {
     /// height of the docked Scopes as a fraction of the space below the toolbar (setting
     /// "scopes_height"; user note 2026-12-14: the docked plots should be adjustable)
     scopes_frac: f32,
+    /// signals switched off in the legend above a Scope plot: (Scope block, legend entry)
+    scope_hidden: std::collections::HashSet<(u32, String)>,
     /// the fraction before ⬒ Maximise, to go back to
     scopes_frac_prev: Option<f32>,
     /// the 3-D preview floats in its own window (setting "view3d_float"; otherwise in the side panel)
@@ -259,6 +261,8 @@ pub struct ScapeTab {
     scope_focus: Option<String>,
     /// the test hook MUJOCO_LAB_SCOPE_WIN_SHOT's frame counter
     scope_win_frames: u32,
+    /// ▶ Run was pressed for this model: its Scopes' own windows stay, with or without a result
+    split_run: bool,
     /// a Julia run is streaming into the Scopes: for each (scope, trace) where its samples come from
     julia: Option<Vec<(usize, usize, JlSrc)>>,
     /// where the sinks of a Julia run (its `out.sinks`) get their samples; None: no such run, or its
@@ -627,6 +631,7 @@ impl ScapeTab {
             scopes_frac: std::env::var("MUJOCO_LAB_SCOPES_HEIGHT").ok().and_then(|v| v.parse::<f64>().ok())
                 .or_else(|| super::read_settings().get("scopes_height").and_then(|v| v.as_f64()))
                 .map_or(SCOPES_FRAC_DEFAULT, |f| (f as f32).clamp(SCOPES_FRAC_MIN, SCOPES_FRAC_MAX)),
+            scope_hidden: Default::default(),
             scopes_frac_prev: None,
             // MUJOCO_LAB_VIEW_FLOAT=1: floating (test hook)
             view_float: std::env::var_os("MUJOCO_LAB_VIEW_FLOAT").is_some()
@@ -637,6 +642,7 @@ impl ScapeTab {
             scope_closed: HashSet::new(),
             scope_focus: None,
             scope_win_frames: 0,
+            split_run: false,
             julia: None,
             julia_sinks: None,
             ws_wait: None,
@@ -1037,24 +1043,35 @@ impl ScapeTab {
                     .on_hover_text("Linearise the model (as the Linearisation page) in the order of the wired states and solve the \
                                     continuous Riccati equation for K = lqr(A, B, Q, R)").clicked() {
                     self.lqr = if open { None } else {
-                        let inputs = self.diagram.state_inputs(id);
-                        // N follows the first wired position (a name ending .p or .q)
-                        let track = inputs.iter().position(|s| s.as_deref().is_some_and(|s| s.ends_with(".p") || s.ends_with(".q")));
+                        // N follows the first wired position
+                        let track = self.diagram.position_input_at(&self.path, id);
                         Some(LqrUi { block: id, q: vec![1.0; n], r: 1.0, track, result: None, scroll: false })
                     };
                 }
-                let inputs = self.diagram.state_inputs(id);
+                let inputs = self.diagram.at_path(&self.path).map(|d| d.state_inputs(id)).unwrap_or_default();
                 let Some(l) = self.lqr.as_mut().filter(|l| l.block == id) else { return false };
                 if l.q.len() != n {
                     l.q.resize(n, 1.0);
                     l.result = None;
                 }
                 let name = |i: usize| inputs.get(i).cloned().flatten().unwrap_or_else(|| "not connected".into());
+                // long names ("RotaryPendulum.ArmAngle") widened the grid past the panel, which then
+                // lost its left edge: the rows show short names, cut to fit, with the full one on hover
+                let short = super::common::short_names(&(0..n).map(name).collect::<Vec<_>>());
                 egui::Frame::group(ui.style()).show(ui, |ui| {
+                    // the number boxes' column, and the space between the columns
+                    let label_w = (ui.available_width() - 90.0).max(80.0);
+                    let row = |ui: &mut Ui, text: String, full: String| {
+                        let cut = fit_text(ui, &text, label_w);
+                        let r = ui.label(&cut);
+                        if cut != full {
+                            r.on_hover_text(full);
+                        }
+                    };
                     ui.label(RichText::new("Weights: J = ∫ (Σ qᵢ·xᵢ² + R·u²) dt").small());
                     egui::Grid::new(("lqr_w", id)).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                         for i in 0..n {
-                            ui.label(format!("q{}  (x{} = {})", i + 1, i + 1, name(i)));
+                            row(ui, format!("q{}  (x{} = {})", i + 1, i + 1, short[i]), format!("q{}  (x{} = {})", i + 1, i + 1, name(i)));
                             if ui.add(super::common::exact_num(egui::DragValue::new(&mut l.q[i]).speed(0.1).range(0.0..=1e9).max_decimals(4))).changed() {
                                 l.result = None;
                             }
@@ -1065,18 +1082,23 @@ impl ScapeTab {
                             l.result = None;
                         }
                         ui.end_row();
-                        ui.label("N makes follow r");
-                        let cur = l.track.map(|i| format!("x{} = {}", i + 1, name(i))).unwrap_or_else(|| "(keep N)".into());
-                        egui::ComboBox::from_id_salt(("lqr_t", id)).selected_text(cur).show_ui(ui, |ui| {
+                    });
+                    // on a row of its own, as wide as the panel
+                    ui.label("N makes follow r");
+                    let w = ui.available_width() - 8.0;
+                    let cur = l.track.map(|i| format!("x{} = {}", i + 1, short[i])).unwrap_or_else(|| "(keep N)".into());
+                    let shown = egui::ComboBox::from_id_salt(("lqr_t", id)).width(w.min(230.0)).wrap_mode(egui::TextWrapMode::Truncate)
+                        .selected_text(cur).show_ui(ui, |ui| {
                             if ui.selectable_value(&mut l.track, None, "(keep N)").changed() { l.result = None; }
                             for i in 0..n {
                                 if ui.selectable_value(&mut l.track, Some(i), format!("x{} = {}", i + 1, name(i))).changed() { l.result = None; }
                             }
                         });
-                        ui.end_row();
-                    });
+                    if let Some(i) = l.track {
+                        shown.response.on_hover_text(format!("x{} = {}", i + 1, name(i)));
+                    }
                     if ui.button("Design").clicked() {
-                        l.result = Some(self.diagram.lqr_design(id, &l.q, l.r, l.track));
+                        l.result = Some(self.diagram.lqr_design_at(&self.path, id, &l.q, l.r, l.track));
                         l.scroll = true;
                     }
                     match &l.result {
@@ -1110,7 +1132,7 @@ impl ScapeTab {
             BKind::Mpc(m) => {
                 if ui.button("⚙ Model from linearisation")
                     .on_hover_text("Set the model G(s) to the linearised plant: from the input the MPC drives to the signal wired to mo").clicked() {
-                    self.design_msg = Some(match self.diagram.mpc_model(id) {
+                    self.design_msg = Some(match self.diagram.mpc_model_at(&self.path, id) {
                         Ok(mm) => {
                             m.num = mm.num.clone();
                             m.den = mm.den.clone();
@@ -1798,11 +1820,16 @@ impl ScapeTab {
             ui.label(RichText::new("This mask has no parameters yet: 🎭 Edit mask… promotes block fields to it.").small().weak());
             return false;
         }
+        // a long prompt ("Motor_Armature resistance of the winding") is cut to leave the number its room
+        let label_w = (ui.available_width() - 120.0).max(90.0);
         egui::Grid::new(id_salt).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             for p in m.params.iter_mut() {
                 let label = if p.prompt.is_empty() { p.name.clone() } else { p.prompt.clone() };
                 let targets = p.targets.iter().map(|t| format!("{}.{}", t.block, t.field)).collect::<Vec<_>>().join(", ");
-                ui.label(label).on_hover_text(format!("Parameter {}; sets {}", p.name, if targets.is_empty() { "nothing yet".into() } else { targets }));
+                let sets = format!("Parameter {}; sets {}", p.name, if targets.is_empty() { "nothing yet".into() } else { targets });
+                let cut = fit_text(ui, &label, label_w);
+                let tip = if cut == label { sets } else { format!("{label}\n{sets}") };
+                ui.label(cut).on_hover_text(tip);
                 let unit = if p.unit.is_empty() { String::new() } else { format!(" {}", p.unit) };
                 let sp = (p.value.abs() * 0.01).max(0.001);
                 changed |= ui.add(super::common::exact_num(egui::DragValue::new(&mut p.value).speed(sp).max_decimals(6).suffix(unit))).changed();
@@ -2821,12 +2848,30 @@ impl ScapeTab {
 
     /// Whether the Scopes are in windows of their own now (before a run there is nothing to separate).
     pub fn scopes_are_split(&self) -> bool {
-        self.scopes_float && self.scopes_split && self.out.as_ref().is_some_and(|o| !o.scopes.is_empty())
+        self.scopes_float && self.scopes_split && !self.window_scopes().is_empty()
+    }
+
+    /// The Scopes that have a window of their own (open or closed): those of the result that are still in
+    /// the model; while a run has no result (▶ Run until it arrives, or it failed) those of the model, so
+    /// that no window closes and opens again at another place.
+    fn window_scopes(&self) -> Vec<String> {
+        if self.out.is_none() && !self.split_run {
+            return vec![];
+        }
+        let nested = self.diagram.needs_flatten();
+        let flat = nested.then(|| self.diagram.flatten().0);
+        let scopes = flat.as_ref().unwrap_or(&self.diagram).blocks.iter().filter(|b| b.kind.btype() == BType::Scope);
+        match &self.out {
+            // (without subsystems a block keeps its id: renamed since the run, it keeps the window until the next)
+            Some(o) => o.scopes.iter().filter(|s| scopes.clone().any(|b| b.name == s.name || !nested && b.id == s.block))
+                .map(|s| s.name.clone()).collect(),
+            None => scopes.map(|b| b.name.clone()).collect(),
+        }
     }
 
     /// The names of the Scopes whose own windows are open.
     fn split_shown(&self) -> Vec<String> {
-        self.out.iter().flat_map(|o| &o.scopes).map(|s| s.name.clone()).filter(|n| !self.scope_closed.contains(n)).collect()
+        self.window_scopes().into_iter().filter(|n| !self.scope_closed.contains(n)).collect()
     }
 
     /// Open every Scope's own window again (Scopes in the program row).
@@ -2839,7 +2884,7 @@ impl ScapeTab {
     fn open_scope(&mut self, name: &str) {
         if self.scopes_are_split() {
             if !self.show_scopes {
-                self.scope_closed = self.out.iter().flat_map(|o| &o.scopes).map(|s| s.name.clone()).collect();
+                self.scope_closed = self.window_scopes().into_iter().collect();
             }
             self.scope_closed.remove(name);
             self.scope_focus = Some(name.to_string());
@@ -2972,6 +3017,7 @@ impl ScapeTab {
         self.prev_runs.clear();
         // another model's Scope of the same name opens as usual
         self.scope_closed.clear();
+        self.split_run = false;
     }
 
     fn doc_ctx(&self) -> DocCtx {
@@ -2982,6 +3028,8 @@ impl ScapeTab {
     /// Replace the diagram by another model's. The caller sets its name and file after this.
     fn load(&mut self, d: Diagram) {
         self.drop_run();
+        // the Save to Library window was for a block of the model that goes (ids start at 1 in every model)
+        self.tools.save = None;
         self.history.commit(&self.diagram);
         // an undo can come back to this model: with its own name and file, so that Ctrl+S never
         // writes it over the next one's file
@@ -3311,7 +3359,8 @@ impl ScapeTab {
         match self.diagram.physics(&name) {
             Ok(ph) => {
                 self.issues = sig;
-                self.issues.extend(ph.warnings.iter().cloned());
+                // (a subsystem's open port can feed signal blocks and the mechanics: once)
+                self.issues.extend(ph.warnings.iter().filter(|w| !self.issues.iter().any(|i| i.msg == w.msg)).cloned().collect::<Vec<_>>());
                 self.loops = if self.diagram.needs_flatten() { vec![] } else {
                     ph.loops.iter().filter_map(|id| self.diagram.block(*id)).map(|b| b.name.clone()).collect()
                 };
@@ -3366,6 +3415,7 @@ impl ScapeTab {
     /// "Keep previous runs" is on: then the last run is kept, drawn thinner) and the 3-D view goes back to
     /// the start.
     fn run(&mut self, ctx: &egui::Context) {
+        self.split_run = true;
         // N2: Julia Function blocks run in Julia: the app runs the model in Julia Editor, the diagram follows
         if self.has_julia_fcn() {
             if self.dirty {
@@ -3731,6 +3781,7 @@ impl ScapeTab {
         if to == from {
             return;
         }
+        self.tools.save = None;
         self.docs.insert(from, self.doc_ctx());
         let Some(c) = self.docs.remove(&to) else { return };
         self.drop_run();
@@ -3937,6 +3988,31 @@ impl ScapeTab {
     // drawing
     // ------------------------------------------------------------------------------
 
+    /// The labels inside a State Feedback block of screen rectangle `r`: for each wired x input
+    /// "x1 ArmAngle", the signal's short name cut to the room beside the block's "y". None when
+    /// no x is wired, or the block is too small or the zoom too low to read them: then the ports
+    /// show x1 … xn only. They used to be written outside the block, across the wires.
+    fn state_labels(&self, painter: &egui::Painter, r: Rect, b: &Block, z: f32) -> Option<Vec<(String, String)>> {
+        let zc = z * b.content_scale();
+        let size = font_px(10.0 * zc);
+        let rows = b.kind.ports().iter().filter(|p| p.kind == PortKind::In).count();
+        if z <= 0.55 || size < 7.0 || r.height() / ((rows + 1) as f32) < size * 1.15 {
+            return None;
+        }
+        let wired: Vec<(String, String)> = b.kind.ports().into_iter().filter(|p| p.name.starts_with('x'))
+            .filter_map(|p| self.cur().source_of(&PortRef::new(b.id, &p.name)).map(|src| (p.name, self.cur().signal_name(src))))
+            .collect();
+        let short = super::common::short_names(&wired.iter().map(|w| w.1.clone()).collect::<Vec<_>>());
+        let width = |t: &str| painter.layout_no_wrap(t.to_string(), FontId::proportional(size), pal().ink).size().x;
+        let room = r.width() - 7.0 * z - width("y") - 12.0 * z;
+        let labels: Vec<(String, String)> = wired.into_iter().zip(short).filter_map(|((port, _), name)| {
+            let text = super::common::elide(&format!("{port} {name}"), room, width);
+            // at least a few letters of the name, else just the port's own
+            (text.chars().count() >= port.chars().count() + 4 || text.ends_with(&name)).then_some((port, text))
+        }).collect();
+        (!labels.is_empty()).then_some(labels)
+    }
+
     fn draw(&self, painter: &egui::Painter, rect: Rect, hover_port: Option<&PortRef>, hover_block: Option<u32>) {
         let z = self.zoom;
         painter.rect_filled(rect, 0.0, pal().canvas);
@@ -4068,7 +4144,7 @@ impl ScapeTab {
                 // the same while the value changes
                 let v = self.sink_shown(b.id).unwrap_or_else(|| "0".into());
                 display_box(painter, r.shrink(5.0 * z), z, &v, *digits as usize + 3);
-            } else {
+            } else if t != BType::StateFeedback || self.state_labels(painter, r, b, z).is_none() {
                 glyph(painter, &b.kind, r.shrink(if masked { 6.0 } else { 14.0 } * zc), zc, b.flip);
             }
             // name under the block
@@ -4082,6 +4158,12 @@ impl ScapeTab {
                 }
             }
             // ports
+            let states = if t == BType::StateFeedback { self.state_labels(painter, r, b, z) } else { None };
+            // K·x in the r row, small, clear of the states' names
+            if let (Some(_), Some((p, s))) = (&states, self.ports_at(rect, b).first()) {
+                let (x, align) = if p.right { (r.left() + 6.0 * z, Align2::LEFT_CENTER) } else { (r.right() - 6.0 * z, Align2::RIGHT_CENTER) };
+                painter.text(pos2(x, s.y), align, "−K·x", FontId::proportional(font_px((11.0 * zc).max(7.0))), pal().ink);
+            }
             for (p, s) in self.ports_at(rect, b) {
                 let hov = hover_port.is_some_and(|h| h.block == b.id && h.port == p.name);
                 let k = (4.5 * z).max(3.0) * if hov { 1.5 } else { 1.0 };
@@ -4127,14 +4209,12 @@ impl ScapeTab {
                         (PortKind::Elec, _) => "",
                         _ => p.name.as_str(),
                     };
-                    painter.text(s + vec2(off, 0.0), ax, label, FontId::proportional(font_px(10.0 * zc)), pal().muted);
-                }
-                // State Feedback: the signal wired to each x input, above its wire (the order is K's order)
-                if t == BType::StateFeedback && p.kind == PortKind::In && p.name.starts_with('x') && z > 0.45 {
-                    if let Some(src) = self.cur().source_of(&PortRef::new(b.id, &p.name)) {
-                        painter.text(s + vec2(-5.0 * z, -2.0 * z), Align2::RIGHT_BOTTOM, self.cur().signal_name(src),
-                                     FontId::proportional(font_px(9.5 * z)), pal().heading);
-                    }
+                    // State Feedback: beside each x input, the signal wired to it (the order is K's order)
+                    let named = states.as_ref().and_then(|l| l.iter().find(|x| x.0 == p.name));
+                    match named {
+                        Some((_, text)) => painter.text(s + vec2(off, 0.0), ax, text, FontId::proportional(font_px(10.0 * zc)), pal().heading),
+                        None => painter.text(s + vec2(off, 0.0), ax, label, FontId::proportional(font_px(10.0 * zc)), pal().muted),
+                    };
                 }
             }
         }
@@ -5884,57 +5964,99 @@ impl ScapeTab {
         }
     }
 
-    /// The runs and export controls at the right of the Scopes' first row (right to left).
-    fn scopes_runs_group(&mut self, ui: &mut Ui) {
-            let csv = self.out.as_ref().map(scape::scope_csv).unwrap_or_default();
-            if ui.add_enabled(!csv.is_empty(), egui::Button::new("💾 Export CSV…"))
-                .on_hover_text("Save this run's Scope signals: t, then each Scope's signals in port order").clicked() {
-                let name = format!("{}_scopes.csv", self.model_name());
-                let meta = self.out.as_ref().map(|o| scape::scope_meta(o, self.model_name(), self.ran.as_ref(), Some(&self.cur_label)));
-                if let Some(m) = export_csv(&name, meta.as_ref(), &csv) {
-                    self.msg = Some((!m.starts_with("Could not"), m));
-                }
-            }
-            // F194: every kept run in one file, with a `run` column
-            if !self.prev_runs.is_empty() && !csv.is_empty()
-                && ui.button("💾 Export all runs…")
-                    .on_hover_text("Save the kept runs and this one in one CSV: a 'run' column with each run's label, then t \
-                                    and the Scope signals; the header lists each run's diagram SHA-1").clicked() {
-                let text = self.all_runs_csv();
-                if let Some(m) = super::common::save_text(&format!("{}_runs.csv", self.model_name()), &text) {
-                    self.msg = Some((!m.starts_with("Could not"), m));
-                }
-            }
-            if ui.small_button("Clear").on_hover_text("Forget the earlier runs").clicked() {
-                self.prev_runs.clear();
-            }
-            // show or hide each kept run, as the Simulation Data Inspector's run list (audit 2026-12-11 #8)
-            if !self.prev_runs.is_empty() {
-                let shown = self.prev_runs.iter().filter(|p| !p.hidden).count();
-                ui.menu_button(format!("Runs ({shown}/{}) ▾", self.prev_runs.len()), |ui| {
-                    ui.label(RichText::new("Earlier runs on the plots").strong());
-                    for pr in self.prev_runs.iter_mut() {
-                        let mut on = !pr.hidden;
-                        if ui.checkbox(&mut on, &pr.label).changed() {
-                            pr.hidden = !on;
-                        }
+    /// The Scopes' less used commands, under "⋯ More" at the end of the toolbar.
+    fn scopes_more_menu(&mut self, ui: &mut Ui) {
+        if ui.checkbox(&mut self.keep_runs, "Keep previous runs")
+            .on_hover_text("Each ▶ Run keeps the runs before it (up to 8), drawn pale and dotted, to compare (e.g. two gains)").changed() && !self.keep_runs {
+            self.prev_runs.clear();
+        }
+        // show or hide each kept run, as the Simulation Data Inspector's run list (audit 2026-12-11 #8)
+        if !self.prev_runs.is_empty() {
+            let shown = self.prev_runs.iter().filter(|p| !p.hidden).count();
+            ui.menu_button(format!("Runs ({shown}/{}) ▾", self.prev_runs.len()), |ui| {
+                ui.label(RichText::new("Earlier runs on the plots").strong());
+                for pr in self.prev_runs.iter_mut() {
+                    let mut on = !pr.hidden;
+                    if ui.checkbox(&mut on, &pr.label).changed() {
+                        pr.hidden = !on;
                     }
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if ui.button("Show all").clicked() {
-                            self.prev_runs.iter_mut().for_each(|p| p.hidden = false);
-                        }
-                        if ui.button("Hide all").clicked() {
-                            self.prev_runs.iter_mut().for_each(|p| p.hidden = true);
-                        }
-                    });
-                    ui.label(RichText::new(format!("The current run ({}) is always shown; hidden runs are still exported.", self.cur_label)).small().weak());
-                }).response.on_hover_text("Show or hide each kept run on the plots");
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Show all").clicked() {
+                        self.prev_runs.iter_mut().for_each(|p| p.hidden = false);
+                    }
+                    if ui.button("Hide all").clicked() {
+                        self.prev_runs.iter_mut().for_each(|p| p.hidden = true);
+                    }
+                });
+                ui.label(RichText::new(format!("The current run ({}) is always shown; hidden runs are still exported.", self.cur_label)).small().weak());
+            }).response.on_hover_text("Show or hide each kept run on the plots");
+        }
+        if ui.button("Clear").on_hover_text("Forget the earlier runs").clicked() {
+            self.prev_runs.clear();
+            ui.close();
+        }
+        ui.separator();
+        let csv = self.out.as_ref().map(scape::scope_csv).unwrap_or_default();
+        if ui.add_enabled(!csv.is_empty(), egui::Button::new("💾 Export CSV…"))
+            .on_hover_text("Save this run's Scope signals: t, then each Scope's signals in port order").clicked() {
+            ui.close();
+            let name = format!("{}_scopes.csv", self.model_name());
+            let meta = self.out.as_ref().map(|o| scape::scope_meta(o, self.model_name(), self.ran.as_ref(), Some(&self.cur_label)));
+            if let Some(m) = export_csv(&name, meta.as_ref(), &csv) {
+                self.msg = Some((!m.starts_with("Could not"), m));
             }
-            if ui.checkbox(&mut self.keep_runs, "Keep previous runs")
-                .on_hover_text("Each ▶ Run keeps the runs before it (up to 8), drawn pale and dotted, to compare (e.g. two gains)").changed() && !self.keep_runs {
-                self.prev_runs.clear();
+        }
+        // F194: every kept run in one file, with a `run` column
+        if !self.prev_runs.is_empty() && !csv.is_empty()
+            && ui.button("💾 Export all runs…")
+                .on_hover_text("Save the kept runs and this one in one CSV: a 'run' column with each run's label, then t \
+                                and the Scope signals; the header lists each run's diagram SHA-1").clicked() {
+            ui.close();
+            let text = self.all_runs_csv();
+            if let Some(m) = super::common::save_text(&format!("{}_runs.csv", self.model_name()), &text) {
+                self.msg = Some((!m.starts_with("Could not"), m));
             }
+        }
+        ui.separator();
+        ui.checkbox(&mut self.scope_auto_y, "Auto-scale y")
+            .on_hover_text("Keep each plot's y axis fitted to the data in the time span shown: zoom in time and y follows");
+        ui.separator();
+        // docking is rare, and as a button it pushed the toolbar to a second row with the cursors on
+        if !self.scopes_are_split() {
+            if self.scopes_float {
+                if ui.button("⇲ Dock").on_hover_text("Dock in KinetusLab: show the Scopes below the canvas instead \
+                                                      (also File ▸ Dock in KinetusLab)").clicked() {
+                    ui.close();
+                    self.set_scopes_float(false);
+                }
+            } else if ui.button("⇱ Float").on_hover_text("Show the Scopes in their own window: move it to another \
+                                                         monitor or next to KinetusLab; open it again with Scopes in \
+                                                         the program row or Windows ▸ Scopes").clicked() {
+                ui.close();
+                self.set_scopes_float(true);
+            }
+        }
+        if !self.scopes_float {
+            // size of the docked Scopes (also: drag the bar above them, double-click it to maximise)
+            ui.separator();
+            let maxed = self.scopes_frac >= SCOPES_FRAC_MAX - 1e-3;
+            if ui.button(if maxed { "⬓ Restore" } else { "⬒ Maximise" })
+                .on_hover_text(if maxed { "Back to the size before (or double-click the bar above the plots)" }
+                               else { "Make the plots as tall as the window allows (or double-click the bar above the plots)" })
+                .clicked() {
+                self.toggle_scopes_max();
+            }
+            if ui.add_enabled(!maxed, egui::Button::new("▲ Larger plots"))
+                .on_hover_text("Larger plots (or drag the bar above the plots)").clicked() {
+                self.set_scopes_frac(self.scopes_frac + 0.1);
+            }
+            if ui.add_enabled(self.scopes_frac > SCOPES_FRAC_MIN + 1e-3, egui::Button::new("▼ Smaller plots"))
+                .on_hover_text("Smaller plots, more room for the diagram").clicked() {
+                self.set_scopes_frac(self.scopes_frac - 0.1);
+            }
+        }
     }
 
     pub fn scopes_ui(&mut self, ui: &mut Ui) {
@@ -5958,49 +6080,7 @@ impl ScapeTab {
                 self.stop();
             }
         }
-        ui.horizontal_wrapped(|ui| {
-            if self.scopes_float { super::common::toolbar_style(ui); }   // docked: compact (narrow panel)
-            let running = self.running();
-            let (fs, bh) = if self.scopes_float { (16.0, 30.0) } else { (14.0, 24.0) };
-            let run = egui::Button::new(RichText::new("▶ Run").strong().size(fs).color(super::theme::on_fill(pal().ok)))
-                .fill(pal().ok).min_size(vec2(70.0, bh));
-            if ui.add(run).on_hover_text("Simulate the model from the start, as ▶ Run in KinetusLab  ·  F5").clicked() {
-                self.run_requested = true;
-                // the request is served by KinetusLab's frame (the root viewport)
-                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-            }
-            let can_stop = running || self.view.is_playing() || self.reveal.is_some();
-            if ui.add_enabled(can_stop, egui::Button::new(RichText::new("■ Stop").strong().size(fs)).min_size(vec2(66.0, bh)))
-                .on_hover_text("Stop the simulation (the result so far is kept)  ·  Esc")
-                .on_disabled_hover_text("Nothing is running").clicked() {
-                self.stop();
-            }
-            ui.separator();
-            let head = only.map_or("📈 Scopes".to_string(), |n| format!("📈 {n}"));
-            ui.label(RichText::new(head).strong().size(15.0).color(pal().heading));
-            // the model and the time span at normal size (audit #8)
-            match self.out.as_ref().and_then(|o| o.t.last()) {
-                Some(t) => ui.label(format!("·  {}  ·  0 – {} s", self.model_name(), crate::core::fmt(*t))),
-                None => ui.label(format!("·  {}", self.model_name())),
-            };
-            if let Some(t) = self.reveal_time() {
-                let sp = self.reveal_speed();
-                let how = if sp == 1.0 { "real time".to_string() } else { format!("{}× real time", crate::core::fmt((sp * 10.0).round() / 10.0)) };
-                ui.label(RichText::new(format!("● t = {t:.1} s ({how})")).strong().color(pal().ok))
-                    .on_hover_text("The Scopes draw the run in step with the 3-D replay of the MuJoCo model; \
-                                    ⏩ 10× and ⏭ Show all are in the row below");
-            }
-            if self.julia_live() {
-                ui.label(RichText::new("● live from Julia").strong().color(pal().ok));
-                ui.ctx().request_repaint();
-            }
-            if self.hw_live {
-                ui.label(RichText::new("● live from the Arduino").strong().color(pal().ok));
-            }
-            // right-aligned when there is room, else on the next line (the docked Scopes are narrow)
-            right_group(ui, 470.0, |ui| self.scopes_runs_group(ui));
-        });
-        self.scope_tools(ui);
+        self.scope_toolbar(ui, only);
         self.scopes(ui, only, f);
         if only.is_none() || only == self.scope_edit.as_deref() {
             self.scope_edit_window(&ui.ctx().clone());
@@ -6120,7 +6200,7 @@ impl ScapeTab {
                 }
                 ui.end_row();
                 ui.label("Legend");
-                const WHERE: [&str; 6] = ["Where the data are fewest", "Top right", "Top left", "Bottom right", "Bottom left", "No legend"];
+                const WHERE: [&str; 6] = ["A free corner, else above", "Top right", "Top left", "Bottom right", "Bottom left", "No legend"];
                 egui::ComboBox::from_id_salt("scope_edit_legend").selected_text(WHERE[st.legend.min(5) as usize]).show_ui(ui, |ui| {
                     for (k, w) in WHERE.iter().enumerate() {
                         ui.selectable_value(&mut st.legend, k as u8, *w);
@@ -6364,12 +6444,32 @@ impl ScapeTab {
         }
     }
 
-    /// The Scopes' zoom tools (as the toolbar of Simulink's Scope): the mouse mode, zoom the time axis
-    /// in and out, fit every plot to its data, and keep y fitted while you zoom in time.
-    fn scope_tools(&mut self, ui: &mut Ui) {
+    /// The Scopes' one toolbar (as Simulink's Scope): run, the mouse mode, zoom, cursors, replay and
+    /// the windows; the rest under "⋯ More". The model's name and time span take what room is left,
+    /// so the bar is one row in a wide window and two in a narrow one. What a run or a replay shows only
+    /// for a while is beside the first Scope's name (`scopes`): here it would move the plots.
+    fn scope_toolbar(&mut self, ui: &mut Ui, only: Option<&str>) {
         ui.horizontal_wrapped(|ui| {
-            if self.scopes_float { super::common::toolbar_style(ui); }
-            ui.label(RichText::new("Mouse:").weak());
+            if self.scopes_float { super::common::toolbar_style(ui); }   // docked: compact (narrow panel)
+            // a little tighter than the other toolbar rows, so that one row holds everything at 1350 px
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().button_padding.x = 6.0;
+            let running = self.running();
+            let (fs, bh) = if self.scopes_float { (16.0, 30.0) } else { (14.0, 24.0) };
+            let run = egui::Button::new(RichText::new("▶ Run").strong().size(fs).color(super::theme::on_fill(pal().ok)))
+                .fill(pal().ok).min_size(vec2(70.0, bh));
+            if ui.add(run).on_hover_text("Simulate the model from the start, as ▶ Run in KinetusLab  ·  F5").clicked() {
+                self.run_requested = true;
+                // the request is served by KinetusLab's frame (the root viewport)
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+            }
+            let can_stop = running || self.view.is_playing() || self.reveal.is_some();
+            if ui.add_enabled(can_stop, egui::Button::new(RichText::new("■ Stop").strong().size(fs)).min_size(vec2(66.0, bh)))
+                .on_hover_text("Stop the simulation (the result so far is kept)  ·  Esc")
+                .on_disabled_hover_text("Nothing is running").clicked() {
+                self.stop();
+            }
+            ui.separator();
             // what a drag on a plot does: one drop-down (it was four buttons)
             let modes = [
                 (ScopeMode::Pan, "✋ Pan", "Drag to move the plots; Ctrl+wheel zooms, right-drag draws a zoom box, double-click fits"),
@@ -6378,13 +6478,12 @@ impl ScapeTab {
                 (ScopeMode::Y, "↕ Zoom y", "Drag up or down on a plot to zoom its y axis"),
             ];
             let cur = modes.iter().find(|m| m.0 == self.scope_mode).map_or("✋ Pan", |m| m.1);
-            egui::ComboBox::from_id_salt("scope_mouse_mode").selected_text(cur).width(110.0)
+            egui::ComboBox::from_id_salt("scope_mouse_mode").selected_text(cur).width(72.0)
                 .show_ui(ui, |ui| {
                     for (m, text, tip) in modes {
                         ui.selectable_value(&mut self.scope_mode, m, text).on_hover_text(tip);
                     }
-                }).response.on_hover_text("What a drag on a plot does: pan, or zoom (a box, time only, or y only)");
-            ui.separator();
+                }).response.on_hover_text("Mouse: what a drag on a plot does: pan, or zoom (a box, time only, or y only)");
             let xr = self.scope_xr;
             let zoom = |f: f64| xr.map(|(a, b)| {
                 let (c, h) = ((a + b) / 2.0, (b - a) / 2.0 * f);
@@ -6402,9 +6501,6 @@ impl ScapeTab {
                 self.scope_set_x = None;
                 self.scope_set_y = None;
             }
-            ui.checkbox(&mut self.scope_auto_y, "Auto-scale y")
-                .on_hover_text("Keep each plot's y axis fitted to the data in the time span shown: zoom in time and y follows");
-            ui.separator();
             let on = self.scope_cursors > 0;
             if ui.selectable_label(on, "📍 Cursors").on_hover_text("Data cursors: a vertical line you drag along time; every plot \
                                     shows each signal's value there, and the table under each Scope lists them").clicked() {
@@ -6422,60 +6518,44 @@ impl ScapeTab {
             }
             // the replay: in step with the 3-D view, at real time or 10× (both together)
             if self.out.is_some() && !self.julia_live() {
-                ui.separator();
                 let fast = self.view.speed() >= REVEAL_SPEED;
                 if ui.selectable_label(fast, format!("⏩ {REVEAL_SPEED}×"))
                     .on_hover_text(format!("Replay the run {REVEAL_SPEED}× faster than real time: the 3-D view and the Scopes \
                                             together (click again for real time)")).clicked() {
                     self.set_replay_speed(if fast { 1.0 } else { REVEAL_SPEED });
                 }
-                if self.reveal.is_some() && ui.button("⏭ Show all").on_hover_text("Draw the whole run now").clicked() {
-                    self.reveal = None;
-                }
             }
-            right_group(ui, if self.scopes_are_split() { 140.0 } else if self.scopes_float { 280.0 } else { 440.0 }, |ui| {
-                if self.scopes_are_split() {
-                    if ui.button("▤ One window").on_hover_text("Show all Scopes together in one Scopes window again").clicked() {
-                        self.set_scopes_split(false);
-                    }
-                    return;
+            ui.separator();
+            if self.scopes_are_split() {
+                if ui.button("▤ One window").on_hover_text("Show all Scopes together in one Scopes window again").clicked() {
+                    self.set_scopes_split(false);
                 }
-                if !self.scopes_float {
-                    // size of the docked Scopes (also: drag the bar above them, double-click it to maximise)
-                    let maxed = self.scopes_frac >= SCOPES_FRAC_MAX - 1e-3;
-                    if ui.button(if maxed { "⬓ Restore" } else { "⬒ Maximise" })
-                        .on_hover_text(if maxed { "Back to the size before (or double-click the bar above the plots)" }
-                                       else { "Make the plots as tall as the window allows (or double-click the bar above the plots)" })
-                        .clicked() {
-                        self.toggle_scopes_max();
-                    }
-                    if ui.add_enabled(self.scopes_frac > SCOPES_FRAC_MIN + 1e-3, egui::Button::new("▼"))
-                        .on_hover_text("Smaller plots, more room for the diagram").clicked() {
-                        self.set_scopes_frac(self.scopes_frac - 0.1);
-                    }
-                    if ui.add_enabled(!maxed, egui::Button::new("▲"))
-                        .on_hover_text("Larger plots (or drag the bar above the plots)").clicked() {
-                        self.set_scopes_frac(self.scopes_frac + 0.1);
-                    }
-                    ui.separator();
-                }
-                if self.scopes_float {
-                    if ui.button("⇲ Dock").on_hover_text("Dock in KinetusLab: show the Scopes below the canvas instead \
-                                                          (also File ▸ Dock in KinetusLab)").clicked() {
-                        self.set_scopes_float(false);
-                    }
-                } else if ui.button("⇱ Float").on_hover_text("Show the Scopes in their own window: move it to another \
-                                                             monitor or next to KinetusLab; open it again with Scopes in \
-                                                             the program row or Windows ▸ Scopes").clicked() {
-                    self.set_scopes_float(true);
-                }
+            } else {
                 let many = !self.scopes_split && self.out.as_ref().is_none_or(|o| o.scopes.len() > 1);
                 if many && ui.button("⧉ Separate windows").on_hover_text("Each Scope in its own window, as in Simulink: put them side by \
                         side or on another monitor. Time, zoom and cursors stay the same in all of them; double-click a Scope block \
                         to open its window").clicked() {
                     self.set_scopes_split(true);
                 }
-            });
+            }
+            ui.menu_button("⋯ More", |ui| self.scopes_more_menu(ui)).response
+                .on_hover_text("Keep previous runs, export CSV, auto-scale y, and more");
+            // what is shown, in the room left: the title, then the model and the time span
+            let about = match self.out.as_ref().and_then(|o| o.t.last()) {
+                Some(t) => format!("{}  ·  0 – {} s", self.model_name(), crate::core::fmt(*t)),
+                None => self.model_name().to_string(),
+            };
+            let head = only.map_or("📈 Scopes".to_string(), |n| format!("📈 {n}"));
+            // a Scope's own window always says which it is
+            if only.is_some() || ui.available_size_before_wrap().x >= 90.0 {
+                // whole on one line: a name that does not fit moves to the next row, not half of it
+                ui.add(egui::Label::new(RichText::new(head).strong().size(15.0).color(pal().heading)).extend()).on_hover_text(about.clone());
+                let room = ui.available_size_before_wrap().x - 8.0;
+                if room >= 90.0 {
+                    let cut = fit_text(ui, &about, room);
+                    ui.label(&cut).on_hover_text(about);
+                }
+            }
         });
     }
 
@@ -6535,11 +6615,15 @@ impl ScapeTab {
         // a Scope's ✎ Edit plot or ⬇ Export clicked; each plot's shown range
         let mut act: Option<(String, &'static str)> = None;
         let mut bounds: HashMap<(String, usize), [f64; 4]> = HashMap::new();
+        // the signals switched off in a legend above a plot
+        let mut hidden = std::mem::take(&mut self.scope_hidden);
         let Some(out) = &self.out else {
             let text = if self.job.is_some() {
                 "Running… the Scopes draw this run as soon as it is simulated."
             } else if self.julia_wait {
                 "Running in Julia Editor… the Scopes follow the run when Julia starts it."
+            } else if only.is_some() {
+                "No result from this run: KinetusLab says why. This Scope fills after the next ▶ Run."
             } else {
                 "Scopes appear here after ▶ Run (F5). Each Scope draws one plot per unit."
             };
@@ -6549,10 +6633,12 @@ impl ScapeTab {
             if self.job.is_some() || self.julia_wait {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
             }
+            self.scope_hidden = hidden;
             return;
         };
         if out.scopes.is_empty() {
             ui.label(RichText::new("The model has no Scope: add one from Sinks and connect signals to it.").weak());
+            self.scope_hidden = hidden;
             return;
         }
         if !self.hw_live && self.ran.as_ref() != Some(&normalized(&self.diagram)) {
@@ -6596,6 +6682,31 @@ impl ScapeTab {
                         }
                         ui.label(RichText::new("The time range as shown; y fitted to the data (or the fixed limits of Edit plot).").small().weak());
                     }).0.on_hover_text("Save this Scope's plot as a figure (PDF, SVG, PNG) or as a Julia script");
+                    // the run's state, once: this row has the room, so nothing moves when it comes or goes
+                    if !std::ptr::eq(s, list[0]) {
+                        return;
+                    }
+                    let state = |ui: &mut Ui, text: &str| ui.add(egui::Label::new(RichText::new(text).strong().color(pal().ok)).extend());
+                    if let Some(t) = upto {
+                        let sp = self.reveal_speed();
+                        let how = if sp == 1.0 { "real time".to_string() } else { format!("{}× real time", crate::core::fmt((sp * 10.0).round() / 10.0)) };
+                        if ui.button("⏭ Show all").on_hover_text("Draw the whole run now").clicked() {
+                            act = Some((s.name.clone(), "all"));
+                        }
+                        let long = format!("● t = {t:.1} s ({how})");
+                        let room = ui.available_size_before_wrap().x - 16.0;
+                        // (as wide as at the end of the run, so that it does not change on the way)
+                        let end = format!("● t = {:.1} s ({how})", out.t.last().copied().unwrap_or(t));
+                        let text = if fit_text(ui, &end, room) == end { long } else { format!("● t = {t:.1} s") };
+                        state(ui, &text).on_hover_text(format!("The Scopes draw the run in step with the 3-D replay of the MuJoCo model ({how})"));
+                    }
+                    if self.julia_live() {
+                        state(ui, "● live from Julia");
+                        ui.ctx().request_repaint();
+                    }
+                    if self.hw_live {
+                        state(ui, "● live from the Arduino");
+                    }
                 });
                 ui.spacing_mut().interact_size.y = row;
                 let is_ref = |i: usize| s.reference.get(i).copied().unwrap_or(false);
@@ -6626,47 +6737,106 @@ impl ScapeTab {
                     let ys: Vec<&[f64]> = g.iter().map(|i| s.traces[*i].2.as_slice()).collect();
                     let ser: Vec<(&[f64], &[f64])> = g.iter()
                         .map(|i| { let v = s.traces[*i].2.as_slice(); (&out.t[..v.len().min(out.t.len())], v) }).collect();
-                    // the y label: as set in Edit plot, else the signal's name and unit when the plot has one
-                    // measured signal, else the unit
-                    let ylab = st.ylabels.get(gi).filter(|l| !l.is_empty()).cloned().unwrap_or_else(|| default_ylabel(s, g, &st));
                     let lim = st.ylim(gi);
-                    // the legend where the data are fewest, or where Edit plot puts it
+                    // the lines: the earlier runs first (under the current one), then the current one
+                    let mut entries: Vec<Entry> = vec![];
+                    // same hue, pale, thin and dotted (F102)
+                    for (i, pr, _) in prev.iter().filter(|(i, _, _)| g.contains(i)) {
+                        let Some(ps) = pr.scopes.iter().find(|x| x.block == s.block) else { continue };
+                        let (name, unit, v) = &ps.traces[*i];
+                        let name = trace_name(&st, name);
+                        let n = v.len().min(pr.t.len());
+                        // the legend shows only a dot: the line style is written in front, and the unit kept
+                        let u = if unit.is_empty() { String::new() } else { format!(" [{unit}]") };
+                        entries.push(Entry { prefix: "··· ", label: format!("{name}{u} ({})", pr.label), colour: colour(*i).gamma_multiply(0.55),
+                                             dash: 3, width: 1.2, t: &pr.t[..n], v: &v[..n] });
+                    }
+                    for i in g.iter().copied() {
+                        let (name, unit, v) = &s.traces[i];
+                        let name = trace_name(&st, name);
+                        let tag = if nprev > 0 && changed[i] { format!(" ({})", self.cur_label) } else { String::new() };
+                        let label = if unit.is_empty() { format!("{name}{tag}") } else { format!("{name} [{unit}]{tag}") };
+                        // in port order, coloured and dashed as trace_look says
+                        let n = v.len().min(shown_n(&out.t));
+                        let (c, dash) = trace_look(s, i, &st, pal());
+                        // the legend shows only a dot: a dashed or dotted line says so in its label
+                        let prefix = match dash { 2 => "- - ", 3 => "··· ", 4 => "-· ", _ => "" };
+                        let w = st.width_of(&s.traces[i].0, if is_ref(i) { 2.0 } else if dash == 2 { 2.2 } else { 1.8 });
+                        entries.push(Entry { prefix, label, colour: c, dash, width: w, t: &out.t[..n], v: &v[..n] });
+                    }
+                    // the legend: where Edit plot puts it, else in a corner that covers no curve, else in a
+                    // row above the plot. Chosen from the whole result, so it does not move while a run is
+                    // drawn or replayed; a live run's data are not all there yet: above from the start.
                     use egui_plot::Corner as C;
+                    let body = egui::TextStyle::Body.resolve(ui.style());
+                    let line_h = ui.text_style_height(&egui::TextStyle::Body);
+                    let width = |ui: &Ui, t: &str| ui.painter().layout_no_wrap(t.to_string(), body.clone(), pal().ink).size().x;
+                    let x_axis = line_h * if last { 2.25 } else { 1.0 };
                     let corner = match st.legend {
-                        1 => C::RightTop,
-                        2 => C::LeftTop,
-                        3 => C::RightBottom,
-                        4 => C::LeftBottom,
-                        // WP56: with data cursors, the legend goes to the side away from them, so it
-                        // never sits under their value flags
-                        _ if ncur > 0 => {
-                            let t_all = ser.iter().filter_map(|(x, _)| x.last().copied()).fold(0.0, f64::max).max(t_end);
-                            let mid = ct.iter().take(ncur).sum::<f64>() / ncur as f64;
-                            let left = mid > 0.5 * t_all;
-                            let half: Vec<(&[f64], &[f64])> = ser.iter().map(|(x, y)| {
-                                let k = x.partition_point(|t| *t < 0.5 * t_all);
-                                if left { (&x[..k], &y[..k.min(y.len())]) } else { (&x[k..], &y[k.min(y.len())..]) }
-                            }).collect();
-                            let top = match emptiest_corner(&half) { C::RightTop | C::LeftTop => true, _ => false };
-                            match (left, top) {
-                                (true, true) => C::LeftTop,
-                                (true, false) => C::LeftBottom,
-                                (false, true) => C::RightTop,
-                                (false, false) => C::RightBottom,
+                        1 => Some(C::RightTop),
+                        2 => Some(C::LeftTop),
+                        3 => Some(C::RightBottom),
+                        4 => Some(C::LeftBottom),
+                        5 => None,
+                        _ if live => None,
+                        _ => {
+                            let all: Vec<(&[f64], &[f64])> = g.iter().map(|i| {
+                                let v = s.traces[*i].2.as_slice();
+                                (&out.t[..v.len().min(out.t.len())], &v[..v.len().min(out.t.len())])
+                            }).chain(prev.iter().filter(|(i, _, _)| g.contains(i)).filter_map(|(i, pr, _)| {
+                                let v = &pr.scopes.iter().find(|x| x.block == s.block)?.traces[*i].2;
+                                let n = v.len().min(pr.t.len());
+                                Some((&pr.t[..n], &v[..n]))
+                            })).collect();
+                            // the legend's size as egui_plot draws it, as shares of the plot
+                            let lw = entries.iter().map(|e| width(ui, &format!("{}{}", e.prefix, e.label))).fold(0.0, f32::max) + 44.0;
+                            let lh = entries.len() as f32 * (line_h + ui.spacing().item_spacing.y) + 16.0;
+                            let (wf, hf) = (lw / (ui.available_width() - 60.0).max(1.0), lh / (h - x_axis).max(1.0));
+                            let free = free_corners(&all, t_end, lim, wf as f64, hf as f64);
+                            if ncur > 0 {
+                                // WP56: with data cursors, the legend goes to the side away from them, so it
+                                // never sits under their value flags
+                                let t_all = ser.iter().filter_map(|(x, _)| x.last().copied()).fold(0.0, f64::max).max(t_end);
+                                let mid = ct.iter().take(ncur).sum::<f64>() / ncur as f64;
+                                let left = mid > 0.5 * t_all;
+                                let on = |c: &C, l: bool| matches!(c, C::LeftTop | C::LeftBottom) == l;
+                                // both sides must have room, or the legend would jump as a cursor is dragged
+                                if free.iter().any(|c| on(c, true)) && free.iter().any(|c| on(c, false)) {
+                                    free.iter().copied().find(|c| on(c, left))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                let best = emptiest_corner(&ser);
+                                free.iter().copied().find(|c| *c == best).or(free.first().copied())
                             }
                         }
-                        _ => emptiest_corner(&ser),
                     };
+                    let top0 = ui.cursor().top();
+                    let mut pointed = None;
+                    if corner.is_none() && st.legend != 5 {
+                        legend_row(ui, s.block, &entries, &mut hidden, &mut pointed);
+                    } else {
+                        // a legend in the plot switches lines itself
+                        hidden.retain(|k| k.0 != s.block);
+                    }
+                    let ph = (h - (ui.cursor().top() - top0)).max(80.0);
+                    // the y label: as set in Edit plot, else the signal's name and unit when the plot has one
+                    // measured signal, else the unit; a name longer than the plot is high is shortened
+                    let ylab = st.ylabels.get(gi).filter(|l| !l.is_empty()).cloned().unwrap_or_else(|| {
+                        let room = ph - x_axis - 4.0;
+                        ylabel_forms(s, g, &st).into_iter().find(|t| width(ui, t) <= room).unwrap_or_default()
+                    });
                     // F268: a legend in a bottom corner stacks upwards, so its entries go in reversed
-                    let bottom = matches!(corner, C::LeftBottom | C::RightBottom);
+                    let bottom = matches!(corner, Some(C::LeftBottom | C::RightBottom));
                     // the time axis starts at 0 (F215) and ends on the labelled stop time (F267); only
                     // the bottom plot of a stack names it
-                    let mut plot = Plot::new(("scape_scope", s.block, gi)).height(h)
+                    let mut plot = Plot::new(("scape_scope", s.block, gi)).height(ph)
                         .link_axis("scape_t", [true, false]).link_cursor("scape_t", [true, false])
                         .axes().x_ticks_hit(&[t_end]).pad_flat(&ys).y_axis_label(ylab).include_x(0.0)
                         .include_x(t_end).set_margin_fraction(egui::vec2(0.0, 0.05)).show_grid(!st.no_grid);
-                    if st.legend != 5 {
-                        plot = plot.legend(plot_legend().position(corner));
+                    if let Some(c) = corner {
+                        plot = plot.legend(plot_legend().position(c));
                     }
                     if last {
                         plot = plot.x_axis_label(if st.xlabel.is_empty() { "t [s]" } else { st.xlabel.as_str() });
@@ -6717,35 +6887,16 @@ impl ScapeTab {
                             }
                         }
                         let mut lines: Vec<Trace> = vec![];
-                        // earlier runs first (under the current one): same hue, pale, thin and dotted (F102)
-                        for (i, pr, _) in prev.iter().filter(|(i, _, _)| g.contains(i)) {
-                            let Some(ps) = pr.scopes.iter().find(|x| x.block == s.block) else { continue };
-                            let (name, unit, v) = &ps.traces[*i];
-                            let name = trace_name(&st, name);
-                            let n = v.len().min(pr.t.len());
-                            // the legend shows only a dot: the line style is written in front, and the unit kept
-                            let u = if unit.is_empty() { String::new() } else { format!(" [{unit}]") };
-                            lines.push(Trace::Line(Line::new(format!("··· {name}{u} ({})", pr.label), pts(&pr.t[..n], &v[..n]))
-                                .color(colour(*i).gamma_multiply(0.55)).width(1.2)
-                                .style(egui_plot::LineStyle::dotted_dense())));
-                        }
-                        for i in g.iter().copied() {
-                            let (name, unit, v) = &s.traces[i];
-                            let name = trace_name(&st, name);
-                            let tag = if nprev > 0 && changed[i] { format!(" ({})", self.cur_label) } else { String::new() };
-                            let label = if unit.is_empty() { format!("{name}{tag}") } else { format!("{name} [{unit}]{tag}") };
-                            // in port order, coloured and dashed as trace_look says
-                            let n = v.len().min(shown_n(&out.t));
-                            let (c, dash) = trace_look(s, i, &st, pal());
-                            // the legend shows only a dot: a dashed or dotted line says so in its label
-                            let label = match dash { 2 => format!("- - {label}"), 3 => format!("··· {label}"), 4 => format!("-· {label}"), _ => label };
-                            let w = st.width_of(&s.traces[i].0, if is_ref(i) { 2.0 } else if dash == 2 { 2.2 } else { 1.8 });
-                            let p = pts(&out.t[..n], &v[..n]);
-                            let line = Line::new(label, p).color(c).width(w);
-                            lines.push(match dash {
+                        for e in &entries {
+                            if hidden.contains(&(s.block, e.label.clone())) {
+                                continue;
+                            }
+                            let line = Line::new(format!("{}{}", e.prefix, e.label), pts(e.t, e.v)).color(e.colour).width(e.width)
+                                .highlight(pointed.as_ref() == Some(&e.label));
+                            lines.push(match e.dash {
                                 2 => Trace::Line(line.style(egui_plot::LineStyle::dashed_loose())),
                                 3 => Trace::Line(line.style(egui_plot::LineStyle::dotted_dense())),
-                                4 => Trace::DashDot(DashDotLine::new(line, &out.t[..n], &v[..n], c, w)),
+                                4 => Trace::DashDot(DashDotLine::new(line, e.t, e.v, e.colour, e.width)),
                                 _ => Trace::Line(line),
                             });
                         }
@@ -6965,12 +7116,14 @@ impl ScapeTab {
         self.scope_box = new_box;
         self.scope_ct = ct;
         self.scope_grab = grab;
+        self.scope_hidden = hidden;
         f.near |= near_any;
         f.bounds.extend(bounds);
         f.xr = f.xr.or(xr);
         f.drawn = true;
         match act {
             Some((name, "edit")) => self.scope_edit = Some(name),
+            Some((_, "all")) => self.reveal = None,
             Some((name, k)) => self.export_scope(&name, k, None),
             None => {}
         }
@@ -7659,8 +7812,19 @@ impl ScapeTab {
                             _ => "electrical terminal",
                         }.to_string(),
                     };
-                    resp.clone().on_hover_text(format!("{} · {what} — drag to connect", self.cur().block(pr.block).map(|b| b.name.as_str()).unwrap_or("")));
+                    // a State Feedback's x input: the full name of the signal it takes
+                    let from = self.cur().block(pr.block).filter(|b| matches!(b.kind, BKind::StateFeedback { .. }) && port.kind == PortKind::In)
+                        .and_then(|_| self.cur().source_of(pr)).map(|src| format!(": {}", self.cur().signal_name(src))).unwrap_or_default();
+                    resp.clone().on_hover_text(format!("{} · {what}{from} — drag to connect",
+                                                       self.cur().block(pr.block).map(|b| b.name.as_str()).unwrap_or("")));
                 }
+            }
+        } else if let Some(b) = hover_block.and_then(|id| self.cur().block(id)).filter(|b| matches!(b.kind, BKind::StateFeedback { .. })) {
+            let states: Vec<String> = b.kind.ports().iter().filter(|p| p.name.starts_with('x')).filter_map(|p| {
+                self.cur().source_of(&PortRef::new(b.id, &p.name)).map(|src| format!("{} = {}", p.name, self.cur().signal_name(src)))
+            }).collect();
+            if self.drag.is_none() && !states.is_empty() {
+                resp.clone().on_hover_text(states.join("\n"));
             }
         }
         // the start help is for an empty canvas only: it goes with the first block (then the model's
@@ -8236,13 +8400,10 @@ fn file_time(p: &std::path::Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-/// Items laid out right to left at the end of a wrapping row when `need` points are left on the
-/// line, else on the next line (narrow windows, the docked Scopes).
-fn right_group(ui: &mut Ui, need: f32, add: impl FnOnce(&mut Ui)) {
-    if ui.available_size_before_wrap().x < need {
-        ui.end_row();
-    }
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
+/// `text` cut with "…" to `max` points of the body font.
+fn fit_text(ui: &Ui, text: &str, max: f32) -> String {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    super::common::elide(text, max, |t| ui.painter().layout_no_wrap(t.to_string(), font.clone(), pal().ink).size().x)
 }
 
 /// Width of the longest word of a Library name at this text size.
@@ -8677,6 +8838,101 @@ fn trace_look(s: &scape::ScopeData, i: usize, st: &scape::ScopeStyle, p: &super:
     (c, dash)
 }
 
+/// A line of a Scope plot and its legend entry. `prefix` says the line style in a legend inside
+/// the plot, which shows only a dot.
+struct Entry<'a> {
+    prefix: &'static str,
+    label: String,
+    colour: Color32,
+    /// as [`trace_look`]: 1 solid, 2 dashed, 3 dotted, 4 dash-dot
+    dash: u8,
+    width: f32,
+    t: &'a [f64],
+    v: &'a [f64],
+}
+
+/// The legend in one row above a plot (wrapped when long), for a plot whose corners all hold data:
+/// a sample of each line and its name. A click hides or shows the line, pointing at it thickens it,
+/// as in egui_plot's own legend.
+fn legend_row(ui: &mut Ui, block: u32, entries: &[Entry], hidden: &mut std::collections::HashSet<(u32, String)>, pointed: &mut Option<String>) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(14.0, 2.0);
+        const SAMPLE: f32 = 26.0;
+        let max = (ui.available_width() - SAMPLE - 12.0).max(60.0);
+        for e in entries {
+            let key = (block, e.label.clone());
+            let off = hidden.contains(&key);
+            let cut = fit_text(ui, &e.label, max);
+            let g = ui.painter().layout_no_wrap(cut, font.clone(), if off { pal().faint } else { pal().ink });
+            let (r, resp) = ui.allocate_exact_size(vec2(SAMPLE + 6.0 + g.size().x, g.size().y.max(20.0)), egui::Sense::click());
+            let ink = if off { pal().faint } else { e.colour };
+            let (a, b) = (pos2(r.left(), r.center().y), pos2(r.left() + SAMPLE, r.center().y));
+            let stroke = Stroke::new(e.width.clamp(1.5, 3.0), ink);
+            let p = ui.painter();
+            match e.dash {
+                2 => drop(p.extend(EShape::dashed_line(&[a, b], stroke, 7.0, 4.0))),
+                3 => drop(p.extend(EShape::dashed_line(&[a, b], stroke, 2.0, 3.0))),
+                4 => drop(p.extend(egui::Shape::dashed_line_with_offset(&[a, b], stroke, &[10.0, 2.0], &[3.0, 3.0], 0.0))),
+                _ => drop(p.line_segment([a, b], stroke)),
+            }
+            p.galley(pos2(r.left() + SAMPLE + 6.0, r.center().y - g.size().y / 2.0), g, pal().ink);
+            if resp.hovered() {
+                *pointed = Some(e.label.clone());
+            }
+            if resp.on_hover_text(format!("{}\nClick to {} this line", e.label, if off { "show" } else { "hide" })).clicked() && !hidden.remove(&key) {
+                hidden.insert(key);
+            }
+        }
+    });
+}
+
+/// The corners where a legend that takes the shares `wf` × `hf` of a plot would cover no line of
+/// `series`. The plot runs from t = 0 to `t_end` (or to the last sample), and in y over the data
+/// with a 5 % margin, or over `lim` when Edit plot fixes it.
+fn free_corners(series: &[(&[f64], &[f64])], t_end: f64, lim: Option<[f64; 2]>, wf: f64, hf: f64) -> Vec<egui_plot::Corner> {
+    use egui_plot::Corner as C;
+    if wf >= 1.0 || hf >= 1.0 {
+        return vec![];
+    }
+    // the boxes [t from, t to, y from, y to] around the pieces of each line, not only its samples: a step's
+    // edge has none along it. A long run has several samples in a box: this is done in every frame.
+    let mut boxes: Vec<[f64; 4]> = vec![];
+    for (x, y) in series {
+        let n = x.len().min(y.len());
+        let step = (n / 2000).max(1);
+        for i in (0..n).step_by(step) {
+            let mut b = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
+            // (up to the next box's first sample: the piece between them)
+            for j in i..=(i + step).min(n - 1) {
+                if x[j].is_finite() && y[j].is_finite() {
+                    b = [b[0].min(x[j]), b[1].max(x[j]), b[2].min(y[j]), b[3].max(y[j])];
+                }
+            }
+            if b[1] >= b[0] {
+                boxes.push(b);
+            }
+        }
+    }
+    let (x0, x1, mut y0, mut y1) = boxes.iter().fold((0.0f64, t_end, f64::INFINITY, f64::NEG_INFINITY),
+        |r, b| (r.0.min(b[0]), r.1.max(b[1]), r.2.min(b[2]), r.3.max(b[3])));
+    if !(y1 >= y0) {
+        return vec![C::RightTop, C::LeftTop, C::RightBottom, C::LeftBottom];
+    }
+    if y1 - y0 < 1e-12 * (1.0 + y1.abs()) {
+        // a constant: drawn in the middle of a band
+        let half = if y1 == 0.0 { 1.0 } else { 0.1 * y1.abs() };
+        (y0, y1) = (y0 - half, y1 + half);
+    }
+    let [y0, y1] = lim.unwrap_or([y0 - 0.05 * (y1 - y0), y1 + 0.05 * (y1 - y0)]);
+    let (w, h) = (wf * (x1 - x0), hf * (y1 - y0));
+    [C::RightTop, C::LeftTop, C::RightBottom, C::LeftBottom].into_iter().filter(|c| {
+        let (left, right) = if matches!(c, C::LeftTop | C::LeftBottom) { (x0, x0 + w) } else { (x1 - w, x1) };
+        let (low, high) = if matches!(c, C::RightBottom | C::LeftBottom) { (y0, y0 + h) } else { (y1 - h, y1) };
+        !boxes.iter().any(|b| b[0] <= right && b[1] >= left && b[2] <= high && b[3] >= low)
+    }).collect()
+}
+
 /// One signal's line in a Scope plot: egui_plot's own line, or a dash-dot one (egui_plot has no dash-dot style).
 enum Trace<'a> {
     Line(Line<'a>),
@@ -8734,15 +8990,31 @@ fn trace_name<'a>(st: &'a scape::ScopeStyle, name: &'a str) -> &'a str {
 /// The default y label of a Scope plot (the traces `g`): the signal's name and unit when the plot
 /// has one measured signal, else the unit.
 fn default_ylabel(s: &scape::ScopeData, g: &[usize], st: &scape::ScopeStyle) -> String {
+    ylabel_forms(s, g, st).swap_remove(0)
+}
+
+/// [`default_ylabel`] and its shorter forms, longest first, for a plot too low for it: the name
+/// after its last dot with the unit, then the unit alone (the legend keeps the full name).
+fn ylabel_forms(s: &scape::ScopeData, g: &[usize], st: &scape::ScopeStyle) -> Vec<String> {
     let is_ref = |i: usize| s.reference.get(i).copied().unwrap_or(false);
     let measured: Vec<usize> = g.iter().copied().filter(|i| !is_ref(*i)).collect();
     let unit = g.iter().map(|i| s.traces[*i].1.as_str()).find(|u| !u.is_empty()).unwrap_or("");
-    match (measured.as_slice(), unit) {
-        ([i], "") => trace_name(st, &s.traces[*i].0).to_string(),
-        ([i], u) => format!("{} [{u}]", trace_name(st, &s.traces[*i].0)),
-        (_, "") => String::new(),
-        (_, u) => format!("[{u}]"),
+    let u = if unit.is_empty() { String::new() } else { format!("[{unit}]") };
+    let mut forms = vec![];
+    if let [i] = measured.as_slice() {
+        let name = trace_name(st, &s.traces[*i].0).to_string();
+        let short = super::common::short_names(std::slice::from_ref(&name)).remove(0);
+        for n in [name, short] {
+            forms.push(format!("{n} {u}").trim_end().to_string());
+        }
+        forms.dedup();
     }
+    if !u.is_empty() {
+        forms.push(u);
+    } else if forms.is_empty() {
+        forms.push(String::new());
+    }
+    forms
 }
 
 /// The New model / Examples window's sections: (name, what is in it). 0 holds the blank model and the
@@ -9906,6 +10178,9 @@ fn example_name(title: &str) -> String {
 
 #[cfg(test)]
 mod saved_work_tests;
+
+#[cfg(test)]
+mod display_tests;
 
 #[cfg(test)]
 mod tests {

@@ -92,17 +92,71 @@ pub fn built_in() -> Vec<Toolbox> {
     v
 }
 
-/// The user's own toolboxes: `MUJOCO_LAB_TOOLBOXES`; with `MUJOCO_LAB_MODELS` (tests) a folder in that
-/// one; else `Documents\KinetusLab\toolboxes`, where a folder from a friend is easy to put.
-pub fn user_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("MUJOCO_LAB_TOOLBOXES") {
-        return PathBuf::from(d);
+/// Windows' Documents folder, where Explorer shows it (OneDrive moves it away from the profile).
+pub fn documents_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStringExt;
+        #[repr(C)]
+        struct Guid(u32, u16, u16, [u8; 8]);
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn SHGetKnownFolderPath(id: *const Guid, flags: u32, token: *mut c_void, path: *mut *mut u16) -> i32;
+        }
+        #[link(name = "ole32")]
+        unsafe extern "system" {
+            fn CoTaskMemFree(p: *mut c_void);
+        }
+        // FOLDERID_Documents
+        let id = Guid(0xFDD39AD0, 0x238F, 0x46AF, [0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7]);
+        let mut p: *mut u16 = std::ptr::null_mut();
+        // SAFETY: the call gives a NUL-terminated string in `p`, which is ours to free (also after a failure)
+        unsafe {
+            let ok = SHGetKnownFolderPath(&id, 0, std::ptr::null_mut(), &mut p) >= 0 && !p.is_null();
+            let dir = ok.then(|| {
+                let n = (0..).take_while(|&i| *p.add(i) != 0).count();
+                PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(p, n)))
+            });
+            CoTaskMemFree(p.cast());
+            dir
+        }
     }
-    if let Some(d) = std::env::var_os("MUJOCO_LAB_MODELS") {
-        return PathBuf::from(d).join("toolboxes");
+    #[cfg(not(windows))]
+    None
+}
+
+/// Where the user's toolboxes are made, and the places earlier versions saved them (read too, never
+/// moved). `toolboxes` (MUJOCO_LAB_TOOLBOXES) and `models` (MUJOCO_LAB_MODELS, tests) come first; else
+/// `KinetusLab\toolboxes` in `documents`. Beta.11 used `profile\Documents`, also its `MuJoCo Lab`.
+pub fn places(toolboxes: Option<PathBuf>, models: Option<PathBuf>, documents: Option<PathBuf>, profile: Option<PathBuf>)
+              -> (PathBuf, Vec<PathBuf>) {
+    if let Some(d) = toolboxes {
+        return (d, vec![]);
     }
-    crate::app_folder(&std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents"))
-        .unwrap_or_else(std::env::temp_dir), false).join("toolboxes")
+    if let Some(d) = models {
+        return (d.join("toolboxes"), vec![]);
+    }
+    let before = profile.map(|p| p.join("Documents"));
+    let user = documents.or_else(|| before.clone()).unwrap_or_else(std::env::temp_dir).join("KinetusLab").join("toolboxes");
+    let old = before.iter().flat_map(|d| [d.join("KinetusLab").join("toolboxes"), d.join("MuJoCo Lab").join("toolboxes")])
+        .filter(|d| *d != user).collect();
+    (user, old)
+}
+
+/// [`places`] on this computer.
+pub fn user_places() -> (PathBuf, Vec<PathBuf>) {
+    let var = |n: &str| std::env::var_os(n).map(PathBuf::from);
+    places(var("MUJOCO_LAB_TOOLBOXES"), var("MUJOCO_LAB_MODELS"), documents_dir(), var("USERPROFILE"))
+}
+
+/// The toolboxes in `user` and in the earlier places, by name; a folder that two paths lead to once.
+pub fn load_all(user: &Path, old: &[PathBuf]) -> Vec<Toolbox> {
+    let mut seen = std::collections::HashSet::new();
+    let mut v: Vec<Toolbox> = std::iter::once(user).chain(old.iter().map(PathBuf::as_path)).flat_map(load_dir)
+        .filter(|t| seen.insert(std::fs::canonicalize(&t.dir).unwrap_or_else(|_| t.dir.clone()))).collect();
+    v.sort_by_key(|t| t.info.name.to_lowercase());
+    v
 }
 
 /// The user's toolboxes in folder `root`, by name.
@@ -293,5 +347,47 @@ impl ToolBlock {
     /// Does a search for `q` (lower case) find it?
     pub fn matches(&self, q: &str) -> bool {
         q.is_empty() || self.name.to_lowercase().contains(q) || self.about.to_lowercase().contains(q)
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    fn p(s: &str) -> Option<PathBuf> {
+        Some(PathBuf::from(s))
+    }
+
+    /// B4: new toolboxes go to the Documents folder Windows shows; beta.11's places are still read.
+    #[test]
+    fn toolboxes_are_in_windows_documents() {
+        let (user, old) = places(None, None, p("E:/OneDrive/Documents"), p("C:/Users/a"));
+        assert_eq!(user, Path::new("E:/OneDrive/Documents/KinetusLab/toolboxes"));
+        assert_eq!(old, [Path::new("C:/Users/a/Documents/KinetusLab/toolboxes"), Path::new("C:/Users/a/Documents/MuJoCo Lab/toolboxes")]);
+        // not moved: that place is the new one, only the MuJoCo Lab folder is an earlier one
+        let (user, old) = places(None, None, p("C:/Users/a/Documents"), p("C:/Users/a"));
+        assert_eq!((user, old), (PathBuf::from("C:/Users/a/Documents/KinetusLab/toolboxes"),
+                                 vec![PathBuf::from("C:/Users/a/Documents/MuJoCo Lab/toolboxes")]));
+        // Windows does not say: the profile's
+        assert_eq!(places(None, None, None, p("C:/Users/a")).0, Path::new("C:/Users/a/Documents/KinetusLab/toolboxes"));
+        // the test variables: that folder only
+        assert_eq!(places(p("T"), p("M"), p("D"), p("P")), (PathBuf::from("T"), vec![]));
+        assert_eq!(places(None, p("M"), p("D"), p("P")), (PathBuf::from("M/toolboxes"), vec![]));
+        #[cfg(windows)]
+        assert!(documents_dir().is_some_and(|d| d.is_dir()), "{:?}", documents_dir());
+    }
+
+    #[test]
+    fn earlier_toolbox_places_are_read_once() {
+        let root = std::env::temp_dir().join(format!("kl_places_{}", std::process::id()));
+        let (user, old) = (root.join("new"), root.join("old"));
+        std::fs::create_dir_all(user.join("Mine/blocks")).unwrap();
+        std::fs::create_dir_all(old.join("Before/blocks")).unwrap();
+        // the old list names the user's folder again, spelled differently
+        let again = old.join("..").join("new");
+        let names: Vec<String> = load_all(&user, &[old.clone(), again, root.join("none")]).into_iter().map(|t| t.info.name).collect();
+        assert_eq!(names, ["Before", "Mine"]);
+        assert!(!root.join("none").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

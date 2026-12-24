@@ -9,6 +9,8 @@ pub struct Tools {
     /// also those that come with the program
     pub built_in: bool,
     pub user: PathBuf,
+    /// where earlier versions saved them, read too
+    pub old: Vec<PathBuf>,
     pub list: Vec<Toolbox>,
     read: bool,
     focused: bool,
@@ -39,7 +41,8 @@ pub struct ToolDrag(pub PathBuf, pub String);
 
 impl Default for Tools {
     fn default() -> Self {
-        Tools { built_in: true, user: toolbox::user_dir(), list: vec![], read: false, focused: true,
+        let (user, old) = toolbox::user_places();
+        Tools { built_in: true, user, old, list: vec![], read: false, focused: true,
                 add: None, save: None, last: None }
     }
 }
@@ -47,8 +50,19 @@ impl Default for Tools {
 impl Tools {
     pub fn refresh(&mut self) {
         self.list = if self.built_in { toolbox::built_in() } else { vec![] };
-        self.list.extend(toolbox::load_dir(&self.user));
+        self.list.extend(toolbox::load_all(&self.user, &self.old));
         self.read = true;
+    }
+
+    /// Where the toolbox called `name` is saved to: a folder of that name that is already there
+    /// (also in an earlier version's place), else a new one in the user's folder.
+    fn box_dir(&self, name: &str) -> PathBuf {
+        let new = self.user.join(name.trim());
+        if new.is_dir() {
+            return new;
+        }
+        let same = |d: &Path| d.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase() == name.trim().to_lowercase());
+        self.list.iter().find(|t| !t.built_in && same(&t.dir)).map(|t| t.dir.clone()).unwrap_or(new)
     }
 
     /// Read the folders the first time, and again when the user comes back to the window (from
@@ -165,8 +179,13 @@ impl ScapeTab {
                 ui.label(RichText::new("Your own: right-click a subsystem on the canvas ▸ Save to Library…").small().weak());
             }
             ui.horizontal(|ui| {
-                if ui.small_button("📂 My toolboxes").on_hover_text(format!("Open the folder with your toolboxes. To add one, copy its \
-                        folder here:\n{}", self.tools.user.display())).clicked() {
+                let mut tip = format!("Open the folder with your toolboxes. To add one, copy its folder here:\n{}", self.tools.user.display());
+                let earlier: Vec<String> = self.tools.old.iter().filter(|d| self.tools.list.iter().any(|t| t.dir.parent() == Some(d.as_path())))
+                    .map(|d| d.display().to_string()).collect();
+                if !earlier.is_empty() {
+                    tip += &format!("\nAlso read, as an earlier version saved them there:\n{}", earlier.join("\n"));
+                }
+                if ui.small_button("📂 My toolboxes").on_hover_text(tip).clicked() {
                     match std::fs::create_dir_all(&self.tools.user) {
                         Ok(()) => show_file = Some(self.tools.user.clone()),
                         Err(e) => self.msg = Some((false, format!("Could not make {}: {e}", self.tools.user.display()))),
@@ -255,13 +274,13 @@ impl ScapeTab {
                 let at = s.to.as_ref().and_then(|d| boxes.iter().find(|b| b.0 == *d)).map(|b| b.1.clone()).unwrap_or_else(|| "New toolbox…".into());
                 egui::ComboBox::from_id_salt("save_to_library_box").width(280.0).selected_text(at).show_ui(ui, |ui| {
                     for (d, n) in &boxes {
-                        ui.selectable_value(&mut s.to, Some(d.clone()), n);
+                        ui.selectable_value(&mut s.to, Some(d.clone()), n).on_hover_text(d.display().to_string());
                     }
                     ui.selectable_value(&mut s.to, None, "New toolbox…");
                 });
                 ui.end_row();
                 if s.to.is_none() {
-                    ui.label("Its name");
+                    ui.label("New toolbox name");
                     ui.add(egui::TextEdit::singleline(&mut s.new_box).desired_width(280.0));
                     ui.end_row();
                 }
@@ -275,7 +294,7 @@ impl ScapeTab {
             if !s.masked {
                 ui.label(RichText::new("Tip: give it a mask first (Ctrl+M), and it gets an icon, a description and its own parameters.").small().weak());
             }
-            let dir = s.to.clone().unwrap_or_else(|| self.tools.user.join(s.new_box.trim()));
+            let dir = s.to.clone().unwrap_or_else(|| self.tools.box_dir(&s.new_box));
             let bad = toolbox::name_problem(&s.name).map(|w| format!("Block name: {w}"))
                 .or_else(|| toolbox::name_problem(&s.new_box).filter(|_| s.to.is_none()).map(|w| format!("Toolbox name: {w}")));
             let there = bad.is_none() && toolbox::block_path(&dir, &s.name).exists();
@@ -287,7 +306,8 @@ impl ScapeTab {
             ui.add_space(4.0);
             ui.separator();
             ui.horizontal(|ui| {
-                go = ui.add_enabled(bad.is_none(), egui::Button::new(if there { "Replace" } else { "💾 Save" })).clicked();
+                let text = RichText::new(if there { "Replace" } else { "💾 Save" }).strong().color(crate::gui::theme::on_fill(pal().ok));
+                go = ui.add_enabled(bad.is_none(), egui::Button::new(text).fill(pal().ok)).clicked();
                 cancel = ui.button("Cancel").clicked();
             });
         });
@@ -310,7 +330,7 @@ impl ScapeTab {
             Some(d) => d.clone(),
             None => match toolbox::name_problem(&s.new_box) {
                 Some(w) => return Err(format!("Toolbox name: {w}")),
-                None => self.tools.user.join(s.new_box.trim()),
+                None => self.tools.box_dir(&s.new_box),
             },
         };
         toolbox::save_block(&self.diagram, &s.path, s.id, &dir, &s.name, &s.about)?;

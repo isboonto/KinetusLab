@@ -486,6 +486,7 @@ pub static PAGES: &[Page] = &[
                   ("Reference gain N", "scales r so the output reaches it at steady state"),
                   ("Gain k1 … kn", "the gains, in the order of the x inputs")],
         notes: &["⚙ Design K (LQR)… under the parameters computes K = lqr(A, B, Q, R) and N from the model of the plant.",
+                 "The plant can be inside a subsystem or a toolbox block: wire its outputs (positions and speeds) to x1 … xn.",
                  "The states must be in the order of the gains: the canvas shows each input's name."],
         mujoco: "",
         matlab: "Simulink: Gain blocks (or a matrix Gain); MATLAB: K = lqr(A, B, Q, R) or place(A, B, p)",
@@ -513,8 +514,11 @@ pub static PAGES: &[Page] = &[
                   ("Model numerator coefficient", "one coefficient of the model's numerator"),
                   ("Model denominator coefficient", "one coefficient of the model's denominator")],
         notes: &["The model is discretised with a zero-order hold at Ts.",
-                 "The model's error at the current sample is taken as a constant output disturbance over the horizon, \
-                  so there is no steady-state offset even when the model is not exact.",
+                 "The model's error at the current sample is taken as a constant output disturbance over the horizon. For a \
+                  stable model without a pole at 0 this leaves no steady-state offset, even when the model is not exact.",
+                 "A model with a pole at 0 (integrating): a constant disturbance at the plant's input leaves a steady error.",
+                 "An unstable model: a small disturbance makes the output run away, because the model runs on its own, without \
+                  a measured state. Use State MPC or State Feedback.",
                  "⚙ Model from linearisation fills G(s) from the plant."],
         mujoco: "",
         matlab: "Simulink: MPC Controller (Model Predictive Control Toolbox); MATLAB: mpc(G, Ts, Np, Nc)",
@@ -524,11 +528,13 @@ pub static PAGES: &[Page] = &[
     Page {
         t: B::StateMpc,
         what: &["Model predictive control from the measured state x₁ … xₙ with a state-space model ẋ = A x + B u. Every \
-                 sample time it plans the input over the horizon so that the first state goes to the reference and the \
-                 others to 0, within the input limits, and applies the first move.",
+                 sample time it plans the input over the horizon so that the first state goes to the reference, within the \
+                 input limits, and applies the first move. The other states and the input go to the values that hold it there \
+                 (0 when nothing is needed).",
                 "Tube MPC (optional): it plans for the model's own nominal state z and adds the feedback −K(x − z), which \
                  keeps the real state in a tube around the plan despite disturbances and model errors."],
-        eq: &[r"\min\ \sum_{k=0}^{N_p-1} \left[(\mathbf x_k - \mathbf x_{ref})^T Q (\mathbf x_k - \mathbf x_{ref}) + r u_k^2 + r_d \Delta u_k^2\right] + (\mathbf x_{N_p} - \mathbf x_{ref})^T P (\mathbf x_{N_p} - \mathbf x_{ref})",
+        eq: &[r"\min\ \sum_{k=0}^{N_p-1} \left[(\mathbf x_k - \mathbf x_{ref})^T Q (\mathbf x_k - \mathbf x_{ref}) + r (u_k - u_{ref})^2 + r_d \Delta u_k^2\right] + (\mathbf x_{N_p} - \mathbf x_{ref})^T P (\mathbf x_{N_p} - \mathbf x_{ref})",
+              r"\mathbf x_{ref} = A_d \mathbf x_{ref} + B_d u_{ref},\quad x_{ref,1} = \text{ref} \quad (\text{the steady state})",
               r"\text{Tube: } u = v - K(\mathbf x - \mathbf z),\quad K = \mathrm{dlqr}(A_d, B_d, Q, \rho\, r)"],
         ports: &[("ref", "reference for the first state"), ("x#", "measured state number #"),
                  ("y", "output: the control signal u sent to the plant (the port is named y, as every block's output)")],
@@ -631,7 +637,7 @@ pub static PAGES: &[Page] = &[
         notes: &["The file is written again after every run: copy it to keep a run.",
                  "Two To File blocks cannot write the same file.",
                  "Simulink's To File writes a MAT-file; this one writes CSV, which Excel, MATLAB (readmatrix) and Julia read.",
-                 "The Scopes window's Export CSV… saves every Scope signal of a run at once."],
+                 "The Scopes window's ⋯ More ▸ Export CSV… saves every Scope signal of a run at once."],
         mujoco: "",
         matlab: "Simulink: To File",
         julia: "read it with readdlm (DelimitedFiles) or CSV.jl",
