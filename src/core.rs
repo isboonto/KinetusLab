@@ -477,8 +477,9 @@ impl Plant {
     }
 
     /// Let the unforced system come to rest from `x0` (at most `t_max` s).
-    /// Returns the rest state and the time it took, or None if it does not settle.
-    pub fn rest_state(&self, x0: &[f64], t_max: f64) -> Option<(Vec<f64>, f64)> {
+    /// Returns the rest state and the time it took; else Err(None) when it does not settle, or
+    /// Err(Some(t)) when the search ran out of time at `t`, so that it is not known.
+    pub fn rest_state(&self, x0: &[f64], t_max: f64) -> Result<(Vec<f64>, f64), Option<f64>> {
         let mut d = Data::new(&self.model);
         d.set_state(x0, mj::STATE_FULL);
         let check = ((0.05 / self.dt) as usize).max(1);
@@ -490,19 +491,22 @@ impl Plant {
             d.ctrl().fill(0.0);
             d.step();
             if i % check == 0 {
-                if start.elapsed().as_secs_f64() > 1.5 || d.qpos().iter().any(|q| !q.is_finite() || q.abs() > 1e3) {
-                    return None;
+                if d.qpos().iter().any(|q| !q.is_finite() || q.abs() > 1e3) {
+                    return Err(None);
+                }
+                if start.elapsed().as_secs_f64() > 1.5 {
+                    return Err(Some(d.time()));
                 }
                 d.forward();
                 let v = d.qvel().iter().fold(0.0f64, |m, x| m.max(x.abs()));
                 let a = d.qacc().iter().fold(0.0f64, |m, x| m.max(x.abs()));
                 if v < 1e-7 && a < 1e-6 {
                     let t = d.time();
-                    return Some((d.get_state(mj::STATE_FULL), t));
+                    return Ok((d.get_state(mj::STATE_FULL), t));
                 }
             }
         }
-        None
+        Err(None)
     }
 
     pub fn qpos_of<'a>(&self, state: &'a [f64]) -> &'a [f64] {

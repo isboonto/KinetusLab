@@ -1097,6 +1097,6 @@ fn rest_search_is_capped() {
     let p = kinetuslab::core::Plant::new(xml, "falling", None, None, None).unwrap();
     let t = std::time::Instant::now();
     let r = p.rest_state(&p.zero_state(), 120.0);
-    assert!(r.is_none(), "a falling body never rests");
+    assert!(r.is_err(), "a falling body never rests");
     assert!(t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
 }

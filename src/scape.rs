@@ -4079,6 +4079,66 @@ pub enum Settle {
     Settled { t: f64, state: EndState, values: Vec<(String, f64)> },
     /// it is still moving (or blew up) at the end of the settling run
     Moving,
+    /// the settling run was stopped at `t` of `max_t` seconds: whether it comes to rest is not known
+    TimeOut { t: f64, max_t: f64 },
+}
+
+/// Wall-clock time the search for an operating point may take ([`SettleRun`]); KinetusLab.jl's
+/// `lab_linearize` waits 60 s for the whole answer.
+pub const SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// The search for a diagram's operating point ([`Diagram::settle_point`]) on a thread of its own: a page
+/// polls it every frame. Dropped, it stops.
+pub struct SettleRun {
+    rx: std::sync::mpsc::Receiver<Settle>,
+    cancel: std::sync::Arc<AtomicBool>,
+    progress: std::sync::Arc<AtomicU32>,
+    end: std::time::Instant,
+    max_t: f64,
+}
+
+impl SettleRun {
+    /// `d`: a flat diagram; it runs for up to 3 × its stop time (10 s to 300 s of model time).
+    pub fn start(d: &Diagram, model_name: &str, limit: std::time::Duration) -> SettleRun {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (cancel, progress) = (std::sync::Arc::new(AtomicBool::new(false)), std::sync::Arc::new(AtomicU32::new(0)));
+        let max_t = (3.0 * d.stop_time).clamp(10.0, 300.0);
+        let (d, name, c2, p2) = (d.clone(), model_name.to_string(), cancel.clone(), progress.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(d.settle_point_with(&name, max_t, &c2, &p2));
+        });
+        SettleRun { rx, cancel, progress, end: std::time::Instant::now() + limit, max_t }
+    }
+
+    /// The result, waiting at most `wait` for it; None while the search goes on.
+    pub fn poll(&self, wait: std::time::Duration) -> Option<Settle> {
+        use std::sync::mpsc::RecvTimeoutError as E;
+        let left = self.end.saturating_duration_since(std::time::Instant::now());
+        let r = match self.rx.recv_timeout(wait.min(left)) {
+            // out of time: it stops within a few steps
+            Err(E::Timeout) if wait >= left => {
+                self.cancel.store(true, Ordering::Relaxed);
+                self.rx.recv().map_err(|_| E::Disconnected)
+            }
+            r => r,
+        };
+        match r {
+            Ok(s) => Some(s),
+            Err(E::Timeout) => None,
+            Err(E::Disconnected) => Some(Settle::Moving),
+        }
+    }
+
+    /// The model time reached and the time the run may take [s].
+    pub fn reached(&self) -> (f64, f64) {
+        (f64::from(self.progress.load(Ordering::Relaxed)) / 1000.0 * self.max_t, self.max_t)
+    }
+}
+
+impl Drop for SettleRun {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Settle {
@@ -4087,7 +4147,7 @@ impl Settle {
     pub fn state(&self) -> Option<&EndState> {
         match self {
             Settle::AtRest { state, .. } | Settle::Settled { state, .. } => Some(state),
-            Settle::Moving => None,
+            Settle::Moving | Settle::TimeOut { .. } => None,
         }
     }
 }
@@ -7289,15 +7349,25 @@ impl Diagram {
     /// t = 0 (call on a flat diagram): it runs for up to `max_t` seconds. `AtRest` when no Scope
     /// signal moves (the start is already the operating point); `Settled` with the time all
     /// signals stay within 0.5 % of their range of their final value, the state at the end and the final values;
-    /// `Moving` when a signal still drifts over the last 10 % of the run or the run blew up.
+    /// `Moving` when a signal still drifts over the last 10 % of the run or the run blew up;
+    /// `TimeOut` when `cancel` stopped it before its end.
     pub fn settle_point(&self, model_name: &str, max_t: f64, cancel: &AtomicBool) -> Settle {
+        self.settle_point_with(model_name, max_t, cancel, &AtomicU32::new(0))
+    }
+
+    fn settle_point_with(&self, model_name: &str, max_t: f64, cancel: &AtomicBool, progress: &AtomicU32) -> Settle {
         let Some((id, _)) = self.test_inputs().into_iter().next() else {
             return Settle::AtRest { state: self.start_state(model_name), values: vec![] };
         };
         let mut held = self.with_test_step(id, 0.0, 0.0);
         held.stop_time = max_t;
-        let Ok(out) = held.simulate_with(model_name, cancel, &AtomicU32::new(0)) else { return Settle::Moving };
-        let Some(state) = out.end_state.clone() else { return Settle::Moving };
+        let Ok(out) = held.simulate_with(model_name, cancel, progress) else { return Settle::Moving };
+        let Some(state) = out.end_state.clone() else {
+            return match out.stopped_at {
+                Some(t) if cancel.load(Ordering::Relaxed) => Settle::TimeOut { t, max_t },
+                _ => Settle::Moving,
+            };
+        };
         let mut t_settle: f64 = 0.0;
         let mut values = vec![];
         let mut moved = false;
@@ -7354,17 +7424,6 @@ impl Diagram {
         EndState { t: 0.0, mech, blocks: HashMap::new() }
     }
 
-    /// [`settle_point`](Self::settle_point) for the Analysis pages: up to 3 × the stop time (10 s to
-    /// 300 s of model time), stopped after 4 s of wall-clock time (then `Moving`).
-    pub fn settle_for_analysis(&self, model_name: &str) -> Settle {
-        let cancel = std::sync::Arc::new(AtomicBool::new(false));
-        let c2 = cancel.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(4));
-            c2.store(true, Ordering::Relaxed);
-        });
-        self.settle_point(model_name, (3.0 * self.stop_time).clamp(10.0, 300.0), &cancel)
-    }
 
     /// The operating-point line of an Analysis page (WP55): where the linear model and the step
     /// start. `units`: a signal's unit by name.
@@ -7384,6 +7443,9 @@ impl Diagram {
             Settle::Moving => "Operating point: every joint position and speed 0 (not the joints' initial positions), because the diagram \
                                does not come to rest with the sources held (it drifts or oscillates): the linear model describes \
                                small motions about that point only.".into(),
+            Settle::TimeOut { t, max_t } => format!("The operating point was not found in time: the search had reached t = {} s of at most \
+                {} s when it was stopped. The computer is busy, or the model is slow to run. Close other programs, or shorten the stop \
+                time (the search runs up to 3 × the stop time), then try again.", crate::core::fmt(*t), crate::core::fmt(*max_t)),
         }
     }
 
@@ -8038,6 +8100,13 @@ pub fn design_with_params(design: &std::path::Path, params: &[(String, f64)]) ->
 /// Returns JSON for KinetusLab.jl's `lab_linearize`.
 pub fn linearize_design(design: &std::path::Path, params: &[(String, f64)], inputs: &[String], outputs: &[String])
     -> Result<serde_json::Value, String> {
+    linearize_design_within(design, params, inputs, outputs, SETTLE_LIMIT)
+}
+
+/// [`linearize_design`] with another time limit for the search for the operating point (an error when it
+/// is not enough).
+pub fn linearize_design_within(design: &std::path::Path, params: &[(String, f64)], inputs: &[String], outputs: &[String],
+                               limit: std::time::Duration) -> Result<serde_json::Value, String> {
     let (name, d, changes, notes) = design_with_params(design, params)?;
     let flat = d.flat();
     let (_, shown) = d.flat_names();
@@ -8081,7 +8150,11 @@ pub fn linearize_design(design: &std::path::Path, params: &[(String, f64)], inpu
         outs = all_out.clone();
     }
     let raw: Vec<String> = outs.iter().map(|o| o.1.clone()).collect();
-    let settle = flat.settle_for_analysis(&name);
+    let settle = SettleRun::start(&flat, &name, limit).poll(limit).unwrap_or(Settle::Moving);
+    // no linear model about a point that may be the wrong one
+    if let Settle::TimeOut { .. } = &settle {
+        return Err(format!("{name}: {}", Diagram::settle_text(&settle, &|_| String::new())));
+    }
     let op = settle.state();
     let units = |n: &str| all_out.iter().find(|o| o.1 == n || o.0 == n).map(|o| o.2.clone()).unwrap_or_default();
     // said with the names the outputs carry
@@ -8128,7 +8201,7 @@ pub fn linearize_design(design: &std::path::Path, params: &[(String, f64)], inpu
     let (op_kind, op_t, y_op) = match &settle {
         Settle::AtRest { values, .. } => ("at_rest", 0.0, values.iter().map(|(n, v)| (show(n), *v)).collect::<Vec<_>>()),
         Settle::Settled { t, values, .. } => ("settled", *t, values.iter().map(|(n, v)| (show(n), *v)).collect::<Vec<_>>()),
-        Settle::Moving => ("moving", f64::NAN, vec![]),
+        Settle::Moving | Settle::TimeOut { .. } => ("moving", f64::NAN, vec![]),
     };
     // a point that is not an equilibrium is said so, whatever the settling run found (M3); the
     // note becomes a warning in Julia

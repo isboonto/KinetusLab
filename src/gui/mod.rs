@@ -11,6 +11,7 @@ pub mod jl_syntax;
 pub mod julia_run;
 pub mod loop_diagram;
 pub mod splash;
+mod code_names;
 mod tab_scape;
 mod tab_editor;
 mod tab_freq;

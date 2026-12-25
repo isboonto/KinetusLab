@@ -2916,6 +2916,31 @@ fn linearize_cli_without_a_source() {
     assert!(scape::linearize_design(&design, &[], &["Step".into()], &[]).unwrap_err().contains("no source block at all"));
 }
 
+/// The search for the operating point out of time (a busy computer): an error, not a linear model about
+/// a point the diagram does not settle at.
+#[test]
+fn no_linear_model_when_the_search_runs_out_of_time() {
+    use std::time::Duration;
+    let d = scape::labs().into_iter().find(|(n, _)| n.starts_with("Lab 1b")).unwrap().1;
+    let dir = std::env::temp_dir().join(format!("kl_slow_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let design = dir.join("lab1b.kinetus");
+    std::fs::write(&design, scape::to_json("lab1b", &d)).unwrap();
+    let e = scape::linearize_design_within(&design, &[], &[], &[], Duration::ZERO).unwrap_err();
+    assert!(e.contains("not found in time") && e.contains("try again"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+    // the search reports how far it is, and ends at the settled point when it has the time
+    let run = scape::SettleRun::start(&d.flat(), "lab1b", scape::SETTLE_LIMIT);
+    let s = loop {
+        let (t, max_t) = run.reached();
+        assert!((0.0..=max_t).contains(&t));
+        if let Some(s) = run.poll(Duration::from_millis(20)) { break s }
+    };
+    assert!(matches!(s, scape::Settle::Settled { .. }), "{s:?}");
+    assert!(matches!(scape::SettleRun::start(&d.flat(), "lab1b", Duration::ZERO).poll(Duration::ZERO),
+                     Some(scape::Settle::TimeOut { t, max_t }) if t < max_t));
+}
+
 /// `kinetuslab --linearize` (KinetusLab.jl's lab_linearize): the whole diagram about its operating
 /// point, the same numbers as the Linearisation page (Lab 1b: 44.09 mph, pole −1.2685, gain 0.8818).
 #[test]

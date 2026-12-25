@@ -232,6 +232,8 @@ pub struct ScapeTab {
     /// the code file of each Julia Function block, by its path, when `code_name` was the model's name
     code_seen: HashMap<Vec<u32>, std::path::PathBuf>,
     code_name: Option<String>,
+    /// opened or without a file: its name (and so its code) is looked up once it has a Julia Function block
+    code_open: bool,
     /// run once the next frame (test hook / toolbar)
     run_requested: bool,
     /// last valid MJCF (for the system list and the Model Editor)
@@ -485,6 +487,7 @@ struct DocCtx {
     read_only: Option<(String, Diagram)>,
     clean: Option<(String, Diagram)>,
     load_notes: Vec<String>,
+    code_open: bool,
 }
 
 /// What a canvas-menu item (or the multi-selection panel) does (F261); the test hook
@@ -621,6 +624,7 @@ impl ScapeTab {
             doc_seq: 0,
             code_seen: HashMap::new(),
             code_name: None,
+            code_open: true,
             run_requested: std::env::var_os("MUJOCO_LAB_SCAPE_RUN").is_some() || std::env::var_os("MUJOCO_LAB_SCAPE_OVERLAY").is_some(),
             xml: None,
             job: None,
@@ -773,6 +777,32 @@ impl ScapeTab {
     /// a message says so.
     /// Returns that message.
     fn sync_code(&mut self, saving_over: bool) -> Option<String> {
+        self.own_name();
+        self.copy_code(saving_over)
+    }
+
+    /// Two model files of one name (week1\pendulum, week2\pendulum) would share their code: the second
+    /// one opened gets a free name here, and a copy of the code ([`code_names`](super::code_names)).
+    fn own_name(&mut self) {
+        let Some(file) = self.file.clone().filter(|_| self.code_open && self.has_julia_fcn()) else { return };
+        self.code_open = false;
+        let asked = self.model_name().to_string();
+        let Some(n) = super::code_names::opened(&file, &asked).filter(|n| n.name != asked) else { return };
+        // the blocks it was opened with start from the shared code; one added since from a template
+        if n.from != n.name && self.code_name.is_none() {
+            self.name = n.from.clone();
+            self.copy_code(false);
+        }
+        if let Some(c) = self.clean.as_mut().filter(|c| c.0 == asked) {
+            c.0 = n.name.clone();
+        }
+        let said = self.msg.take().filter(|m| m.1.starts_with("Opened")).unwrap_or((true, String::new()));
+        self.msg = Some((said.0, format!("{}{}{}", said.1, if said.1.is_empty() { "" } else { ". " }, name_note(&n, &asked))));
+        self.name = n.name;
+        self.dirty = true;
+    }
+
+    fn copy_code(&mut self, saving_over: bool) -> Option<String> {
         let now = self.code_files();
         let first = self.code_name.is_none();
         let was = std::mem::replace(&mut self.code_seen, now.clone());
@@ -3022,7 +3052,7 @@ impl ScapeTab {
 
     fn doc_ctx(&self) -> DocCtx {
         DocCtx { name: self.name.clone(), file: self.file.clone(), read_only: self.read_only.clone(), clean: self.clean.clone(),
-                 load_notes: self.load_notes.clone() }
+                 load_notes: self.load_notes.clone(), code_open: self.code_open }
     }
 
     /// Replace the diagram by another model's. The caller sets its name and file after this.
@@ -3039,6 +3069,7 @@ impl ScapeTab {
         self.file = None;
         self.load_notes.clear();
         self.code_name = None;
+        self.code_open = true;
         self.code_seen.clear();
         self.diagram = d;
         if let Some(c) = &mut self.clip {
@@ -3651,26 +3682,42 @@ impl ScapeTab {
     /// Save the model to `path` (also the hook MUJOCO_LAB_SAVE). Returns the status line.
     pub fn save_to(&mut self, path: &std::path::Path) -> String {
         // a copy under another file name is a model of its own: its Julia Function code too
+        let code = self.has_julia_fcn();
+        let mut note = if code { self.sync_code(false) } else { None };
         let old_name = self.name.clone();
-        let mut note = if self.has_julia_fcn() { self.sync_code(false) } else { None };
-        let over = self.file.as_deref() != Some(path) && self.has_julia_fcn();
+        let over = self.file.as_deref() != Some(path) && code;
         if over {
             let stem = path.file_name().and_then(|s| s.to_str()).unwrap_or("").trim_end_matches(scape::FILE_SUFFIX);
             if builder::valid_name(stem) {
                 self.name = stem.to_string();
             }
         }
-        let name = if builder::valid_name(&self.name) { self.name.clone() } else { "model".into() };
+        // the name of another model file, whose code this one would share: a name of its own
+        let asked = self.model_name().to_string();
+        let mut named = None;
+        if code {
+            let n = super::code_names::saving(path, &asked, &old_name);
+            if n.name != asked {
+                self.name = n.name.clone();
+                named = Some(name_note(&n, &asked));
+                if !over && n.from == n.name {
+                    self.code_seen.clear();
+                }
+            }
+        }
+        let name = self.model_name().to_string();
         let path = path.to_path_buf();
         self.msg = Some(match scape::save_file(&path, &name, &self.diagram) {
             Ok(()) => {
-                let m = format!("Saved {}", short(&path));
+                let m = format!("Saved {}{}", short(&path), named.as_ref().map_or(String::new(), |n| format!(". {n}")));
+                super::code_names::saved(&path, &name, code);
+                self.code_open = !code;
                 self.file = Some(path);
                 self.read_only = None;
                 self.clean = Some((self.name.clone(), self.diagram.clone()));
                 self.clean_pending = false;
-                if over {
-                    note = self.sync_code(true).or(note);
+                if over || named.is_some() {
+                    note = self.sync_code(over).or(note);
                 }
                 (note.is_none(), note.map_or(m.clone(), |n| format!("{m}. {n}")))
             }
@@ -3785,7 +3832,8 @@ impl ScapeTab {
         self.docs.insert(from, self.doc_ctx());
         let Some(c) = self.docs.remove(&to) else { return };
         self.drop_run();
-        (self.name, self.file, self.read_only, self.clean, self.load_notes) = (c.name, c.file, c.read_only, c.clean, c.load_notes);
+        (self.name, self.file, self.read_only, self.clean, self.load_notes, self.code_open) =
+            (c.name, c.file, c.read_only, c.clean, c.load_notes, c.code_open);
         self.clean_pending = false;
         self.code_seen.clear();
         self.code_name = None;
@@ -8457,6 +8505,15 @@ fn normalized(d: &Diagram) -> Diagram {
 
 fn short(p: &std::path::Path) -> String {
     p.file_name().map_or_else(|| p.display().to_string(), |f| f.to_string_lossy().into_owned())
+}
+
+/// Why a model file called `asked` has another name here.
+fn name_note(n: &super::code_names::Named, asked: &str) -> String {
+    let why = match &n.taken_by {
+        Some(p) => format!("{} is called '{asked}' too", p.display().to_string().trim_start_matches(r"\\?\")),
+        None => format!("there is Julia Function code of another model '{asked}'"),
+    };
+    format!("The model's name is '{}' here, because {why}: each keeps its own Julia Function code", n.name)
 }
 
 fn blend(a: Color32, b: Color32, t: f32) -> Color32 {

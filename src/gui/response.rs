@@ -58,7 +58,8 @@ struct Setup {
     outputs: Vec<(String, String, String, bool)>,
     stop_time: f64,
     /// where the diagram settles with the sources held (WP55): the step starts from there
-    settle: crate::scape::Settle,
+    /// (None while it is searched for)
+    settle: Option<crate::scape::Settle>,
 }
 
 /// A source block as an input of the page: ticked or not, its test step and its sine amplitude.
@@ -145,6 +146,9 @@ pub struct DiagramResponse {
     pub scope: Scope,
     setup: Option<Setup>,
     seen: u64,
+    /// the search for the operating point while it runs, and the inputs whose step time follows it
+    search: Option<crate::scape::SettleRun>,
+    fresh: Vec<String>,
     ins: Vec<InSel>,
     outputs: Vec<String>,
     duration: f64,
@@ -168,7 +172,7 @@ fn bode_hook() -> bool {
 impl DiagramResponse {
     pub fn new() -> Self {
         DiagramResponse {
-            scope: Scope::Diagram, setup: None, seen: u64::MAX, ins: vec![], outputs: vec![], duration: 5.0, auto: true,
+            scope: Scope::Diagram, setup: None, seen: u64::MAX, search: None, fresh: vec![], ins: vec![], outputs: vec![], duration: 5.0, auto: true,
             job: None, res: vec![], summary: vec![], julia: String::new(), julia_file: None, error: None, rerun: false,
             view: View::Time,
             bode: Bode { lo: 0.1, hi: 100.0, n: 15, settle: 10.0, auto_range: true, lin: HashMap::new(), lin_seen: u64::MAX,
@@ -212,26 +216,21 @@ impl DiagramResponse {
                     let unit = flat.port(&r).map(|p| p.unit).unwrap_or("").to_string();
                     (names.get(&n).cloned().unwrap_or_else(|| n.clone()), n, unit, flat.is_reference(&r))
                 }).collect();
-                let settle = flat.settle_for_analysis(name);
-                Setup { name: name.clone(), inputs: flat.test_inputs(), outputs, stop_time: d.stop_time, flat, settle }
+                Setup { name: name.clone(), inputs: flat.test_inputs(), outputs, stop_time: d.stop_time, flat, settle: None }
             });
+            self.search = None;
+            self.fresh.clear();
             if bode_hook() {
                 self.view = View::Bode;
             }
             if let Some(s) = &self.setup {
                 // keep the inputs (and their settings) that still exist; a new one takes its own step
                 let old = std::mem::take(&mut self.ins);
-                // WP55 (F314): a diagram that is not at rest at t = 0 settles first; the step comes
-                // after that, and the run is longer by that time
-                let settle_t = match &s.settle {
-                    crate::scape::Settle::Settled { t, .. } => Some(((t * 1.1) / 0.5).ceil() * 0.5),
-                    _ => None,
-                };
                 for (id, n) in &s.inputs {
                     let keep = old.iter().find(|i| i.name == *n);
-                    let (amp, mut t0) = s.flat.default_test_step(*id);
-                    if let Some(ts) = settle_t {
-                        t0 = t0.max(ts);
+                    let (amp, t0) = s.flat.default_test_step(*id);
+                    if keep.is_none() {
+                        self.fresh.push(n.clone());
                     }
                     let sine = if matches!(s.flat.block(*id).map(|b| &b.kind), Some(crate::scape::BKind::Step { .. })) { 0.1 * amp } else { amp };
                     self.ins.push(match keep {
@@ -259,11 +258,51 @@ impl DiagramResponse {
                         self.outputs.extend(first.map(|o| o.0.clone()));
                     }
                 }
-                self.duration = s.stop_time + settle_t.unwrap_or(0.0);
-                self.rerun = true;
+                self.duration = s.stop_time;
+                self.find_settle(super::linear_model::settle_wait());
             }
         }
+        if let Some(s) = self.search.as_ref().and_then(|r| r.poll(std::time::Duration::ZERO)) {
+            self.settled(s);
+        }
         self.setup.as_ref().is_some_and(|s| !s.inputs.is_empty() && !s.outputs.is_empty())
+    }
+
+    /// Search for the operating point; the page goes on without it after `wait`.
+    fn find_settle(&mut self, wait: std::time::Duration) {
+        let Some(s) = &mut self.setup else { return };
+        s.settle = None;
+        let run = crate::scape::SettleRun::start(&s.flat, &s.name, super::linear_model::settle_limit());
+        match run.poll(wait) {
+            Some(s) => self.settled(s),
+            None => self.search = Some(run),
+        }
+    }
+
+    /// The operating point is known. WP55 (F314): a diagram that is not at rest at t = 0 settles first; the
+    /// step comes after that, and the run is longer by that time.
+    fn settled(&mut self, settle: crate::scape::Settle) {
+        self.search = None;
+        let Some(s) = &mut self.setup else { return };
+        if let crate::scape::Settle::Settled { t, .. } = &settle {
+            let ts = ((t * 1.1) / 0.5).ceil() * 0.5;
+            for i in self.ins.iter_mut().filter(|i| self.fresh.contains(&i.name)) {
+                i.t0 = i.t0.max(ts);
+            }
+            self.duration = s.stop_time + ts;
+        }
+        if !matches!(settle, crate::scape::Settle::TimeOut { .. }) {
+            self.fresh.clear();
+        }
+        s.settle = Some(settle);
+        self.bode.lin.clear();
+        self.rerun = true;
+    }
+
+    /// The search ran out of time.
+    fn timed_out(&self) -> Option<Item> {
+        let s = self.setup.as_ref()?.settle.as_ref().filter(|s| matches!(s, crate::scape::Settle::TimeOut { .. }))?;
+        Some(Item::Bad(Diagram::settle_text(s, &|_| String::new())))
     }
 
     // ------------------------------------------------------------------ the step runs (⏱ Time)
@@ -380,6 +419,10 @@ impl DiagramResponse {
             return vec![];
         }
         let mut it = vec![];
+        if let Some(i) = self.timed_out() {
+            it.push(i);
+            it.push(Item::Warn("The step may come before the diagram has settled: set its time (at t [s]) yourself.".into()));
+        }
         for r in &self.res {
             if let Some(t) = r.unstable_at {
                 it.push(Item::Bad(format!("Step on {}: the simulation became unstable at t = {} s; the results stop there.", r.input, fmt(t))));
@@ -435,7 +478,7 @@ impl DiagramResponse {
             }
         }
         let steps: Vec<String> = self.res.iter().map(|r| format!("{} by {} at t = {} s (from {})", r.input, fmt(r.amp), fmt(r.t0), fmt(r.v0))).collect();
-        let settled = self.setup.as_ref().is_some_and(|s| matches!(s.settle, crate::scape::Settle::Settled { .. }));
+        let settled = self.setup.as_ref().is_some_and(|s| matches!(s.settle, Some(crate::scape::Settle::Settled { .. })));
         it.push(Item::P(format!("{}: {}; the other sources held at their values at t = 0{}.",
                                 if many { "One run per input, a step on" } else { "Step on" }, steps.join("; "),
                                 if settled { ". The step comes after the diagram settled (it was not at rest at t = 0)" } else { "" })));
@@ -541,6 +584,7 @@ impl DiagramResponse {
                     let k = j.done.load(Ordering::Relaxed) as usize;
                     ui.add(egui::ProgressBar::new(k as f32 / j.n.max(1) as f32).text(format!("Running the diagram… {k} of {}", j.n)));
                 }
+                self.settle_ui(ui);
                 if let Some(e) = &self.error {
                     ui.colored_label(pal().bad, format!("The diagram cannot run: {e}"));
                 }
@@ -559,9 +603,18 @@ impl DiagramResponse {
         to_plant
     }
 
+    /// The search for the operating point: how far it is, or *Try again*.
+    fn settle_ui(&mut self, ui: &mut Ui) {
+        if let Some(r) = &self.search {
+            super::linear_model::settle_progress(ui, r);
+        } else if super::linear_model::settle_again(ui, self.setup.as_ref().and_then(|s| s.settle.as_ref())) {
+            self.find_settle(std::time::Duration::ZERO);
+        }
+    }
+
     fn plots(&self, ui: &mut Ui, cursor: Option<f64>) {
         if self.res.is_empty() {
-            if self.job.is_none() && self.error.is_none() {
+            if self.job.is_none() && self.error.is_none() && self.search.is_none() {
                 ui.label("Tick an input and press ▶ Run.");
             }
             return;
@@ -721,12 +774,14 @@ impl DiagramResponse {
             self.bode.lin_seen = self.seen;
             self.bode.lin.clear();
         }
+        let Some(settle) = &s.settle else { return };
         let mut new = false;
         let flat_names: Vec<String> = s.outputs.iter().map(|o| o.1.clone()).collect();
         for i in self.ins.iter().filter(|i| i.on) {
             if !self.bode.lin.contains_key(&i.name) {
-                let op = s.settle.state();
-                self.bode.lin.insert(i.name.clone(), s.flat.linear_loop_at(&s.name, i.id, &flat_names, op));
+                let lin = if matches!(settle, crate::scape::Settle::TimeOut { .. }) { Err("the operating point is not known".into()) }
+                          else { s.flat.linear_loop_at(&s.name, i.id, &flat_names, settle.state()) };
+                self.bode.lin.insert(i.name.clone(), lin);
                 new = true;
             }
         }
@@ -963,7 +1018,11 @@ impl DiagramResponse {
         }
         // WP55: the operating point, and limits that are active there
         let units = |n: &str| s.outputs.iter().find(|o| o.1 == n).map(|o| o.2.clone()).unwrap_or_default();
-        it.push(Item::Note(crate::scape::Diagram::settle_text(&s.settle, &units)));
+        match (self.timed_out(), &s.settle) {
+            (Some(i), _) => it.push(i),
+            (None, Some(p)) => it.push(Item::Note(Diagram::settle_text(p, &units))),
+            (None, None) => {}
+        }
         let mut active: Vec<String> = vec![];
         for i in &on {
             if let Some(Ok(l)) = self.bode.lin.get(&i.name) {
@@ -1094,6 +1153,7 @@ impl DiagramResponse {
                         }
                     });
                 }
+                self.settle_ui(ui);
                 results_box(ui, &self.bode.summary, "resp_bode_summary");
                 math_link_row(ui);
                 if let Some(msg) = julia_box(ui, &self.bode.julia, self.bode.julia_file.as_deref(), "resp_bode_julia") {
@@ -1483,6 +1543,45 @@ mod tests {
         reg.live_diagram_version += 1;
         model.sel = SysSel::Builder;
         r.follow(reg, &model.sel);
+        // (on a busy computer the operating point comes later)
+        while r.search.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            r.follow(reg, &model.sel);
+        }
+    }
+
+    /// A search for the operating point that runs out of time: no linear curve, and the page says why;
+    /// *Try again* finds it, and the step comes after the diagram has settled.
+    #[test]
+    fn no_linear_curve_without_the_operating_point() {
+        use crate::scape::Settle;
+        let mut d = model(1);
+        let r0 = d.by_name("Ref").unwrap().id;
+        d.block_mut(r0).unwrap().kind = BKind::Step { t0: 0.1, y0: 1.0, y1: 2.0 };
+        let (mut reg, mut m) = (Registry::new(std::env::temp_dir()), SharedModel::new());
+        let mut r = DiagramResponse::new();
+        show(&mut r, &mut reg, &mut m, &d);
+        let Some(Settle::Settled { t, .. }) = r.setup.as_ref().unwrap().settle.clone() else { panic!("settles at y = 1") };
+        let t0 = r.ins[0].t0;
+        assert!(t0 >= t && r.duration >= d.stop_time + t, "the step at {t0} s, settled at {t} s");
+        r.ensure_lin();
+        assert!(r.lin_curve("Ref", 0).is_some());
+        // the same diagram, out of time
+        r.ins.clear();
+        r.seen = u64::MAX;
+        r.follow(&reg, &m.sel);
+        r.search = None;
+        r.fresh = vec!["Ref".into()];
+        r.ins[0].t0 = 0.1;
+        r.settled(Settle::TimeOut { t: 0.4, max_t: 10.0 });
+        r.ensure_lin();
+        assert!(r.lin_curve("Ref", 0).is_none() && r.ins[0].t0 == 0.1);
+        for s in [r.timed_out().into_iter().collect(), r.bode_summary()] {
+            assert!(s.iter().any(|i| matches!(i, Item::Bad(t) if t.contains("not found in time"))));
+        }
+        r.find_settle(crate::scape::SETTLE_LIMIT);
+        r.ensure_lin();
+        assert!(r.lin_curve("Ref", 0).is_some() && r.ins[0].t0 == t0 && r.timed_out().is_none());
     }
 
     /// Adding a Scope signal after a sweep, and ticking no input at all: no crash (A8, A9).

@@ -509,6 +509,8 @@ pub struct DiagramLinear {
     lins: Vec<(String, Result<crate::scape::LoopLinear, String>)>,
     /// where the diagram settles with the sources held (WP55): the operating point
     settle: Option<crate::scape::Settle>,
+    /// the search for it, while it runs
+    search: Option<crate::scape::SettleRun>,
     lti: Option<Lti>,
     names: LtiNames,
     view: LtiView,
@@ -522,7 +524,7 @@ pub struct DiagramLinear {
 
 impl DiagramLinear {
     pub fn new() -> Self {
-        DiagramLinear { scope: Scope::Diagram, seen: u64::MAX, name: String::new(), flat: None, ins: vec![], outs: vec![], lins: vec![], settle: None,
+        DiagramLinear { scope: Scope::Diagram, seen: u64::MAX, name: String::new(), flat: None, ins: vec![], outs: vec![], lins: vec![], settle: None, search: None,
                         lti: None, names: LtiNames::default(), view: LtiView::new(), summary: vec![], items: vec![], julia: String::new(),
                         julia_file: None, dirty: true, view_gen: u64::MAX }
     }
@@ -569,6 +571,7 @@ impl DiagramLinear {
                 self.flat = Some(flat);
                 self.lins.clear();
                 self.settle = None;
+                self.search = None;
                 self.dirty = true;
             }
         }
@@ -578,12 +581,25 @@ impl DiagramLinear {
     fn compute(&mut self) {
         self.dirty = false;
         let Some(flat) = &self.flat else { return };
+        if self.settle.is_none() && self.ins.iter().any(|i| i.2) {
+            let run = self.search.take().unwrap_or_else(|| crate::scape::SettleRun::start(flat, &self.name, settle_limit()));
+            self.settle = run.poll(settle_wait());
+            if self.settle.is_none() {
+                self.search = Some(run);
+            }
+        }
+        // no operating point (yet): no linear model, and none of the diagram before
+        if !matches!(&self.settle, Some(s) if !matches!(s, crate::scape::Settle::TimeOut { .. })) {
+            self.summary = self.settle.iter().map(|s| Item::Bad(crate::scape::Diagram::settle_text(s, &|_| String::new()))).collect();
+            self.lti = None;
+            self.items.clear();
+            self.julia.clear();
+            self.julia_file = None;
+            return;
+        }
         let all: Vec<String> = self.outs.iter().map(|o| o.1.clone()).collect();
         for (id, n, on) in &self.ins {
             if *on && !self.lins.iter().any(|l| l.0 == *n) {
-                if self.settle.is_none() {
-                    self.settle = Some(flat.settle_for_analysis(&self.name));
-                }
                 let op = self.settle.as_ref().and_then(|s| s.state());
                 self.lins.push((n.clone(), flat.linear_loop_at(&self.name, *id, &all, op)));
             }
@@ -681,6 +697,11 @@ impl DiagramLinear {
               view: &mut View3D) -> bool {
         let mut to_plant = false;
         let mut ch = false;
+        if let Some(s) = self.search.as_ref().and_then(|r| r.poll(std::time::Duration::ZERO)) {
+            self.settle = Some(s);
+            self.search = None;
+            self.dirty = true;
+        }
         controls_panel(ui, "lm_controls", |ui| {
             deco(ui, Slot::Header);
             sys.ui(ui, &shared.registry, &mut shared.model);
@@ -712,7 +733,14 @@ impl DiagramLinear {
         egui::CentralPanel::default().show(ui, |ui| {
             let right = |ui: &mut Ui| {
                 ui.label(RichText::new("∂ Linear model of the whole diagram").heading().color(pal().heading));
+                if let Some(r) = &self.search {
+                    settle_progress(ui, r);
+                }
                 results_box(ui, &self.summary, "lm_summary");
+                if settle_again(ui, self.settle.as_ref()) {
+                    self.settle = None;
+                    self.dirty = true;
+                }
                 if let Some(msg) = julia_box(ui, &self.julia, self.julia_file.as_deref(), "lm_julia") {
                     shared.status = msg;
                 }
@@ -727,6 +755,8 @@ impl DiagramLinear {
             top_split_w(ui, "lm", 0.45, 0.4, |ui, h| view.ui(ui, h, true), right);
             if let Some(g) = self.lti.clone() {
                 self.view.plots(ui, &g, &self.names, "lm");
+            } else if self.ins.iter().any(|i| i.2) && self.outs.iter().any(|o| o.3) {
+                ui.label(if self.search.is_some() { "The linear model follows when the operating point is found." } else { "No linear model: see above." });
             } else {
                 ui.label("Tick an input and an output on the left.");
             }
@@ -735,9 +765,69 @@ impl DiagramLinear {
     }
 }
 
+/// The time for the search for the operating point; hook MUJOCO_LAB_SETTLE_LIMIT=<s> (0: it runs out of
+/// time at once, for a picture of that).
+pub(super) fn settle_limit() -> std::time::Duration {
+    std::env::var("MUJOCO_LAB_SETTLE_LIMIT").ok().and_then(|v| v.parse().ok()).map_or(crate::scape::SETTLE_LIMIT, std::time::Duration::from_secs)
+}
+
+/// How long a page waits for the operating point before it is drawn without it: most models are ready
+/// by then. A picture (screenshot hook) waits for all of it.
+pub(super) fn settle_wait() -> std::time::Duration {
+    if std::env::var_os("MUJOCO_LAB_SCREENSHOT").is_some() { settle_limit() } else { std::time::Duration::from_millis(100) }
+}
+
+/// The search for the operating point as a progress bar.
+pub(super) fn settle_progress(ui: &mut Ui, r: &crate::scape::SettleRun) {
+    let (t, max_t) = r.reached();
+    ui.add(egui::ProgressBar::new((t / max_t) as f32).text(format!("Finding the operating point… t = {t:.0} of at most {max_t:.0} s")))
+        .on_hover_text("The diagram runs with its sources held at their values at t = 0, until the time by which it should have settled");
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+}
+
+/// *Try again* after a search that ran out of time; true when clicked.
+pub(super) fn settle_again(ui: &mut Ui, s: Option<&crate::scape::Settle>) -> bool {
+    matches!(s, Some(crate::scape::Settle::TimeOut { .. })) && ui.button("⟲ Try again").on_hover_text("Search for the operating point again").clicked()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No operating point in time: no linear model and no numbers of the diagram before; the next search
+    /// gives them (first-order lag 1/(0.2 s + 1): pole at −5).
+    #[test]
+    fn no_linear_model_without_the_operating_point() {
+        use crate::scape::{BKind, Diagram, PortRef, Settle, Wire};
+        let mut d = Diagram { stop_time: 1.0, ..Default::default() };
+        let r = d.add_named("Ref", BKind::Step { t0: 0.1, y0: 1.0, y1: 2.0 }, [0.0, 0.0]);
+        let g = d.add_named("Lag", BKind::TransferFcn { num: vec![1.0], den: vec![0.2, 1.0] }, [200.0, 0.0]);
+        let s = d.add_named("Scope", BKind::Scope { n: 1 }, [400.0, 0.0]);
+        d.wires.push(Wire::new(PortRef::new(r, "y"), PortRef::new(g, "u")));
+        d.wires.push(Wire::new(PortRef::new(g, "y"), PortRef::new(s, "in1")));
+        let flat = d.flat();
+        let mut p = DiagramLinear::new();
+        p.name = format!("no_op_{}", std::process::id());
+        p.ins = flat.test_inputs().into_iter().map(|(id, n)| (id, n, true)).collect();
+        p.outs = flat.scope_signals().into_iter().map(|(n, _)| (n.clone(), n, String::new(), true)).collect();
+        p.flat = Some(flat);
+        let find = |p: &mut DiagramLinear| {
+            p.settle = None;
+            p.compute();
+            while p.settle.is_none() {
+                p.compute();
+            }
+        };
+        find(&mut p);
+        let pole = |p: &DiagramLinear| p.lti.as_ref().map(|g| g.a[(0, 0)]);
+        assert!((pole(&p).unwrap() + 5.0).abs() < 1e-6);
+        p.settle = Some(Settle::TimeOut { t: 0.4, max_t: 10.0 });
+        p.compute();
+        assert!(pole(&p).is_none() && p.items.is_empty() && p.julia.is_empty());
+        assert!(matches!(&p.summary[..], [Item::Bad(t)] if t.contains("not found in time") && t.contains("0.4")));
+        find(&mut p);
+        assert!((pole(&p).unwrap() + 5.0).abs() < 1e-6 && !p.julia.is_empty());
+    }
 
     /// Review F4/H3: with ZOH, a pole faster than π/Ts is flagged as aliased; Tustin and a fine Ts
     /// are not. 1/(s² + 2·0.3·163.5 s + 163.5²) at Ts = 0.05 (π/Ts = 62.8 rad/s).

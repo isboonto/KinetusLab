@@ -162,7 +162,7 @@ impl FreqTab {
             // q = 0 is not an equilibrium (e.g. a link modelled horizontally): measure about the rest position
             let acc0 = lin.qacc_norm;
             match p.rest_state(&zero, 120.0) {
-                Some((x, t)) => {
+                Ok((x, t)) => {
                     lin = core::linearize(&p, &x, &u0, 1e-6, true);
                     self.x0 = x;
                     self.rest_note = Some(Item::Warn(format!(
@@ -170,7 +170,14 @@ impl FreqTab {
                          after {} s; the sweep and the linear model are taken about that rest position.",
                         p.start_text(), fmt(acc0), fmt(t))));
                 }
-                None => {
+                Err(Some(t)) => {
+                    self.rest_note = Some(Item::Warn(format!(
+                        "{} is not an equilibrium, and the rest position was not found in time (the search had reached t = {} s of \
+                         at most 120 s): the computer is busy, or the model is slow to run. The measured response may be about a \
+                         moving trajectory, and the linear model is about {}. Close other programs and open the page again.",
+                        p.start_text(), fmt(t), p.start_text())));
+                }
+                Err(None) => {
                     self.rest_note = Some(Item::Warn(format!(
                         "{} is not an equilibrium and the unforced system does not come to rest, so the measured \
                          response is about a moving trajectory and will not match the linear model.", p.start_text())));

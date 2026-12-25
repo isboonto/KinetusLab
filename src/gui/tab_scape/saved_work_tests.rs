@@ -398,6 +398,120 @@ fn julia_function_code_follows_its_block() {
     }
 }
 
+/// Two model files of one name in different folders (week1\pendulum, week2\pendulum) keep their own Julia
+/// Function code: opened, reopened, saved, moved, copied, and with a block added later.
+#[test]
+fn model_files_of_one_name_keep_their_own_code() {
+    // (the scripts folder is the user's own without this)
+    if std::env::var_os("MUJOCO_LAB_MODELS").is_none() {
+        eprintln!("not tested: MUJOCO_LAB_MODELS is not set");
+        return;
+    }
+    let scripts = super::super::tab_julia::script_folder();
+    let m = format!("tw{}", std::process::id());
+    let model = |x: f32| {
+        let mut d = scape::blank();
+        d.add_named("Fn", BKind::JuliaFcn { n_in: 1, n_out: 1 }, [x, 0.0]);
+        d
+    };
+    let root = dir("weeks");
+    let at = |w: &str| {
+        std::fs::create_dir_all(root.join(w)).unwrap();
+        root.join(w).join(format!("{m}.kinetus"))
+    };
+    let (w1, w2) = (at("week1"), at("week2"));
+    scape::save_file(&w1, &m, &model(0.0)).unwrap();
+    scape::save_file(&w2, &m, &model(50.0)).unwrap();
+    let code = |r: &Rig| r.t.code_files().into_values().next().expect("a code file");
+    let read = |r: &Rig| std::fs::read_to_string(code(r)).unwrap_or_default();
+    let open = |r: &mut Rig, p: &std::path::Path| {
+        r.t.open_path(p);
+        r.n(3);
+        assert!(!r.t.modified(), "opening {} changes nothing to save", p.display());
+    };
+    std::fs::write(scripts.join(format!("{m}_Fn.jl")), "week 1").unwrap();
+
+    let mut r = Rig::new();
+    open(&mut r, &w1);
+    assert_eq!(code(&r), scripts.join(format!("{m}_Fn.jl")));
+    // the second one starts from a copy, says so, and its controller includes that copy
+    open(&mut r, &w2);
+    assert_ne!(code(&r), scripts.join(format!("{m}_Fn.jl")), "week 2 uses week 1's file");
+    assert_eq!(read(&r), "week 1");
+    let msg = r.t.msg.clone().unwrap();
+    assert!(msg.0 && msg.1.contains("week1") && msg.1.contains(&r.t.name), "{msg:?}");
+    let ctl = r.t.diagram.julia_controller(&r.t.name).unwrap_or_default();
+    assert!(ctl.contains(&*code(&r).file_name().unwrap().to_string_lossy()));
+    std::fs::write(code(&r), "week 2").unwrap();
+    // each has its own again, also after a restart, without saving the model
+    open(&mut r, &w1);
+    assert_eq!(read(&r), "week 1");
+    r = Rig::new();
+    open(&mut r, &w2);
+    assert_eq!(read(&r), "week 2");
+    // week 2 moved before it was ever saved, then saved and moved
+    let w2b = at("week2b");
+    std::fs::rename(&w2, &w2b).unwrap();
+    open(&mut r, &w2b);
+    assert_eq!(read(&r), "week 2");
+    r.t.save_to(&w2b);
+    open(&mut r, &w2b);
+    assert_eq!(read(&r), "week 2");
+    let w2c = at("week2c");
+    std::fs::rename(&w2b, &w2c).unwrap();
+    open(&mut r, &w2c);
+    assert_eq!(read(&r), "week 2");
+    // week 1 moved keeps its name and code
+    let w1b = at("week1b");
+    std::fs::rename(&w1, &w1b).unwrap();
+    open(&mut r, &w1b);
+    assert_eq!((read(&r).as_str(), r.t.name.as_str()), ("week 1", m.as_str()));
+    // Save as under the same file name in another folder: a copy of its own
+    let w3 = at("week3");
+    let said = r.t.save_to(&w3);
+    r.n(3);
+    assert!(said.contains(&r.t.name) && r.t.name != m, "{said}");
+    assert_eq!(read(&r), "week 1");
+    std::fs::write(code(&r), "week 3").unwrap();
+    open(&mut r, &w1b);
+    assert_eq!(read(&r), "week 1");
+    open(&mut r, &w2c);
+    assert_eq!(read(&r), "week 2");
+    open(&mut r, &w3);
+    assert_eq!(read(&r), "week 3");
+    // a file copied in Windows: starts from the code of the one it is a copy of
+    let w4 = at("week4");
+    std::fs::copy(&w2c, &w4).unwrap();
+    open(&mut r, &w4);
+    assert_eq!(read(&r), "week 2");
+    std::fs::write(code(&r), "week 4").unwrap();
+    open(&mut r, &w2c);
+    assert_eq!(read(&r), "week 2");
+    // undo back to the model opened before, and redo
+    open(&mut r, &w1b);
+    open(&mut r, &w4);
+    r.t.undo();
+    r.n(3);
+    assert_eq!(read(&r), "week 1");
+    r.t.redo();
+    r.n(3);
+    assert_eq!(read(&r), "week 4");
+    open(&mut r, &w4);
+    assert_eq!(read(&r), "week 4");
+    // a Julia Function block added to a model without one: a new template, not another model's code
+    let w5 = at("week5");
+    scape::save_file(&w5, &m, &scape::blank()).unwrap();
+    open(&mut r, &w5);
+    r.t.diagram.add_named("Fn", BKind::JuliaFcn { n_in: 1, n_out: 1 }, [0.0, 0.0]);
+    r.n(3);
+    assert!(!code(&r).exists(), "{}", code(&r).display());
+    open(&mut r, &w1b);
+    assert_eq!(read(&r), "week 1");
+    for e in std::fs::read_dir(&scripts).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&m)) {
+        let _ = std::fs::remove_file(e.path());
+    }
+}
+
 /// B12: a Transfer Fcn's coefficients take expressions, also of a parameter, and keep them; a text that
 /// does not evaluate is said to be wrong, and the block keeps its coefficients.
 #[test]

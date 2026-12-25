@@ -258,7 +258,9 @@ sine, square, free response), and d_in / d_out for an input disturbance (added t
 disturbance (added to the measured output): none, step, pulse or sine. For the KinetusLab diagram the page steps one
 source block of the whole diagram (a closed loop stays closed) and says where it starts: the operating point is where
 the diagram settles with every source held at its value at t = 0; when the diagram is not at rest at t = 0, the step
-comes after it has settled and the run is longer by that time. **Simulation time** is set above each diagram. Every
+comes after it has settled and the run is longer by that time. The search for that point runs in the background, for up
+to 45 s of computing. If the time runs out (a busy computer), the page says so and has *⟲ Try again*, and there is no
+linear model, because one about a wrong point would mislead; `lab_linearize` in Julia then gives an error. **Simulation time** is set above each diagram. Every
 change re-runs the simulation while *Re-run on every change* is ticked (the default); otherwise press ▶ Run.
 
 **Times.** Above each diagram: **Simulation time**; on the Control (Julia) page the controller's **Sampling time Ts**
@@ -629,7 +631,11 @@ start of each run), and returns one number or a tuple of m. When the ports chang
 new template (the old file is kept as `.bak`). A block in a subsystem has the subsystem's name in front
 (`<model>_Ctl_Fn.jl`), and a block named like a file KinetusLab writes gets `_fcn` (`<model>_Controller_fcn.jl`). The
 code follows its block: rename the block or the model, group it, or *Save as…*, and the file is copied to the new name;
-a new model never takes over the code of an earlier one (it is then named `my_model2`). KinetusLab's own simulator does not run Julia, so ▶ Run of a model
+a new model never takes over the code of an earlier one (it is then named `my_model2`). Two model files of the same
+name in different folders (`week1\pendulum`, `week2\pendulum`) keep their own code: the second one opened or saved is named
+`pendulum2` in KinetusLab, starts from a copy of the code, and a message says so (which file has which name is kept in
+`code_names.json` beside the settings). A model in the system list shares its code with the model it was added from. The
+code is not inside the model file: send its `.jl` file too when you give the model to somebody. KinetusLab's own simulator does not run Julia, so ▶ Run of a model
 with this block writes `<model>_run.jl` and runs it in Julia Editor (starting it if needed); the diagram's 3-D view and
 Scopes follow the run live. The generated controller calls the function at every sample Ts.
 
