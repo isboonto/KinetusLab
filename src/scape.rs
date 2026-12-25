@@ -3688,7 +3688,7 @@ impl Diagram {
              <visual>\n  <global offwidth=\"2048\" offheight=\"2048\"/>\n  <quality shadowsize=\"4096\"/>\n  <headlight ambient=\".35 .35 .35\" diffuse=\".5 .5 .5\"/>\n</visual>\n\
              <asset>\n  <texture name=\"sky\" type=\"skybox\" builtin=\"gradient\" rgb1=\".96 .97 1\" rgb2=\".78 .82 .9\" width=\"256\" height=\"256\"/>\n  \
              <texture name=\"grid\" type=\"2d\" builtin=\"checker\" rgb1=\".93 .93 .93\" rgb2=\".84 .85 .88\" width=\"512\" height=\"512\"/>\n  \
-             <material name=\"grid\" texture=\"grid\" texrepeat=\"1.6667 1.6667\" texuniform=\"true\" reflectance=\"0.08\"/>\n</asset>\n\
+             <material name=\"grid\" texture=\"grid\" texrepeat=\"1.6667 1.6667\" texuniform=\"true\"/>\n</asset>\n\
              <worldbody>\n  {}\n  <geom name=\"floor\" type=\"plane\" size=\"{floor} {floor} .1\" pos=\"0 0 {}\" material=\"grid\"/>\n",
             g(dt), self.integrator.mjcf(), v3(gv), crate::models::LIGHT, g(floor_z));
         if roams {
@@ -8401,6 +8401,27 @@ impl Diagram {
         // a band: connected groups over `adj`, each laid out in columns by its distance from a root
         let mut placed = vec![false; n];
         let mut bands: Vec<Vec<Vec<usize>>> = vec![]; // band → columns → blocks
+        // a subsystem hung on several parts of the mechanism and with frames only (a rig's look):
+        // right of all of them, on top of its column, so its wires do not run back through the drawing
+        let hung: Vec<usize> = (0..n).filter(|&i| {
+            let near: std::collections::HashSet<usize> = frame_adj[i].iter().copied().collect();
+            near.len() > 1 && matches!(self.blocks[i].kind, BKind::Subsystem { .. })
+                && self.blocks[i].kind.ports().iter().all(|p| p.kind == PortKind::Frame)
+                // the rest of the mechanism does not hang on it
+                && {
+                    let start = frame_adj[i][0];
+                    let mut seen = std::collections::HashSet::from([i, start]);
+                    let mut todo = vec![start];
+                    while let Some(k) = todo.pop() {
+                        for &j in &frame_adj[k] {
+                            if seen.insert(j) {
+                                todo.push(j);
+                            }
+                        }
+                    }
+                    near.iter().all(|j| seen.contains(j))
+                }
+        }).collect();
         let band_of = |adj: &Vec<Vec<usize>>, root_first: &dyn Fn(usize) -> u8, placed: &mut Vec<bool>| {
             let mut roots: Vec<usize> = (0..n).filter(|&i| !placed[i] && !adj[i].is_empty()).collect();
             roots.sort_by_key(|&i| (root_first(i), i));
@@ -8430,8 +8451,22 @@ impl Diagram {
         };
         let kinds: Vec<&BKind> = self.blocks.iter().map(|b| &b.kind).collect();
         let mech_root = |i: usize| match kinds[i] { BKind::World => 0, BKind::ConnPort { .. } => 1, _ => 2 };
+        for &i in &hung {
+            placed[i] = true;
+        }
         for g in band_of(&frame_adj, &mech_root, &mut placed) {
             bands.push(g);
+        }
+        for &i in &hung {
+            let at = |j: &usize| bands.iter().enumerate().find_map(|(g, cols)| cols.iter().position(|c| c.contains(j)).map(|c| (g, c)));
+            let Some((g, c)) = frame_adj[i].iter().filter_map(at).max_by_key(|&(_, c)| c) else {
+                placed[i] = false;
+                continue;
+            };
+            if bands[g].len() <= c + 1 {
+                bands[g].push(vec![]);
+            }
+            bands[g][c + 1].insert(0, i);
         }
         let elec_root = |i: usize| match kinds[i] {
             BKind::VoltageSource { .. } | BKind::CurrentSource { .. } => 0,
@@ -8666,6 +8701,90 @@ fn furuta_look(d: &mut Diagram, world: u32, h: f64, arm: u32, tip: u32, pos: [f3
     part(d, at, tip, "PivotBlock", [-0.03, 0.0, 0.0], Axis::Y, 90.0, solid(Shape::Cylinder, [0.02, 0.05, 0.0], 0.0, Inertia::PointMass, BLACK));
 }
 
+/// The look of a cart-pole lab rig, with look-only parts (mass 0) in one subsystem *RigLook*: the
+/// cart's linear bearings run on two steel shafts, driven by a belt from a motor at the end, over a
+/// beam with a scale (black and white, 0.1 m each) on two trestles; the cart carries a top plate, the
+/// pole's bearing, its angle sensor at the back and a pointer on the scale; the pole has a clamp and
+/// an end cap. The pole swings in front of the cart ([`pole_y`]) and clears the floor when it falls.
+/// `cart` and `pole` are the joints, `size` the cart's box, `rail` its height, `rod` the pole's radius
+/// and length, `half` half the track's length; `pos` places the block on the canvas.
+#[allow(clippy::too_many_arguments)]
+fn cart_look(d: &mut Diagram, world: u32, cart: u32, pole: u32, size: [f64; 3], rail: f64, rod: [f64; 2], half: f64, pos: [f32; 2]) {
+    let first = d.next_id;
+    let at = &mut Places { pos: [pos[0], pos[1]], k: 0 };
+    let [sx, sy, sz] = size;
+    let (x, y, z) = (Axis::X, Axis::Y, Axis::Z);
+    let look = |s: Shape, sz: [f64; 3], c: [f32; 3]| solid(s, sz, 0.0, Inertia::PointMass, c);
+    let cyl = |r: f64, l: f64, c: [f32; 3]| look(Shape::Cylinder, [r, l, 0.0], c);
+    let bx = |a: f64, b: f64, h: f64, c: [f32; 3]| look(Shape::Box, [a, b, h], c);
+    // the track: shafts under the cart, the beam below them, the scale on its front
+    let shaft = rail - sz / 2.0 - 0.018;
+    let beam = shaft - 0.04;
+    let gauge = 0.32 * sy;
+    for (n, s) in [("Front", -1.0), ("Back", 1.0)] {
+        part(d, at, world, &format!("Shaft{n}"), [0.0, s * gauge, shaft], y, 90.0, cyl(0.009, 2.0 * half, SILVER));
+    }
+    part(d, at, world, "Beam", [0.0, 0.0, beam], z, 0.0, bx(2.0 * half, 0.9 * sy, 0.03, GREY));
+    part(d, at, world, "Belt", [0.0, 0.0, shaft + 0.006], z, 0.0, bx(2.0 * half, 0.012, 0.003, BLACK));
+    part(d, at, world, "Scale", [0.0, -0.45 * sy - 0.0015, beam], z, 0.0, bx(2.0 * half, 0.003, 0.024, WHITE));
+    let n = (10.0 * half).round() as i32 - 1;
+    for (i, k) in (-n..n).filter(|k| k % 2 == 0).enumerate() {
+        part(d, at, world, &format!("Mark{}", i + 1), [(k as f64 + 0.5) / 10.0, -0.45 * sy - 0.0035, beam], z, 0.0, bx(0.1, 0.001, 0.024, BLACK));
+    }
+    // the ends, and the trestles down to a floor the falling pole does not reach
+    let (top, floor) = (beam - 0.015, rail - rod[1] - 0.1);
+    let (h, spread) = (top - floor, 0.15);
+    let tilt = ((spread / h).atan().to_degrees() * 100.0).round() / 100.0;
+    for (n, s) in [("Left", -1.0), ("Right", 1.0)] {
+        part(d, at, world, &format!("End{n}"), [s * (half + 0.015), 0.0, shaft - 0.013], z, 0.0, bx(0.03, 1.1 * sy, 0.085, BLACK));
+        let xl = s * (half - 0.12);
+        for (m, t) in [("Front", -1.0), ("Back", 1.0)] {
+            part(d, at, world, &format!("Leg{n}{m}"), [xl, t * 0.125, (top + floor) / 2.0], x, t * tilt,
+                 look(Shape::Capsule, [0.013, h.hypot(spread) - 0.02, 0.0], BLACK));
+        }
+        part(d, at, world, &format!("Brace{n}"), [xl, 0.0, floor + 0.3 * h], x, 90.0, cyl(0.009, 0.27, BLACK));
+    }
+    part(d, at, world, "BeltMotor", [-half - 0.015, 0.55 * sy + 0.05, shaft], x, 90.0, cyl(0.034, 0.1, GREY));
+    part(d, at, world, "BeltPulley", [-half - 0.015, -0.55 * sy - 0.01, shaft], x, 90.0, cyl(0.014, 0.03, BRASS));
+    // moving with the cart
+    part(d, at, cart, "TopPlate", [0.0, 0.0, sz / 2.0 + 0.004], z, 0.0, bx(sx + 0.02, sy + 0.01, 0.008, SILVER));
+    for (i, (a, b)) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
+        part(d, at, cart, &format!("Bearing{}", i + 1), [0.3 * a * sx, b * gauge, -sz / 2.0 - 0.016], z, 0.0, bx(0.28 * sx, 0.045, 0.032, BLACK));
+    }
+    part(d, at, cart, "PoleBearing", [0.0, -sy / 2.0 - 0.012, 0.0], x, 90.0, cyl(0.026, 0.024, BLACK));
+    part(d, at, cart, "PoleShaft", [0.0, -sy / 2.0 - 0.035, 0.0], x, 90.0, cyl(0.007, 0.05, SILVER));
+    part(d, at, cart, "AngleSensor", [0.0, sy / 2.0 + 0.025, 0.0], x, 90.0, cyl(0.02, 0.05, BLACK));
+    part(d, at, cart, "Pointer", [0.0, -sy / 2.0 - 0.004, -sz / 2.0 - 0.012], z, 0.0, bx(0.006, 0.004, 0.045, ORANGE));
+    // moving with the pole
+    part(d, at, pole, "Clamp", [0.0, pole_y(size), 0.0], x, 90.0, cyl(0.02f64.max(rod[0] + 0.006), 0.034, BRASS));
+    part(d, at, pole, "EndCap", [0.0, pole_y(size), rod[1]], z, 0.0, cyl(rod[0] + 0.004, 0.03, BLACK));
+    // all in one block with three frames
+    let ids: Vec<u32> = d.blocks.iter().map(|b| b.id).filter(|id| *id >= first).collect();
+    let sid = d.group(&ids).expect("group the look");
+    let mut names: Vec<(String, &str)> = vec![];
+    for w in d.wires.iter_mut().filter(|w| w.b.block == sid) {
+        let n = if w.a.block == world { "Track" } else if w.a.block == cart { "Cart" } else { "Pole" };
+        names.push((std::mem::replace(&mut w.b.port, n.into()), n));
+    }
+    let b = d.block_mut(sid).unwrap();
+    (b.name, b.pos) = ("RigLook".into(), pos);
+    if let BKind::Subsystem { inner, mask } = &mut b.kind {
+        for (old, new) in names {
+            inner.blocks.iter_mut().find(|p| p.name == old).expect("connection port").name = new.into();
+        }
+        *mask = Some(Mask { icon: "Rig\n(look only)".into(), params: vec![],
+                            description: "What the rig looks like: track, trestles, belt motor, the cart's bearings and top plate, the pole's clamp and \
+                                          cap. No part has mass, so the motion does not change; delete the block and only the look goes. Ctrl+U looks \
+                                          under the mask.".into() });
+    }
+}
+
+/// Where the pole of a [`cart_look`] rig swings: in front of the cart (y [m] from the cart's middle).
+/// The motion in the x–z plane does not depend on it.
+fn pole_y(size: [f64; 3]) -> f64 {
+    r5(-size[1] / 2.0 - 0.045)
+}
+
 impl Diagram {
     fn wire(&mut self, a: u32, pa: &str, b: u32, pb: &str) {
         self.connect(PortRef::new(a, pa), PortRef::new(b, pb)).expect("template wire");
@@ -8763,11 +8882,12 @@ pub fn double_pendulum() -> Diagram {
 pub fn cart_pole_pid() -> Diagram {
     let mut d = Diagram { stop_time: 6.0, ..Default::default() };
     let w = d.add(BKind::World, [30.0, 60.0]);
+    let size = [0.3, 0.2, 0.1];
     let rail = d.add_named("Rail", BKind::Transform { t: [0.0, 0.0, 0.3], axis: Axis::Z, angle: 0.0 }, [170.0, 60.0]);
     let cj = d.add_named("Cart", BKind::Prismatic(JointSpec { c: 0.1, actuated: true, sense_q: true, ..JointSpec::new(Axis::X) }), [320.0, 60.0]);
-    let cb = d.add_named("CartBody", solid(Shape::Box, [0.3, 0.2, 0.1], 1.0, Inertia::FromShape, BLUE), [470.0, 0.0]);
+    let cb = d.add_named("CartBody", solid(Shape::Box, size, 1.0, Inertia::FromShape, BLUE), [470.0, 0.0]);
     let pj = d.add_named("Pole", BKind::Revolute(JointSpec { q0: 5.0, sense_q: true, ..JointSpec::new(Axis::Y) }), [470.0, 110.0]);
-    let pc = d.add_named("PoleCentre", tr([0.0, 0.0, 0.3]), [620.0, 60.0]);
+    let pc = d.add_named("PoleCentre", tr([0.0, pole_y(size), 0.3]), [620.0, 60.0]);
     let pr = d.add_named("PoleRod", solid(Shape::Cylinder, [0.015, 0.6, 0.0], 0.2, Inertia::FromShape, ORANGE), [770.0, 60.0]);
     let g = d.add_named("Upright", BKind::Constant { v: 0.0 }, [30.0, 300.0]);
     let s = d.add_named("Error", BKind::Sum { signs: "-+".into() }, [170.0, 300.0]);
@@ -8785,6 +8905,7 @@ pub fn cart_pole_pid() -> Diagram {
     d.wire(c, "y", cj, "f");
     d.wire(pj, "q", sc, "in1");
     d.wire(cj, "p", sc, "in2");
+    cart_look(&mut d, w, cj, pj, size, 0.3, [0.015, 0.6], 0.75, [620.0, -60.0]);
     d
 }
 
@@ -9831,12 +9952,13 @@ pub fn lab_closed_loop_transfer_function() -> Diagram {
 pub fn lab_inverted_pendulum() -> Diagram {
     let mut d = Diagram { stop_time: 10.0, ..Default::default() };
     let w = d.add(BKind::World, [30.0, 60.0]);
+    let size = [0.2, 0.16, 0.07];
     let rail = d.add_named("Rail", tr([0.0, 0.0, 0.3]), [170.0, 60.0]);
     let cj = d.add_named("Cart", BKind::Prismatic(JointSpec { c: 0.5, actuated: true, ..JointSpec::new(Axis::X) }), [320.0, 60.0]);
-    let cb = d.add_named("CartBody", solid(Shape::Box, [0.2, 0.16, 0.07], 1.0, Inertia::FromShape, DARK), [470.0, 0.0]);
+    let cb = d.add_named("CartBody", solid(Shape::Box, size, 1.0, Inertia::FromShape, BLUE), [470.0, 0.0]);
     let pj = d.add_named("Pole", BKind::Revolute(JointSpec { q0: 3.0, c: 0.001, ..JointSpec::new(Axis::Y) }), [470.0, 110.0]);
-    let pc = d.add_named("PoleCentre", tr([0.0, 0.0, 0.3]), [620.0, 60.0]);
-    let pr = d.add_named("PoleRod", solid(Shape::Cylinder, [0.012, 0.6, 0.0], 0.2, Inertia::FromShape, BLUE), [770.0, 60.0]);
+    let pc = d.add_named("PoleCentre", tr([0.0, pole_y(size), 0.3]), [620.0, 60.0]);
+    let pr = d.add_named("PoleRod", solid(Shape::Cylinder, [0.012, 0.6, 0.0], 0.2, Inertia::FromShape, ORANGE), [770.0, 60.0]);
     let xr = d.add_named("CartTarget", BKind::Step { t0: 1.0, y0: 0.0, y1: 0.3 }, [30.0, 300.0]);
     let ex = d.add_named("PositionError", BKind::Sum { signs: "+-".into() }, [170.0, 300.0]);
     let po = d.add_named("PositionPD", BKind::Pid { kp: 0.05, ki: 0.0, kd: 0.1, n: 5.0, lo: -0.2, hi: 0.2 }, [320.0, 300.0]);
@@ -9849,22 +9971,7 @@ pub fn lab_inverted_pendulum() -> Diagram {
     d.wire(cj, "F", pj, "B");
     d.wire(pj, "F", pc, "B");
     d.wire(pc, "F", pr, "R");
-    // the look: rails on end supports, a rack, the cart's motor and pulley, the pole's end cap
-    let at = &mut Places { pos: [170.0, -60.0], k: 0 };
-    let (xa, z) = (Axis::X, Axis::Z);
-    let st = |sz: [f64; 3], c| solid(Shape::Box, sz, 1.0, Inertia::FromShape, c);
-    for (n, y) in [("RailFront", -0.05), ("RailBack", 0.05)] {
-        part(&mut d, at, w, n, [0.0, y, 0.255], Axis::Y, 90.0, solid(Shape::Cylinder, [0.01, 1.6, 0.0], 1.0, Inertia::FromShape, SILVER));
-    }
-    part(&mut d, at, w, "Rack", [0.0, 0.1, 0.27], z, 0.0, st([1.6, 0.015, 0.04], BLACK));
-    for (n, x) in [("Left", -0.82), ("Right", 0.82)] {
-        part(&mut d, at, w, &format!("End{n}"), [x, 0.02, 0.25], z, 0.0, st([0.05, 0.24, 0.08], BLACK));
-        part(&mut d, at, w, &format!("Leg{n}"), [x, 0.02, 0.115], z, 0.0, st([0.04, 0.04, 0.19], BLACK));
-        part(&mut d, at, w, &format!("Foot{n}"), [x, 0.02, 0.01], z, 0.0, st([0.1, 0.26, 0.02], BLACK));
-    }
-    part(&mut d, at, cj, "CartMotor", [0.0, -0.13, 0.0], xa, 90.0, solid(Shape::Cylinder, [0.035, 0.1, 0.0], 0.0, Inertia::PointMass, GREY));
-    part(&mut d, at, cj, "Pulley", [0.0, -0.075, 0.0], xa, 90.0, solid(Shape::Cylinder, [0.025, 0.02, 0.0], 0.0, Inertia::PointMass, BRASS));
-    part(&mut d, at, pj, "EndCap", [0.0, 0.0, 0.6], z, 0.0, solid(Shape::Cylinder, [0.016, 0.03, 0.0], 0.0, Inertia::PointMass, BLACK));
+    cart_look(&mut d, w, cj, pj, size, 0.3, [0.012, 0.6], 0.6, [620.0, -60.0]);
     d.wire(xr, "y", ex, "in1");
     d.wire(cj, "p", ex, "in2");
     d.wire(ex, "y", po, "u");
@@ -9877,7 +9984,7 @@ pub fn lab_inverted_pendulum() -> Diagram {
     d.wire(cj, "p", sc, "in2");
     d.wire(pj, "q", sc, "in3");
     hardware(&mut d, &["CartTarget", "PositionError", "PositionPD", "LeanError", "AnglePID", "Scope"], "CartPendulum", "Inverted\npendulum\n(MuJoCo)",
-             "The cart (1 kg, friction 0.5 N·s/m) on its rails with a 0.6 m, 0.2 kg pole on a hinge (MuJoCo); rails, rack, motor and end supports are look only.",
+             "The cart (1 kg, friction 0.5 N·s/m) on its rails with a 0.6 m, 0.2 kg pole on a hinge (MuJoCo); the track, its trestles, the belt motor and the cart's fittings (the RigLook block) are look only.",
              &[("Cart.f", "Force"), ("Cart.p", "CartPos"), ("Pole.q", "PoleAngle")], [770.0, 260.0]);
     d.card = card("Balance the pole and move the cart 0.3 m: the inner AnglePID holds the pole at the lean the outer PositionPD asks for.",
                   "The PositionPD and AnglePID gains, or the target step.",
@@ -11945,11 +12052,12 @@ pub fn relay_mass_spring() -> Diagram {
 fn cart_pole_plant(k: Vec<f64>, nbar: f64) -> Diagram {
     let mut d = Diagram { stop_time: 6.0, ..Default::default() };
     let w = d.add(BKind::World, [30.0, 60.0]);
+    let size = [0.3, 0.2, 0.1];
     let rail = d.add_named("Rail", BKind::Transform { t: [0.0, 0.0, 0.3], axis: Axis::Z, angle: 0.0 }, [170.0, 60.0]);
     let cj = d.add_named("Cart", BKind::Prismatic(JointSpec { c: 0.1, actuated: true, sense_q: true, sense_v: true, ..JointSpec::new(Axis::X) }), [320.0, 60.0]);
-    let cb = d.add_named("CartBody", solid(Shape::Box, [0.3, 0.2, 0.1], 1.0, Inertia::FromShape, BLUE), [470.0, 0.0]);
+    let cb = d.add_named("CartBody", solid(Shape::Box, size, 1.0, Inertia::FromShape, BLUE), [470.0, 0.0]);
     let pj = d.add_named("Pole", BKind::Revolute(JointSpec { q0: 5.0, sense_q: true, sense_v: true, ..JointSpec::new(Axis::Y) }), [470.0, 110.0]);
-    let pc = d.add_named("PoleCentre", tr([0.0, 0.0, 0.3]), [620.0, 60.0]);
+    let pc = d.add_named("PoleCentre", tr([0.0, pole_y(size), 0.3]), [620.0, 60.0]);
     let pr = d.add_named("PoleRod", solid(Shape::Cylinder, [0.015, 0.6, 0.0], 0.2, Inertia::FromShape, ORANGE), [770.0, 60.0]);
     let r = d.add_named("CartTarget", BKind::Step { t0: 1.0, y0: 0.0, y1: 0.5 }, [30.0, 300.0]);
     let c = d.add_named("LQR", BKind::StateFeedback { k, nbar }, [250.0, 320.0]);
@@ -11972,6 +12080,7 @@ fn cart_pole_plant(k: Vec<f64>, nbar: f64) -> Diagram {
     d.wire(r, "y", sc, "in1");
     d.wire(cj, "p", sc, "in2");
     d.wire(pj, "q", sa, "in1");
+    cart_look(&mut d, w, cj, pj, size, 0.3, [0.015, 0.6], 0.75, [620.0, -60.0]);
     d
 }
 

@@ -833,20 +833,22 @@ Lab 4a DC motor transfer function (MuJoCo vs 115.6/(s(s+3.456)), from the Motor'
 transfer function (MuJoCo vs 57.8/(s²+3.456s+57.8)), and the lab rigs inverted pendulum on a cart, rotary (Furuta) pendulum, ball and beam and
 ball and plate (tracks a circle), each balanced by cascaded loops.
 
-The labs look like the lab hardware: the cruise-control car is a sedan (cabin, glass, lights, wheels) on a 2.5 km
-road; the DC motor stands on a base plate with its shaft through a dial and pointer; the inverted pendulum's cart
-runs on two rails between end supports; the ball and plate is a framed glass plate on a column in a tray, with two
-servos and links; the rotary pendulum stands on a round base with three posts and a top plate, the motor hangs
-under the plate, and the arm (with a counterweight) carries the blue pendulum on a pivot block; the ball and beam
-has a base plate, a beam of two rails between end brackets pivoting on a post at one end, and a motor whose crank
-and link lift the other end. These look-only parts have mass 0 (a Solid with mass 0 is *look only*: it adds no mass
-or inertia, so every lab's rest state is an exact equilibrium; parts fixed to the world are static), so they do not
-change the motion; the ball and beam adds a constant feed-forward torque (*GravityHold*) that holds the level beam
-up, so it rests until the target moves; a rig's base stands on the floor, and long scenery such as the road does
-not set the 3-D view's framing. The hill in Labs 1a/1b stays a force from t = 40 s (the road is drawn flat). The
-crank is a light joint with its own servo that turns it with the beam, because the closed loop through crank and
-link cannot be simulated. A car or other body that travels out of view is followed by the 3-D camera (*Follow* in
-the playback bar; the floor is then large).
+The labs look like the lab hardware: the cruise-control car is a sedan (cabin, glass, lights, wheels) on a 2.5 km road;
+the DC motor stands on a base plate with its shaft through a dial and pointer; the inverted pendulum's cart runs on
+linear bearings along two steel shafts, over a beam with a scale (black and white, 0.1 m each) on trestles, driven by a
+belt motor, and its pole swings in front of the cart (these parts sit in one block, *RigLook*, also in the two
+cart-pole templates; the built-in cart-pole of the Analysis window has the same kind of track); the ball and plate is a
+framed glass plate on a column in a tray, with two servos and links; the rotary pendulum stands on a round base with
+three posts and a top plate, the motor hangs under the plate, and the arm (with a counterweight) carries the blue
+pendulum on a pivot block; the ball and beam has a base plate, a beam of two rails between end brackets pivoting on a
+post at one end, and a motor whose crank and link lift the other end. These look-only parts have mass 0 (a Solid with
+mass 0 is *look only*: it adds no mass or inertia, so every lab's rest state is an exact equilibrium; parts fixed to
+the world are static), so they do not change the motion; the ball and beam adds a constant feed-forward torque
+(*GravityHold*) that holds the level beam up, so it rests until the target moves; a rig's base stands on the floor, and
+long scenery such as the road does not set the 3-D view's framing. The hill in Labs 1a/1b stays a force from t = 40 s
+(the road is drawn flat). The crank is a light joint with its own servo that turns it with the beam, because the closed
+loop through crank and link cannot be simulated. A car or other body that travels out of view is followed by the 3-D
+camera (*Follow* in the playback bar; the floor is then large).
 
 **The Analysis window analyses this diagram.** Always (since 0.10.13 there is no switch and no *Use this model*):
 the diagram, the Analysis window and Julia Editor run one model and one controller. While the Analysis window shows a

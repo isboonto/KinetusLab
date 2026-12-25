@@ -318,22 +318,79 @@ fn two_mass_theory(p: &Params) -> Theory {
 }
 
 // --- Cart-pole -----------------------------------------------------------------------
+/// Drawn like a lab rig: the cart runs on linear bearings along two steel shafts, over a beam with a
+/// scale (a mark every 0.1 m) on trestles, and the pole hangs on a shaft in front of the cart, so it
+/// can swing all the way round. The dynamics are the point masses M and m of the equations only (the
+/// `<inertial>` elements): motion in a plane does not depend on where the parts sit across it.
 fn cartpole_xml(p: &Params) -> String {
     let (mc, m, l, b) = (p["M"], p["m"], p["l"], p["b"]);
+    // the floor lies below the hanging pole; the track is longer than the default run travels
+    let (floor, half) = (-(l + 0.2), 6.0);
+    // the size of the weight at the pole's end follows its mass (drawn larger than solid brass)
+    let r = (0.045 * (m / 0.2).cbrt()).clamp(0.02, 0.09);
+    // group 1: scenery that does not set the 3-D view's framing (View3D::reset_camera)
+    let mut track = String::new();
+    let mut add = |g: String| track += &format!("    <geom {g} group=\"1\"/>\n");
+    for y in [-0.06, 0.06] {
+        add(format!("type=\"cylinder\" fromto=\"{} {y} -.055 {half} {y} -.055\" size=\".009\" material=\"steel\"", -half));
+    }
+    add(format!("name=\"rail\" type=\"box\" size=\"{half} .075 .016\" pos=\"0 0 -.092\" material=\"beam\""));
+    add(format!("type=\"box\" size=\"{half} .0015 .012\" pos=\"0 -.0765 -.092\" material=\"scale\""));
+    let marks = (half * 10.0) as i32 - 1;
+    for i in -marks..=marks {
+        let h = if i % 5 == 0 { 0.012 } else { 0.006 };
+        add(format!("type=\"box\" size=\".0012 .0006 {h}\" pos=\"{} -.0785 {}\" material=\"black\"", i as f64 / 10.0, -0.104 + h));
+    }
+    for x in [-half - 0.02, half + 0.02] {
+        add(format!("type=\"box\" size=\".02 .11 .05\" pos=\"{x} 0 -.075\" material=\"black\""));
+    }
+    for k in -4..4 {
+        let x = 0.75 + 1.5 * k as f64;
+        add(format!("type=\"box\" size=\".03 .07 .008\" pos=\"{x} 0 -.116\" material=\"black\""));
+        for y in [-1.0, 1.0] {
+            add(format!("type=\"capsule\" fromto=\"{x} {} -.124 {x} {} {}\" size=\".014\" material=\"black\"", 0.05 * y, 0.2 * y, floor + 0.02));
+            add(format!("type=\"cylinder\" fromto=\"{x} {y} {floor} {x} {y} {}\" size=\".025\" material=\"black\"", floor + 0.02, y = 0.2 * y));
+        }
+        let z = floor + 0.35 * (-0.124 - floor);
+        add(format!("type=\"capsule\" fromto=\"{x} -.1475 {z} {x} .1475 {z}\" size=\".009\" material=\"black\""));
+    }
+    let mut cart = String::new();
+    for x in [-0.09, 0.09] {
+        for y in [-0.06, 0.06] {
+            cart += &format!("      <geom type=\"box\" size=\".03 .02 .016\" pos=\"{x} {y} -.05\" material=\"black\"/>\n");
+            cart += &format!("      <geom type=\"cylinder\" size=\".006 .003\" pos=\"{} {} .02\" material=\"steel\"/>\n", 1.25 * x, 1.1 * y);
+        }
+    }
     header("cart_pole", true) + &format!(r#"
+  <asset>
+    <material name="floor" texture="grid" texrepeat="1.6667 1.6667" texuniform="true"/>
+    <material name="steel" rgba="0.72 0.74 0.78 1" specular="0.9" shininess="0.8"/>
+    <material name="beam" rgba="0.62 0.64 0.67 1" specular="0.5" shininess="0.4"/>
+    <material name="black" rgba="0.09 0.09 0.1 1" specular="0.4" shininess="0.5"/>
+    <material name="brass" rgba="0.6 0.44 0.16 1" specular="0.3" shininess="0.6"/>
+    <material name="scale" rgba="0.96 0.96 0.93 1" specular="0.1"/>
+  </asset>
+  <statistic extent="3"/>
   <worldbody>
     {LIGHT}
-    <geom name="floor" type="plane" size="4 2 .1" pos="0 0 -0.1" material="grid"/>
-    <geom name="rail" type="capsule" fromto="-3 0 0 3 0 0" size=".012" material="wall"/>
-    <body name="cart">
+    <geom name="floor" type="plane" size="9 5 .1" pos="0 0 {floor}" material="floor"/>
+{track}    <body name="cart">
       <joint name="x" type="slide" axis="1 0 0" damping="{b}"/>
-      <geom type="box" size=".15 .1 .05" mass="{mc}" material="mass"/>
+      <inertial pos="0 0 0" mass="{mc}" diaginertia="{i} {i} {i}"/>
+      <geom type="box" size=".13 .085 .022" pos="0 0 -.012" material="mass"/>
+      <geom type="box" size=".14 .09 .004" pos="0 0 .014" material="beam"/>
+{cart}      <geom type="box" size=".028 .055 .03" pos="0 -.015 0" material="black"/>
+      <geom type="box" size=".045 .03 .018" pos="0 .045 .036" material="black"/>
+      <geom type="cylinder" fromto="0 -.07 0 0 -.1 0" size=".026" material="steel"/>
+      <geom type="cylinder" fromto="0 -.1 0 0 -.13 0" size=".007" material="steel"/>
+      <geom type="box" size=".003 .0015 .016" pos="0 -.0875 -.045" material="accent"/>
       <body name="pole">
         <joint name="theta" type="hinge" axis="0 1 0"/>
         <inertial pos="0 0 {l}" mass="{m}" diaginertia="1e-6 1e-6 1e-6"/>
-        <geom type="capsule" fromto="0 -0.11 0 0 0 0" size=".02" material="rod"/>
-        <geom type="capsule" fromto="0 0 0 0 0 {l}" size=".015" material="rod"/>
-        <geom type="sphere" pos="0 0 {l}" size=".05" material="accent"/>
+        <geom type="cylinder" fromto="0 -.112 0 0 -.142 0" size=".02" material="black"/>
+        <geom type="cylinder" fromto="0 -.127 0 0 -.127 {l}" size=".008" material="rod"/>
+        <geom type="cylinder" fromto="0 {y0} {l} 0 {y1} {l}" size="{r}" material="brass"/>
+        <geom type="cylinder" fromto="0 {y2} {l} 0 -.127 {l}" size="{rb}" material="black"/>
       </body>
     </body>
   </worldbody>
@@ -344,7 +401,7 @@ fn cartpole_xml(p: &Params) -> String {
     <jointvel name="cart_velocity" joint="x"/>
     <jointvel name="pole_rate" joint="theta"/>
   </sensor>
-</mujoco>"#)
+</mujoco>"#, i = 0.01 * mc, y0 = -0.127 - 0.75 * r, y1 = -0.127 + 0.4 * r, y2 = -0.13 - 0.75 * r, rb = 0.3 * r)
 }
 
 fn cartpole_theory(p: &Params) -> Theory {

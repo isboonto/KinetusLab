@@ -172,16 +172,19 @@ impl View3D {
             }
             let r = if m.geom_rbound()[g] > 0.0 { m.geom_rbound()[g] } else { 0.1 };
             let stat = m.body_weldid()[m.geom_bodyid()[g] as usize] == 0;
-            if stat && r > 0.6 {
-                continue; // long static scenery (rails, posts) shouldn't dictate the framing
+            if stat && (r > 0.6 || m.geom_group()[g] == 1) {
+                continue; // long static scenery (rails, posts), or marked as scenery, shouldn't dictate the framing
             }
             let p = s.data.geom_xpos(g);
             if stat && moving && (0..3).any(|k| p[k] < mlo[k] - 2.0 || p[k] > mhi[k] + 2.0) {
                 continue;
             }
+            // a moving part may turn: the ball around it; a fixed one: its real size (the ball around a
+            // rig's long legs would push the camera back)
+            let (p, h) = if stat { s.data.geom_world_box(g) } else { (p, [r; 3]) };
             for k in 0..3 {
-                lo[k] = lo[k].min(p[k] - r);
-                hi[k] = hi[k].max(p[k] + r);
+                lo[k] = lo[k].min(p[k] - h[k]);
+                hi[k] = hi[k].max(p[k] + h[k]);
             }
             any = true;
         }
@@ -213,6 +216,24 @@ impl View3D {
         }
     }
 
+    /// Move the camera back far enough to show all that turns with `body` when the view follows it
+    /// (the camera looks at its centre of mass): a cart's pole, upright or fallen.
+    fn step_back(&mut self, body: i32) {
+        let Some(s) = &self.scene else { return };
+        let mut s = s.lock().unwrap();
+        let m = s.model().clone();
+        s.data.forward();
+        let c = s.data.body_xpos(body as usize);
+        let root = m.body_rootid()[body as usize];
+        let reach = (0..m.ngeom()).filter(|&g| m.body_rootid()[m.geom_bodyid()[g] as usize] == root).map(|g| {
+            let p = s.data.geom_xpos(g);
+            (0..3).map(|k| (p[k] - c[k]).powi(2)).sum::<f64>().sqrt() + m.geom_rbound()[g].max(0.0)
+        }).fold(0.0, f64::max);
+        // half of MuJoCo's 45° view, with a margin
+        let d = 1.15 * reach / 22.5f64.to_radians().tan();
+        s.cam.distance = s.cam.distance.max(d);
+    }
+
     /// The body that travels furthest in the trajectory, if it leaves the 3-D view (> 2.5 m).
     fn far_body(&self) -> Option<i32> {
         let n = self.traj_t.len();
@@ -230,6 +251,9 @@ impl View3D {
         self.traj_t = t;
         self.traj_q = qpos;
         if let Some(b) = self.far_body() {
+            if !self.follow {
+                self.step_back(b);
+            }
             self.set_follow(Some(b));
         }
         self.idx = 0;

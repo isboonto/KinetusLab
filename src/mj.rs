@@ -205,6 +205,10 @@ impl Model {
     pub fn geom_bodyid(&self) -> &[i32] { self.islice(self.raw().geom_bodyid, self.ngeom()) }
     /// For each body, the body it is welded to (0: fixed to the world)
     pub fn body_weldid(&self) -> &[i32] { self.islice(self.raw().body_weldid, self.nbody()) }
+    /// The top body of the tree each body belongs to
+    pub fn body_rootid(&self) -> &[i32] { self.islice(self.raw().body_rootid, self.nbody()) }
+    /// Visualisation group of each geom (0 unless the XML says otherwise)
+    pub fn geom_group(&self) -> &[i32] { self.islice(self.raw().geom_group, self.ngeom()) }
     pub fn geom_rbound(&self) -> &[f64] { self.fslice(self.raw().geom_rbound, self.ngeom()) }
 
     /// Control range of each actuator as MuJoCo applies it: (lo, hi), ±∞ when not limited
@@ -288,6 +292,26 @@ impl Data {
     pub fn geom_xpos(&mut self, g: usize) -> [f64; 3] {
         unsafe {
             let p = (*self.raw).geom_xpos.add(3 * g);
+            [*p, *p.add(1), *p.add(2)]
+        }
+    }
+    /// Half the size of geom `g`'s box along the world's x, y and z axes, and that box's centre (from
+    /// the bounding box MuJoCo keeps for every geom).
+    pub fn geom_world_box(&mut self, g: usize) -> ([f64; 3], [f64; 3]) {
+        unsafe {
+            let a = self.model.raw().geom_aabb.add(6 * g);
+            let r = (*self.raw).geom_xmat.add(9 * g);
+            let p = self.geom_xpos(g);
+            let row = |k: usize, v: usize, abs: bool| (0..3).map(|i| {
+                let c = *r.add(3 * k + i);
+                (if abs { c.abs() } else { c }) * *a.add(v + i)
+            }).sum::<f64>();
+            ([0, 1, 2].map(|k| p[k] + row(k, 0, false)), [0, 1, 2].map(|k| row(k, 3, true)))
+        }
+    }
+    pub fn body_xpos(&mut self, b: usize) -> [f64; 3] {
+        unsafe {
+            let p = (*self.raw).xpos.add(3 * b);
             [*p, *p.add(1), *p.add(2)]
         }
     }

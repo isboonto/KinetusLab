@@ -84,6 +84,43 @@ fn pid_keeps_the_cart_pole_upright() {
     assert!(q.last().unwrap().abs() < 0.02, "pole angle at the end {}", q.last().unwrap());
 }
 
+/// The box the 3-D view frames a fixed part by: a capsule 0.6 m long (radius 0.05 m), lying along x.
+#[test]
+fn a_fixed_part_is_framed_by_its_real_size() {
+    let xml = "<mujoco><worldbody><geom type=\"capsule\" fromto=\"1 2 3 1.5 2 3\" size=\".05\"/></worldbody></mujoco>";
+    let m = kinetuslab::mj::Model::from_xml(xml, None).unwrap();
+    let mut d = kinetuslab::mj::Data::new(&m);
+    d.forward();
+    let (p, h) = d.geom_world_box(0);
+    for (v, want) in p.iter().chain(&h).zip([1.25, 2.0, 3.0, 0.3, 0.05, 0.05]) {
+        assert!((v - want).abs() < 1e-9, "{p:?} {h:?}");
+    }
+}
+
+/// The track, trestles and fittings of the cart-pole rigs are look only: without the RigLook block
+/// every sample of the run is the same, and with it the pole clears the cart and the floor.
+#[test]
+fn the_look_of_the_cart_pole_does_not_change_the_motion() {
+    fn strip(d: &mut Diagram) -> usize {
+        let ids: Vec<u32> = d.blocks.iter().filter(|b| b.name == "RigLook").map(|b| b.id).collect();
+        ids.iter().for_each(|id| d.remove(*id));
+        ids.len() + d.blocks.iter_mut().map(|b| if let BKind::Subsystem { inner, .. } = &mut b.kind { strip(inner) } else { 0 }).sum::<usize>()
+    }
+    for (name, d) in [("pid", scape::cart_pole_pid()), ("lqr", scape::lqr_cart_pole()), ("rig", scape::lab_inverted_pendulum())] {
+        let mut bare = d.clone();
+        assert_eq!(strip(&mut bare), 1, "{name}: one RigLook block");
+        let (a, b) = (run(&d), run(&bare));
+        assert!(a.xml.matches("<geom").count() > b.xml.matches("<geom").count() + 30, "{name}: the look is drawn");
+        assert_eq!(a.qpos.len(), b.qpos.len());
+        let gap = a.qpos.iter().zip(&b.qpos).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
+        assert!(gap < 1e-12, "{name}: the look changes the motion by {gap}");
+        // the fallen pole (0.6 m from the pivot at 0.3 m) stays above the floor
+        let floor = a.xml.lines().find(|l| l.contains("name=\"floor\"")).unwrap();
+        let z: f64 = floor.split("pos=\"").nth(1).unwrap().split('"').next().unwrap().split(' ').nth(2).unwrap().parse().unwrap();
+        assert!(z < 0.3 - 0.6 - 0.05, "{name}: floor at {z}");
+    }
+}
+
 #[test]
 fn a_joint_wired_backwards_moves_the_same_way() {
     // pendulum with the joint's F on the World side and B on the bob side
