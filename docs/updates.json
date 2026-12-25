@@ -2,19 +2,19 @@
     "updates":  [
                     {
                         "part":  "KinetusLab",
-                        "version":  "1.0.0-beta.13",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.13/KinetusLab-1.0.0-beta.13.kinetusupdate",
-                        "sha256":  "a824ac34e7b2302663a94bf48f034227f06723f7d9d848ed3735d51b02370791",
-                        "size":  8788842,
+                        "version":  "1.0.0-beta.14",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.14/KinetusLab-1.0.0-beta.14.kinetusupdate",
+                        "sha256":  "14d77f556aedbe71e723b276686e4fc9b1ea3f92d44e7dd2290f8ecae19c24f9",
+                        "size":  8796534,
                         "requires":  {
                                          "KinetusLab.jl":  "\u003e=1.0.0-beta.2"
                                      },
-                        "notes":  "Each model file keeps its own Julia Function code; the operating-point search has more time and says when it was not finished"
+                        "notes":  "The pendulum on a cart looks like a real lab rig; the 3-D view frames rigs better"
                     },
                     {
                         "part":  "Julia Editor",
                         "version":  "1.0.0-beta.4",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.13/Julia-Editor-1.0.0-beta.4.kinetusupdate",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.14/Julia-Editor-1.0.0-beta.4.kinetusupdate",
                         "sha256":  "4b0448c7905338ce2ce648f3be525a1f594aa2966904693f60d756ad2319e598",
                         "size":  4117331,
                         "requires":  {
@@ -25,15 +25,15 @@
                     {
                         "part":  "KinetusLab.jl",
                         "version":  "1.0.0-beta.2",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.13/KinetusLab.jl-1.0.0-beta.2.kinetusupdate",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.14/KinetusLab.jl-1.0.0-beta.2.kinetusupdate",
                         "sha256":  "0aeeab1ced579ba2de455aa7c29bceb1352c4e0c728631d217288bf7208fe3cb",
                         "size":  2428284,
                         "notes":  "Fixes 42 bugs: safety, lost work, wrong results, the Julia export, and clearer messages"
                     }
                 ],
     "setup":  {
-                  "version":  "1.0.0-beta.13",
-                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.13/KinetusLab-1.0.0-beta.13-Setup.exe",
+                  "version":  "1.0.0-beta.14",
+                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.14/KinetusLab-1.0.0-beta.14-Setup.exe",
                   "notes":  "the full setup (a new Julia or MuJoCo needs it)"
               }
 }
