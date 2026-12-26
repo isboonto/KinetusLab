@@ -2,38 +2,38 @@
     "updates":  [
                     {
                         "part":  "KinetusLab",
-                        "version":  "1.0.0-beta.14",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.14/KinetusLab-1.0.0-beta.14.kinetusupdate",
-                        "sha256":  "14d77f556aedbe71e723b276686e4fc9b1ea3f92d44e7dd2290f8ecae19c24f9",
-                        "size":  8796534,
+                        "version":  "1.0.0-beta.15",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.15/KinetusLab-1.0.0-beta.15.kinetusupdate",
+                        "sha256":  "ddcc214de69a54ec4b69bb30cdf11fa424795fe5e9e12898c1e96276006d6a28",
+                        "size":  8801875,
                         "requires":  {
-                                         "KinetusLab.jl":  "\u003e=1.0.0-beta.2"
+                                         "KinetusLab.jl":  "\u003e=1.0.0-beta.3"
                                      },
-                        "notes":  "The pendulum on a cart looks like a real lab rig; the 3-D view frames rigs better"
+                        "notes":  "Runs end at the end of the track; the plain examples look realistic; step keys in the Julia Editor are no longer lost"
                     },
                     {
                         "part":  "Julia Editor",
-                        "version":  "1.0.0-beta.4",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.14/Julia-Editor-1.0.0-beta.4.kinetusupdate",
-                        "sha256":  "4b0448c7905338ce2ce648f3be525a1f594aa2966904693f60d756ad2319e598",
-                        "size":  4117331,
+                        "version":  "1.0.0-beta.5",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.15/Julia-Editor-1.0.0-beta.5.kinetusupdate",
+                        "sha256":  "ddabd8778703ca69729b7b6cf807c3f06b2dbf0a31c1469e9a933fe2dd503724",
+                        "size":  4116064,
                         "requires":  {
-                                         "KinetusLab.jl":  "\u003e=1.0.0-beta.2"
+                                         "KinetusLab.jl":  "\u003e=1.0.0-beta.3"
                                      },
-                        "notes":  "Fixes 42 bugs: safety, lost work, wrong results, the Julia export, and clearer messages"
+                        "notes":  "Runs end at the end of the track; the plain examples look realistic; step keys in the Julia Editor are no longer lost"
                     },
                     {
                         "part":  "KinetusLab.jl",
-                        "version":  "1.0.0-beta.2",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.14/KinetusLab.jl-1.0.0-beta.2.kinetusupdate",
-                        "sha256":  "0aeeab1ced579ba2de455aa7c29bceb1352c4e0c728631d217288bf7208fe3cb",
-                        "size":  2428284,
-                        "notes":  "Fixes 42 bugs: safety, lost work, wrong results, the Julia export, and clearer messages"
+                        "version":  "1.0.0-beta.3",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.15/KinetusLab.jl-1.0.0-beta.3.kinetusupdate",
+                        "sha256":  "27c5988f23f23db90407ec903eb19e8c18377e097a1fe7774c8cfb4e13fd87eb",
+                        "size":  2434556,
+                        "notes":  "Runs end at the end of the track; the plain examples look realistic; step keys in the Julia Editor are no longer lost"
                     }
                 ],
     "setup":  {
-                  "version":  "1.0.0-beta.14",
-                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.14/KinetusLab-1.0.0-beta.14-Setup.exe",
+                  "version":  "1.0.0-beta.15",
+                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.15/KinetusLab-1.0.0-beta.15-Setup.exe",
                   "notes":  "the full setup (a new Julia or MuJoCo needs it)"
               }
 }
