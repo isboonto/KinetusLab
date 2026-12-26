@@ -27,7 +27,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// Julia Editor's own version (it is built from this crate, but released on its own).
-pub const EDITOR_VERSION: &str = "1.0.0-beta.4";
+pub const EDITOR_VERSION: &str = "1.0.0-beta.5";
 
 /// The file extension of an update file.
 pub const EXT: &str = "kinetusupdate";
