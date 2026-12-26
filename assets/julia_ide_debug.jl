@@ -148,7 +148,10 @@ end
 
 const ACTION = Ref(:none)
 # what the buttons of Julia Editor send (F10, F11, Shift+F11, F5, Shift+F5), and MATLAB's words
-const KEYS = ["\e[21~" => :n, "\e[23~" => :s, "\e[23;2~" => :finish, "\e[15~" => :c, "\e[15;2~" => :quit]
+const KEYS = ["\e[21~" => :n, "\e[23~" => :s, "\e[23;2~" => :finish, "\e[15~" => :c, "\e[15;2~" => :quit,
+              # Windows: a key that arrives before the prompt has the console (a button pressed just after a
+              # stop) comes through libuv, which spells Shift+F11, F5 and Shift+F5 in another way
+              "\e[23\$" => :finish, "\e[[E" => :c, "\e[28~" => :quit]
 const WORDS = Dict("dbstep" => :n, "dbstep in" => :s, "dbstep out" => :finish, "dbcont" => :c, "dbquit" => :quit)
 
 function ask(fr)

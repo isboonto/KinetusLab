@@ -216,6 +216,12 @@ fn red_dots_pause_the_code() {
     let (over, into, out, go, quit) = ("\x1b[21~", "\x1b[23~", "\x1b[23;2~", "\x1b[15~", "\x1b[15;2~");
     r.send(&format!("BREAKS 1\t{f}\x024"));
     r.until("the red dot", 120, |r| r.ctrl.iter().any(|l| l == "DONE 1 ok"));
+    // the prompt knows both spellings of the step keys (Windows' own, for a key that comes too early)
+    let keys = "let D = JuliaLabServer.DEBUGGER[], L = D.LineEdit; k = L.keymap(Dict{Any,Any}[Dict{Any,Any}(a => (s, o...) -> b for (a, b) in \
+                D.KEYS), L.default_keymap, L.escape_defaults]); println(join([L.match_input(k, nothing, IOBuffer(a))(nothing, \
+                nothing) for (a, _) in D.KEYS], ' ')) end\r";
+    let (s, _) = r.run(keys);
+    assert!(s.contains("n s finish c quit finish c quit"), "{s}");
     // in a function: its own variables are the workspace
     r.ctrl.clear();
     r.send(&format!("FILE 2\t{f}"));

@@ -638,6 +638,7 @@ impl JuliaLoop {
                 }
             }
             let t_prev = l.data.time();
+            let q_prev = l.data.qpos().to_vec();
             // F171: MuJoCo zeroes a non-finite or huge control and runs on: the loop is no longer closed
             if l.data.ctrl().iter().any(|v| !v.is_finite() || v.abs() > crate::core::BADCTRL_MAX) {
                 err = Some(format!("MuJoCo ignored the control from t = {} s (non-finite or huge u): the loop is no longer \
@@ -650,6 +651,10 @@ impl JuliaLoop {
             // run is over, or it would never reach t_end (F131)
             if l.data.time() < t_prev + 0.5 * dt || !l.data.qpos().iter().all(|v| v.is_finite()) {
                 err = Some(format!("the simulation became unstable at t = {} s (MuJoCo stopped it: NaN/Inf or huge                                     accelerations): lower the gains, or the physics step", crate::core::fmt(t_prev)));
+                break;
+            }
+            if let Some(tr) = l.plant.track_end(&q_prev, l.data.qpos()) {
+                err = Some(tr.text(l.data.qpos(), t_prev + dt));
                 break;
             }
             l.k += 1;

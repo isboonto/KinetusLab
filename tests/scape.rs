@@ -121,6 +121,77 @@ fn the_look_of_the_cart_pole_does_not_change_the_motion() {
     }
 }
 
+/// Every template and example that is drawn as a real rig: without its RigLook block each sample of
+/// the run is the same bit for bit, and the look adds no mass and no degree of freedom.
+#[test]
+fn every_rig_look_is_look_only() {
+    use kinetuslab::mj::{Model, TendonLook};
+    let mut looks = 0;
+    let circuits = scape::gallery().into_iter().filter(|g| g.0 == "Electrical circuits").map(|g| (g.1, g.2));
+    for (name, d) in scape::templates().into_iter().chain(scape::examples()).chain(circuits) {
+        let ids: Vec<u32> = d.blocks.iter().filter(|b| b.name == "RigLook").map(|b| b.id).collect();
+        if ids.is_empty() {
+            continue;
+        }
+        assert_eq!(ids.len(), 1, "{name}: one RigLook block");
+        let mut bare = d.clone();
+        bare.remove(ids[0]);
+        let (a, b) = (run(&d), run(&bare));
+        assert!(a.qpos == b.qpos && !a.qpos.is_empty(), "{name}: the look changes the motion");
+        assert!(a.stopped_at.is_none(), "{name}: {:?}", a.stopped_by);
+        let (ma, mb) = (Model::from_xml(&a.xml, None).unwrap(), Model::from_xml(&b.xml, None).unwrap());
+        assert!(ma.ngeom() > mb.ngeom() + 5 && ma.nv() == mb.nv(), "{name}: {} parts", ma.ngeom());
+        // the drawn springs: a coil and a damper, by their names
+        let drawn: Vec<_> = (0..8).filter_map(|i| ma.tendon_look(i)).collect();
+        match name {
+            n if n.contains("spring-damper") || n.contains("Quarter") => assert_eq!(drawn, [TendonLook::Spring, TendonLook::Damper], "{name}"),
+            n if n.contains("Coupled") => assert_eq!(drawn, [TendonLook::Spring], "{name}"),
+            _ => assert!(drawn.is_empty(), "{name}"),
+        }
+        looks += 1;
+    }
+    assert!(looks >= 14, "{looks}");
+}
+
+/// The coil drawn for a spring starts and ends at the spring's ends and keeps its radius, whichever
+/// way the spring points.
+#[test]
+fn a_spring_is_drawn_from_end_to_end() {
+    for (a, b) in [([0.0; 3], [0.7, 0.0, 0.0]), ([0.1, 0.2, 0.3], [0.1, 0.2, 1.1]), ([1.0, -1.0, 0.5], [0.2, 0.3, 0.1])] {
+        let c = kinetuslab::mj::coil(a, b, 0.03, 8);
+        assert_eq!((c[0], c[c.len() - 1], c.len()), (a, b, 8 * 12 + 3));
+        let d: [f64; 3] = std::array::from_fn(|k| b[k] - a[k]);
+        let l = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+        for p in &c[1..c.len() - 1] {
+            let r: [f64; 3] = std::array::from_fn(|k| p[k] - a[k]);
+            let s = (0..3).map(|k| r[k] * d[k]).sum::<f64>() / l;
+            let off = (r.iter().map(|v| v * v).sum::<f64>() - s * s).sqrt();
+            assert!((off - 0.03).abs() < 1e-9 && s > 0.0 && s < l, "{off} {s}");
+        }
+    }
+}
+
+/// The built-in carts stop a run before they go through their wall; a run away from it goes on.
+#[test]
+fn a_cart_does_not_go_through_its_wall() {
+    use kinetuslab::models::{self, Params};
+    for (key, input, joint, push, end) in [("mass_damper", 0, "x", -1.0, -0.55f64), ("msd", 0, "x", -20.0, -0.55), ("two_mass", 0, "x1", -40.0, -0.56),
+                                           ("masses", 0, "x1", -40.0, -0.3), ("masses", 1, "x3", 40.0, 0.3)] {
+        let p = Plant::from_system(models::system(key).unwrap(), &Params::new()).unwrap();
+        let n = 4000;
+        let u: Vec<f64> = (0..n * p.nu()).map(|k| if k % p.nu() == input { push } else { 0.0 }).collect();
+        let r = p.simulate(&u, n, &p.zero_state());
+        let tr = p.travel.iter().find(|t| t.joint == joint).unwrap();
+        let far = (0..r.t.len()).map(|k| r.qpos[k * r.nq + tr.qposadr]).fold(0.0, |a: f64, v| if v.abs() > a.abs() { v } else { a });
+        assert!(r.t.len() < n && far.abs() <= end.abs() && far.abs() > end.abs() - 0.02, "{key} {joint}: {far}");
+        assert!(r.track_end.unwrap().starts_with(joint), "{key}");
+        // the other way there is no wall near (the end masses of the row have one each)
+        if key == "mass_damper" {
+            assert!(p.simulate(&vec![1.0; n], n, &p.zero_state()).track_end.is_none());
+        }
+    }
+}
+
 #[test]
 fn a_joint_wired_backwards_moves_the_same_way() {
     // pendulum with the joint's F on the World side and B on the bob side
@@ -491,7 +562,9 @@ fn same_motion(a: &Diagram, b: &Diagram) {
 
 #[test]
 fn subsystems_group_flatten_and_ungroup() {
-    let d0 = scape::pendulum_pid();
+    let mut d0 = scape::pendulum_pid();
+    let look = d0.by_name("RigLook").unwrap().id;
+    d0.remove(look); // the look is a subsystem too
     let id = |d: &Diagram, n: &str| d.by_name(n).unwrap_or_else(|| panic!("no {n} in {:?}", d.blocks.iter().map(|b| &b.name).collect::<Vec<_>>())).id;
     // the controller: a signal comes in (Reference, Hinge.q) and goes out (to Hinge.t)
     let mut d = d0.clone();
@@ -548,7 +621,7 @@ fn an_unstable_run_is_stopped_and_reported() {
     let mut d = scape::mass_spring_damper();
     for b in d.blocks.iter_mut() {
         if let BKind::Prismatic(j) = &mut b.kind {
-            j.k = 20000.0;
+            (j.k, j.track) = (20000.0, 0.0);
         }
     }
     d.timestep = 0.02;
@@ -1055,13 +1128,16 @@ fn labs_have_cards_and_readable_canvases() {
     assert!((at(&out, trace(&out, "Speed_mph"), 39.9) - 74.37819774420826).abs() < 1e-9);
     let out = run(&scape::lab_motor_position_pid());
     assert!((peak(trace(&out, "Motor.Angle_deg")) - 136.42061390015667).abs() < 1e-9);
+    // (the two ball rigs: renewed after 1.0.0-beta.14, when the joint bodies' 1e-7 kg helper mass moved onto
+    // the joint axis; no scope signal changed by more than 3.2e-8 on the beam, 1.6e-10 on the plate)
     let out = run(&scape::lab_ball_and_beam());
-    assert!((last(trace(&out, "BallBeam.BallPos")) - 0.25001257462414916).abs() < 1e-12);
+    let end = last(trace(&out, "BallBeam.BallPos"));
+    assert!((end - 0.2500125746188897).abs() < 1e-12, "{end}");
     let out = run(&scape::lab_ball_and_plate());
     let (xr, x, yr, y) = (trace(&out, "TargetX"), trace(&out, "BallPlate.BallX_pos"), trace(&out, "TargetY"), trace(&out, "BallPlate.BallY_pos"));
     let n = out.t.len();
     let err = (n / 2..n).map(|k| ((xr[k] - x[k]).powi(2) + (yr[k] - y[k]).powi(2)).sqrt()).fold(0.0, f64::max);
-    assert!((err - 0.014953504333348485).abs() < 1e-12, "{err}");
+    assert!((err - 0.014953504403273726).abs() < 1e-12, "{err}");
 }
 
 /// The numbers the cards promise.
@@ -2408,7 +2484,19 @@ fn whole_diagram_test_step() {
     let sine = source_start(&BKind::Sine { amp: 2.0, freq: 1.0, phase: 90.0, bias: 1.0 }).unwrap();
     assert!((sine - 3.0).abs() < 1e-12);
 
+    // the lean carries the cart away: the run ends where its 1.5 m track does
+    let on_track = s.simulate_with("cp", &AtomicBool::new(false), &AtomicU32::new(0)).unwrap();
+    assert!(on_track.stopped_by.as_deref().unwrap().contains("end of its track (±0.59 m)"), "{:?}", on_track.stopped_by);
+    // the angle's own response, on a track without an end
+    let mut s = s;
+    for b in &mut s.blocks {
+        if let BKind::Prismatic(j) = &mut b.kind {
+            j.track = 0.0;
+        }
+    }
     let out = s.simulate_with("cp", &AtomicBool::new(false), &AtomicU32::new(0)).unwrap();
+    let m = on_track.t.len();
+    assert!(m < out.t.len() && on_track.qpos[..] == out.qpos[..m * out.nq]);
     let q = out.trace("Scope", "Pole.q").unwrap();
     let k0 = out.t.iter().position(|&t| t >= t0).unwrap();
     // before the step the PID has brought the 5° tilt back to upright
@@ -3739,5 +3827,76 @@ fn an_mpc_with_an_unstable_model_is_warned_about() {
     all.extend(kinetuslab::toolbox::built_in().into_iter().flat_map(|t| t.examples).map(|e| (e.name, e.diagram)));
     for (name, d) in &all {
         assert!(!d.issues("t").iter().any(|i| i.msg.contains("is unstable (a pole")), "{name}");
+    }
+}
+
+/// A run ends where the built-in cart-pole's cart meets the end of its drawn track, and up to there
+/// it is the run of the same model without a track; a start beyond the end does not stop it.
+#[test]
+fn a_run_ends_at_the_end_of_the_track() {
+    let sd = kinetuslab::models::systems().iter().find(|s| s.key == "cartpole").unwrap();
+    let xml = (sd.build_xml)(&sd.defaults());
+    let i = xml.find("<custom>").unwrap();
+    let j = xml.find("</custom>").unwrap() + "</custom>".len();
+    let free = format!("{}{}", &xml[..i], &xml[j..]);
+    let plant = |x: &str| Plant::new(x, "cart", None, None, None).unwrap();
+    let (p, f) = (plant(&xml), plant(&free));
+    assert_eq!((p.travel.len(), f.travel.len()), (1, 0));
+    assert_eq!((p.travel[0].joint.as_str(), p.travel[0].lo, p.travel[0].hi), ("x", -5.86, 5.86));
+    let n = 8001;
+    for push in [5.0, -5.0] {
+        let u = vec![push; n];
+        let (a, b) = (p.simulate(&u, n, &p.zero_state()), f.simulate(&u, n, &f.zero_state()));
+        assert!(a.diverged_at.is_none() && b.track_end.is_none() && b.t.len() == n);
+        let m = a.t.len();
+        let x = |r: &kinetuslab::core::SimResult, k: usize| r.qpos[k * r.nq];
+        assert!(m < n && x(&a, m - 1).abs() <= 5.86 && x(&b, m).abs() > 5.86, "{m} {} {}", x(&a, m - 1), x(&b, m));
+        assert!(a.qpos[..] == b.qpos[..m * b.nq] && a.y[..] == b.y[..m * b.nout], "the same run up to there");
+        let s = a.track_end.unwrap();
+        assert!(s.starts_with(&format!("x reached the end of its track ({}5.86 m) at t = ", if push < 0.0 { "−" } else { "" })), "{s}");
+    }
+    let out = p.make_state(&[7.0, 0.0], &[0.0, 0.0]);
+    let r = p.simulate(&vec![0.0; 100], 100, &out);
+    assert!(r.track_end.is_none() && r.t.len() == 100);
+}
+
+/// The drawn cart-pole rigs end a run where the cart meets the end of the track, in the main window
+/// and on the Analysis pages. The rigs' own runs stay on the track: the same motion as without it.
+#[test]
+fn the_cart_rigs_end_a_run_at_the_end_of_the_track() {
+    fn cart(d: &mut Diagram) -> Option<&mut scape::JointSpec> {
+        for b in &mut d.blocks {
+            match &mut b.kind {
+                BKind::Prismatic(j) if b.name == "Cart" => return Some(j),
+                BKind::Subsystem { inner, .. } => if let Some(j) = cart(inner) { return Some(j) },
+                _ => {}
+            }
+        }
+        None
+    }
+    for (name, d, end) in [("lab", scape::lab_inverted_pendulum(), 0.49), ("PID", scape::cart_pole_pid(), 0.59), ("LQR", scape::lqr_cart_pole(), 0.59)] {
+        let mut free = d.clone();
+        let j = cart(&mut free).unwrap();
+        assert_eq!((j.limited, j.track), (false, end), "{name}");
+        j.track = 0.0;
+        let run = |d: &Diagram| d.simulate("rig").unwrap_or_else(|e| panic!("{e:?}"));
+        let (a, b) = (run(&d), run(&free));
+        assert!(a.qpos == b.qpos && !a.qpos.is_empty() && a.stopped_at.is_none(), "{name}: the track changes the rig's own run");
+        // a fast start carries the cart off: both runs are the same up to the end of the track
+        let (mut d, mut free) = (d, free);
+        for x in [&mut d, &mut free] {
+            cart(x).unwrap().v0 = 5.0;
+        }
+        let (a, b) = (run(&d), run(&free));
+        let m = a.t.len();
+        assert!(m < b.t.len() && a.qpos[..] == b.qpos[..m * b.nq], "{name}: {m}");
+        assert!(a.stopped_by.as_deref().unwrap().ends_with(&format!("it reached the end of its track (±{end} m)")), "{:?}", a.stopped_by);
+        // plant only, as on the Analysis pages
+        let p = Plant::new(&d.physics("rig").unwrap().xml, name, None, None, None).unwrap();
+        let n = 5000;
+        let q = p.travel[0].qposadr;
+        let r = p.simulate(&vec![5.0; n * p.nu()], n, &p.zero_state());
+        let far = (0..r.t.len()).map(|k| r.qpos[k * r.nq + q].abs()).fold(0.0, f64::max);
+        assert!(r.t.len() < n && far <= end && far > end - 0.02 && r.track_end.is_some(), "{name}: {far}");
     }
 }

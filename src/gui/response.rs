@@ -83,6 +83,8 @@ struct Res {
     /// (name shown, unit, samples) of every Scope signal
     traces: Vec<(String, String, Vec<f64>)>,
     unstable_at: Option<f64>,
+    /// the run ended early, and why: (t, "Cart: it reached the end of its track (±0.59 m)")
+    stopped: Option<(f64, String)>,
     /// the joint positions at every sample (the 3-D view replays them)
     qpos: Vec<f64>,
     /// controller blocks that reached an output limit during the run: (name, lo, hi) (review F3)
@@ -359,7 +361,7 @@ impl DiagramResponse {
                                         traces.push((shown, unit.clone(), v.clone()));
                                     }
                                 }
-                                (Res { input: i.name.clone(), amp: i.amp, t0: i.t0, v0, t: out.t.clone(), traces, unstable_at: out.unstable_at,
+                                (Res { input: i.name.clone(), amp: i.amp, t0: i.t0, v0, t: out.t.clone(), traces, unstable_at: out.unstable_at, stopped: out.stopped_at.zip(out.stopped_by.clone()),
                                        qpos: out.qpos.clone(), limited },
                                  out.xml)
                             });
@@ -427,6 +429,9 @@ impl DiagramResponse {
             if let Some(t) = r.unstable_at {
                 it.push(Item::Bad(format!("Step on {}: the simulation became unstable at t = {} s; the results stop there.", r.input, fmt(t))));
             }
+            if let Some((t, why)) = &r.stopped {
+                it.push(Item::Warn(format!("Step on {}: the run ended at t = {} s. {why}.", r.input, fmt(*t))));
+            }
             // review F3: a limit reached makes the run nonlinear; the Linearisation page's step (no limits) then differs
             if !r.limited.is_empty() {
                 let what: Vec<String> = r.limited.iter().map(|(n, lo, hi)| format!("{n} [{}, {}]", fmt(*lo), fmt(*hi))).collect();
@@ -487,14 +492,20 @@ impl DiagramResponse {
         if !returns.is_empty() {
             it.push(Item::Note(format!("Returns to its start (a coupling or a rejected disturbance), largest deviation: {}.", returns.join("; "))));
         }
+        // a longer run cannot help when the cart ran out of track
+        let longer = if self.res.iter().any(|r| r.stopped.is_some()) {
+            "use a smaller step, or a longer track (Track ends at ±)"
+        } else {
+            "lengthen the simulation time"
+        };
         if self.res.iter().any(|r| r.unstable_at.is_some()) {
             it.push(Item::Note("An unstable loop does not settle, however long it runs. First check the signs in the loop (a wrong sign on a \
                                 gain or at a Sum drives the output away from its reference), then try smaller gains or a smaller time step.".into()));
         } else if !moving.is_empty() {
             it.push(Item::Warn(format!("Still moving at the end of the run: {}. The end value is not the final value yet, \
-                                        so overshoot and settling cannot be read: lengthen the simulation time.", moving.join(", "))));
+                                        so overshoot and settling cannot be read: {longer}.", moving.join(", "))));
         } else if unsettled {
-            it.push(Item::Note("— : not settled in the 2 % band by the end of the run (lengthen the simulation time).".into()));
+            it.push(Item::Note(format!("— : not settled in the 2 % band by the end of the run ({longer}).")));
         }
         it
     }

@@ -118,6 +118,11 @@ pub struct JointSpec {
     /// the actuator's torque / force is clipped to ± this [N m or N] (None: unlimited)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub force_limit: Option<f64>,
+    /// a slider's drawn track ends at ± this [m] (0: no track): a run ends there. It is no end
+    /// stop: the motion up to there and the linear model are those of a free slider, and the
+    /// frequency response takes no notice of it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub track: f64,
 }
 
 /// The impedance of the joints' friction-loss constraint (see the MJCF writer).
@@ -201,7 +206,7 @@ fn is_zero2(v: &[f64; 2]) -> bool {
 impl JointSpec {
     pub fn new(axis: Axis) -> Self {
         JointSpec { axis, k: 0.0, c: 0.0, q_eq: 0.0, q0: 0.0, v0: 0.0, actuated: false, sense_q: true, sense_v: false,
-                    friction: 0.0, limited: false, range: [0.0, 0.0], force_limit: None }
+                    friction: 0.0, limited: false, range: [0.0, 0.0], force_limit: None, track: 0.0 }
     }
     /// The end stops in use (lo < hi), in the joint's units [deg or m].
     pub fn stops(&self) -> Option<(f64, f64)> {
@@ -2362,6 +2367,9 @@ pub fn mask_fields(kind: &BKind) -> Vec<FieldInfo> {
                 v.push(f("range[0]", "Range from", pu));
                 v.push(f("range[1]", "Range to", pu));
             }
+            if !rev {
+                v.push(f("track", "Track ends at ±", pu));
+            }
             if j.actuated && j.force_limit.is_some() {
                 v.push(f("force_limit", if rev { "Torque limit" } else { "Force limit" }, fu));
             }
@@ -3272,6 +3280,7 @@ impl Diagram {
         let mut actuators = vec![];
         let mut sensors = vec![];
         let (mut act_xml, mut sens_xml, mut tendon_xml) = (String::new(), String::new(), String::new());
+        let mut custom_xml = String::new();
         let mut body_mass = vec![0.0; bodies.len()];
         let mut lowest = f64::INFINITY;
         // the lowest point of the parts fixed to the world (a rig's base can stand on the floor)
@@ -3326,12 +3335,7 @@ impl Diagram {
                     };
                     if m == 0.0 {
                         // look only: a plain geom of the parent body (a body of its own would get the
-                        // compiler's boundmass, a tiny mass off the joint axis). The joint body itself
-                        // gets that minimum mass at its origin, on the joint axis: without an inertial
-                        // MuJoCo would put it at the centre of these geoms.
-                        if body != 0 && !site_xml[body].starts_with("<inertial ") {
-                            site_xml[body].insert_str(0, "<inertial pos=\"0 0 0\" mass=\"1e-7\" diaginertia=\"1e-10 1e-10 1e-10\"/>\n");
-                        }
+                        // compiler's boundmass, a tiny mass off the joint axis)
                         site_xml[body] +=&format!("<geom name=\"{}\" {} type=\"{gtype}\" size=\"{gsize}\" mass=\"0\" rgba=\"{rgba}\"/>\n", b.name, pose.attrs());
                     } else {
                         site_xml[body] += &format!("<body name=\"{}\" {}>{inner}</body>\n", b.name, pose.attrs());
@@ -3447,6 +3451,9 @@ impl Diagram {
                         // and near-hard impedance (the default 0.02 s lets a hinge run 3° past a stop)
                         s += &format!(" limited=\"true\" range=\"{} {}\" solreflimit=\"{} 1\" solimplimit=\"{LIMIT_SOLIMP}\"",
                                       g(to_si(lo)), g(to_si(hi)), g(2.0 * step_h));
+                    }
+                    if !hinge && j.track > 0.0 {
+                        custom_xml += &format!("<numeric name=\"travel_{}\" data=\"{} {}\"/>\n", blk.name, g(-j.track), g(j.track));
                     }
                     s += "/>\n";
                     if let Some((_, q, _)) = refs.and_then(|r| r.get(&jid)).filter(|r| r.1 != 0.0) {
@@ -3702,6 +3709,13 @@ impl Diagram {
         for l in site_xml[0].lines() {
             x += &format!("  {l}\n");
         }
+        // MuJoCo's compiler gives a joint's own body its minimum mass (boundmass; the Solids are bodies
+        // of their own). Put it at the origin, on the joint axis: left alone it lands off the axis, at
+        // the parent's origin or at the centre of the look-only parts, and a mere drawing would then
+        // change the motion (by some 1e-6 rad).
+        for s in site_xml.iter_mut().skip(1) {
+            s.insert_str(0, "<inertial pos=\"0 0 0\" mass=\"1e-7\" diaginertia=\"1e-10 1e-10 1e-10\"/>\n");
+        }
         emit(0, &bodies, &site_xml, 1, &mut x, &names);
         x += "</worldbody>\n";
         let block = |tag: &str, body: &str| if body.is_empty() { String::new() } else {
@@ -3709,6 +3723,7 @@ impl Diagram {
         };
         x += &block("equality", &eq_xml);
         x += &block("tendon", &tendon_xml);
+        x += &block("custom", &custom_xml);
         x += &block("actuator", &act_xml);
         x += &block("sensor", &sens_xml);
         x += "</mujoco>\n";
@@ -5541,6 +5556,8 @@ impl Diagram {
         let wall0 = std::time::Instant::now();
         let (mut late_max, mut late_n, mut io_n, mut flushed) = (0.0f64, 0usize, 0usize, 0usize);
         let mut hw_err: Option<String> = None;
+        let tracks = crate::core::Travel::of(&d.model);
+        let mut before = vec![0.0; if tracks.is_empty() { 0 } else { d.qpos().len() }];
 
         for step in 0..n {
             let t = crate::core::snap_time(step as f64 * dt);
@@ -5821,6 +5838,9 @@ impl Diagram {
                     break;
                 }
             }
+            if !tracks.is_empty() {
+                before.copy_from_slice(d.qpos());
+            }
             if rk4 { d.step(); } else { d.step2(); }
             if d.warning_count(crate::ffi::mjtWarning_::mjWARN_BADCTRL) > badctrl0 {
                 out.unstable_at = Some(t);
@@ -5834,6 +5854,12 @@ impl Diagram {
             if reset || !d.qpos().iter().all(|v| v.is_finite()) {
                 out.unstable_at = Some(t);
                 warnings.push(warn(None, unstable_text(t, None)));
+                break;
+            }
+            // a cart on a drawn track: the run ends where it would leave it
+            if let Some(tr) = crate::core::Travel::passed(&tracks, &before, d.qpos()) {
+                out.stopped_at = Some(t);
+                out.stopped_by = Some(format!("{}: it reached the end of its track (±{} m)", tr.joint, crate::core::fmt(tr.hi)));
                 break;
             }
         }
@@ -7360,6 +7386,7 @@ impl Diagram {
             return Settle::AtRest { state: self.start_state(model_name), values: vec![] };
         };
         let mut held = self.with_test_step(id, 0.0, 0.0);
+        held.endless_tracks();
         held.stop_time = max_t;
         let Ok(out) = held.simulate_with(model_name, cancel, progress) else { return Settle::Moving };
         let Some(state) = out.end_state.clone() else {
@@ -7467,6 +7494,7 @@ impl Diagram {
             }
         }
         d.drive_source(id, BKind::Sine { amp, freq: w / (2.0 * std::f64::consts::PI), phase: 0.0, bias: v0 });
+        d.endless_tracks();
         d.stop_time = t_meas + meas_cycles * period;
         let out = d.simulate_with(name, cancel, &AtomicU32::new(0))
             .map_err(|e| e.into_iter().filter(|i| i.error).map(|i| i.msg).collect::<Vec<_>>().join("; "))?;
@@ -8758,25 +8786,244 @@ fn cart_look(d: &mut Diagram, world: u32, cart: u32, pole: u32, size: [f64; 3], 
     // moving with the pole
     part(d, at, pole, "Clamp", [0.0, pole_y(size), 0.0], x, 90.0, cyl(0.02f64.max(rod[0] + 0.006), 0.034, BRASS));
     part(d, at, pole, "EndCap", [0.0, pole_y(size), rod[1]], z, 0.0, cyl(rod[0] + 0.004, 0.03, BLACK));
-    // all in one block with three frames
+    look_block(d, first, pos, &[(world, "Track"), (cart, "Cart"), (pole, "Pole")],
+               "What the rig looks like: track, trestles, belt motor, the cart's bearings and top plate, the pole's clamp and cap.");
+}
+
+/// Put the look-only parts added since block id `first` into one subsystem *RigLook* at `pos`, its
+/// frames named after what they are fixed to.
+fn look_block(d: &mut Diagram, first: u32, pos: [f32; 2], frames: &[(u32, &str)], what: &str) {
     let ids: Vec<u32> = d.blocks.iter().map(|b| b.id).filter(|id| *id >= first).collect();
     let sid = d.group(&ids).expect("group the look");
-    let mut names: Vec<(String, &str)> = vec![];
+    let mut names: Vec<(String, String)> = vec![];
     for w in d.wires.iter_mut().filter(|w| w.b.block == sid) {
-        let n = if w.a.block == world { "Track" } else if w.a.block == cart { "Cart" } else { "Pole" };
-        names.push((std::mem::replace(&mut w.b.port, n.into()), n));
+        let n = frames.iter().find(|f| f.0 == w.a.block).expect("a named frame").1.to_string();
+        names.push((std::mem::replace(&mut w.b.port, n.clone()), n));
     }
     let b = d.block_mut(sid).unwrap();
     (b.name, b.pos) = ("RigLook".into(), pos);
     if let BKind::Subsystem { inner, mask } = &mut b.kind {
         for (old, new) in names {
-            inner.blocks.iter_mut().find(|p| p.name == old).expect("connection port").name = new.into();
+            inner.blocks.iter_mut().find(|p| p.name == old).expect("connection port").name = new;
         }
         *mask = Some(Mask { icon: "Rig\n(look only)".into(), params: vec![],
-                            description: "What the rig looks like: track, trestles, belt motor, the cart's bearings and top plate, the pole's clamp and \
-                                          cap. No part has mass, so the motion does not change; delete the block and only the look goes. Ctrl+U looks \
-                                          under the mask.".into() });
+                            description: format!("{what} No part has mass, so the motion does not change; delete the block and only the look goes. \
+                                                  Ctrl+U looks under the mask.") });
     }
+}
+
+/// A look-only part: mass 0.
+fn look(shape: Shape, size: [f64; 3], c: [f32; 3]) -> BKind {
+    solid(shape, size, 0.0, Inertia::PointMass, c)
+}
+fn look_cyl(r: f64, l: f64, c: [f32; 3]) -> BKind {
+    look(Shape::Cylinder, [r, l, 0.0], c)
+}
+fn look_box(x: f64, y: f64, z: f64, c: [f32; 3]) -> BKind {
+    look(Shape::Box, [x, y, z], c)
+}
+
+/// A spring or damper that is only drawn (stiffness and damping 0), from `ta` in frame `a` to `tb`
+/// in frame `b`: the joint already has the spring and the damper. The 3-D view draws a tendon named
+/// *Spring…* as a coil and one named *Damper…* as a cylinder with a rod (`mj::draw_springs`).
+fn drawn_spring(d: &mut Diagram, at: &mut Places, name: &str, a: u32, ta: [f64; 3], b: u32, tb: [f64; 3]) {
+    let fa = d.add_named(&format!("{name}Start"), tr(ta), at.next());
+    let fb = d.add_named(&format!("{name}End"), tr(tb), at.next());
+    let s = d.add_named(name, BKind::SpringDamper { k: 0.0, c: 0.0, l0: 0.0 }, at.next());
+    d.wire(a, "F", fa, "B");
+    d.wire(b, "F", fb, "B");
+    d.wire(fa, "F", s, "B");
+    d.wire(fb, "F", s, "F");
+}
+
+/// A stand behind a pendulum or an arm (axis y through `o`): a post on a foot plate at the floor
+/// height `floor`, a bearing block at the top, and the shaft; `motor`: a motor behind the bearing.
+fn stand_parts(d: &mut Diagram, at: &mut Places, world: u32, o: [f64; 3], y: f64, floor: f64, motor: bool) {
+    let (ax, z0) = (Axis::X, Axis::Z);
+    let h = o[2] - floor;
+    part(d, at, world, "Foot", [o[0], y, floor + 0.0125], z0, 0.0, look_box(0.36, 0.3, 0.025, BLACK));
+    part(d, at, world, "Post", [o[0], y, floor + h / 2.0], z0, 0.0, look_cyl(0.02, h - 0.03, SILVER));
+    part(d, at, world, "BearingBlock", [o[0], y, o[2]], z0, 0.0, look_box(0.08, 0.06, 0.08, BLACK));
+    part(d, at, world, "Shaft", [o[0], y / 2.0, o[2]], ax, 90.0, look_cyl(0.008, y + 0.03, SILVER));
+    if motor {
+        part(d, at, world, "Motor", [o[0], y + 0.08, o[2]], ax, 90.0, look_cyl(0.034, 0.1, GREY));
+        part(d, at, world, "MotorCap", [o[0], y + 0.138, o[2]], ax, 90.0, look_cyl(0.03, 0.016, BLACK));
+    }
+}
+
+/// The look of a pendulum on a stand (axis y at the origin, `l` long): the post and its foot, a dial
+/// with a tick every 30°, the rod with its clamp, and a nut below the bob.
+fn pendulum_look(d: &mut Diagram, world: u32, hinge: u32, l: f64, motor: bool, pos: [f32; 2]) {
+    let first = d.next_id;
+    let at = &mut Places { pos, k: 0 };
+    let (x, y) = (Axis::X, Axis::Y);
+    stand_parts(d, at, world, [0.0; 3], 0.12, -l - 0.2, motor);
+    part(d, at, world, "Dial", [0.0, 0.075, 0.0], x, 90.0, look_cyl(0.15, 0.006, WHITE));
+    for i in 0..12 {
+        let a = i as f64 * 30.0;
+        let (s, c) = a.to_radians().sin_cos();
+        part(d, at, world, &format!("Tick{}", i + 1), [0.128 * s, 0.071, 0.128 * c], y, a, look_box(0.004, 0.002, if i % 3 == 0 { 0.028 } else { 0.016 }, BLACK));
+    }
+    if !motor {
+        part(d, at, hinge, "RodBar", [0.0, 0.0, -l / 2.0], x, 0.0, look_cyl(0.008, l, SILVER));
+    }
+    part(d, at, hinge, "Clamp", [0.0, -0.004, 0.0], x, 90.0, look_cyl(0.026, 0.13, BRASS));
+    part(d, at, hinge, "Collar", [0.0, 0.0, 0.053 - l], x, 0.0, look_cyl(0.014, 0.022, BLACK));
+    part(d, at, hinge, "Nut", [0.0, 0.0, -l - 0.056], x, 0.0, look_cyl(0.012, 0.016, BLACK));
+    look_block(d, first, pos, &[(world, "Stand"), (hinge, "Pendulum")],
+               "What the pendulum looks like: the stand with a dial (a tick every 30°), the rod, its clamp and the nut under the bob.");
+}
+
+/// The look of a mass-spring-damper bench (the mass is a 0.2 m cube at the origin that slides along
+/// x): a wall, a base plate with two shafts and a scale (black and white, 0.1 m each), the bearings
+/// under the mass, a coil spring and a damper. The mass can go [`MSD_TRAVEL`] to each side.
+fn msd_look(d: &mut Diagram, world: u32, slider: u32, pos: [f32; 2]) {
+    let first = d.next_id;
+    let at = &mut Places { pos, k: 0 };
+    let (y, z) = (Axis::Y, Axis::Z);
+    let (face, end) = (-0.85, 0.8);
+    let mid = (face + end) / 2.0;
+    part(d, at, world, "Wall", [face - 0.04, 0.0, 0.02], z, 0.0, look_box(0.08, 0.4, 0.42, GREY));
+    part(d, at, world, "WallPlate", [face + 0.003, 0.0, 0.0], z, 0.0, look_box(0.006, 0.17, 0.12, SILVER));
+    part(d, at, world, "BasePlate", [mid, 0.0, -0.18], z, 0.0, look_box(end - face + 0.04, 0.4, 0.02, BLACK));
+    for (n, s) in [("Front", -1.0), ("Back", 1.0)] {
+        part(d, at, world, &format!("Shaft{n}"), [mid, 0.06 * s, -0.13], y, 90.0, look_cyl(0.01, end - face, SILVER));
+        part(d, at, slider, &format!("Bearing{n}1"), [-0.06, 0.06 * s, -0.128], z, 0.0, look_box(0.06, 0.045, 0.056, BLACK));
+        part(d, at, slider, &format!("Bearing{n}2"), [0.06, 0.06 * s, -0.128], z, 0.0, look_box(0.06, 0.045, 0.056, BLACK));
+    }
+    part(d, at, world, "RailEnd", [end, 0.0, -0.135], z, 0.0, look_box(0.04, 0.2, 0.07, BLACK));
+    part(d, at, world, "Scale", [0.0, -0.202, -0.18], z, 0.0, look_box(1.4, 0.004, 0.02, WHITE));
+    for i in 0..7 {
+        part(d, at, world, &format!("Mark{}", i + 1), [-0.65 + 0.2 * i as f64, -0.2045, -0.18], z, 0.0, look_box(0.1, 0.001, 0.02, BLACK));
+    }
+    part(d, at, slider, "Pointer", [0.0, -0.155, -0.14], z, 0.0, look_box(0.006, 0.11, 0.006, ORANGE));
+    part(d, at, slider, "EndPlate", [-0.1, 0.0, 0.0], z, 0.0, look_box(0.008, 0.17, 0.12, SILVER));
+    drawn_spring(d, at, "SpringCoil", world, [face + 0.006, -0.05, 0.0], slider, [-0.104, -0.05, 0.0]);
+    drawn_spring(d, at, "DamperRod", world, [face + 0.006, 0.05, 0.0], slider, [-0.104, 0.05, 0.0]);
+    look_block(d, first, pos, &[(world, "Bench"), (slider, "Mass")],
+               "What the bench looks like: the wall, the rail with its scale, the bearings, and the spring and the damper as drawn parts (the Slider joint \
+                has their stiffness and damping).");
+}
+
+/// How far [m] the mass of [`msd_look`] can go to each side: to the end of the rail on the right,
+/// and before the spring is squeezed flat on the left.
+const MSD_TRAVEL: f64 = 0.6;
+
+/// The look of a two-link arm or a double pendulum (links 0.4 m, axis y at `o`): a stand, round
+/// joint housings, and for a robot (`robot`) the motors at the shoulder and the elbow and a gripper.
+fn arm_look(d: &mut Diagram, world: u32, j1: u32, j2: u32, o: [f64; 3], floor: f64, robot: bool, pos: [f32; 2]) {
+    let first = d.next_id;
+    let at = &mut Places { pos, k: 0 };
+    let (x, z) = (Axis::X, Axis::Z);
+    stand_parts(d, at, world, o, 0.13, floor, robot);
+    let r = if robot { 0.042 } else { 0.03 };
+    part(d, at, j1, "Hub1", [0.0, 0.0, 0.0], x, 90.0, look_cyl(r, 0.076, BLACK));
+    part(d, at, j1, "Hub1Cap", [0.0, -0.041, 0.0], x, 90.0, look_cyl(0.6 * r, 0.008, SILVER));
+    part(d, at, j2, "Hub2", [0.0, 0.0, 0.0], x, 90.0, look_cyl(0.85 * r, 0.066, BLACK));
+    part(d, at, j2, "Hub2Cap", [0.0, -0.036, 0.0], x, 90.0, look_cyl(0.5 * r, 0.008, SILVER));
+    if robot {
+        part(d, at, j1, "ElbowMotor", [0.0, 0.055, -0.4], x, 90.0, look_cyl(0.028, 0.05, GREY));
+        part(d, at, j2, "Palm", [0.0, 0.0, -0.41], z, 0.0, look_box(0.09, 0.05, 0.02, BLACK));
+        part(d, at, j2, "Finger1", [-0.036, 0.0, -0.45], z, 0.0, look_box(0.012, 0.035, 0.06, SILVER));
+        part(d, at, j2, "Finger2", [0.036, 0.0, -0.45], z, 0.0, look_box(0.012, 0.035, 0.06, SILVER));
+        look_block(d, first, pos, &[(world, "Base"), (j1, "Link1"), (j2, "Link2")],
+                   "What the arm looks like: the column, the motors at the shoulder and the elbow, the joint housings and a gripper.");
+    } else {
+        part(d, at, j2, "Tip", [0.0, 0.0, -0.4], x, 90.0, look_cyl(0.026, 0.05, BRASS));
+        look_block(d, first, pos, &[(world, "Stand"), (j1, "Link1"), (j2, "Link2")],
+                   "What the double pendulum looks like: the stand, the joint housings and an end piece.");
+    }
+}
+
+/// The look of a gantry crane: two girders at the trolley's height `h` on four legs, the trolley's
+/// wheels, the cable drum, and the hook and the straps of the load (`l` below the trolley).
+fn gantry_look(d: &mut Diagram, world: u32, trolley: u32, cable: u32, h: f64, l: f64, pos: [f32; 2]) {
+    let first = d.next_id;
+    let at = &mut Places { pos, k: 0 };
+    let (x, z) = (Axis::X, Axis::Z);
+    let paint = [0.93, 0.72, 0.1];
+    let (half, gauge, top) = (GANTRY_HALF, 0.12, h - 0.01);
+    for (n, s) in [("Front", -1.0), ("Back", 1.0)] {
+        part(d, at, world, &format!("Girder{n}"), [0.0, s * gauge, top - 0.04], z, 0.0, look_box(2.0 * half + 0.1, 0.035, 0.08, paint));
+        for (m, t) in [("Left", -1.0), ("Right", 1.0)] {
+            // a leg from the girder down and out to the floor
+            let (rise, out) = (top - 0.08, 0.2);
+            let tilt = s * (out / rise).atan().to_degrees();
+            part(d, at, world, &format!("Leg{m}{n}"), [t * half, s * (gauge + out / 2.0), rise / 2.0], x, tilt, look_box(0.05, 0.035, rise.hypot(out) - 0.01, paint));
+        }
+        for (i, wx) in [-0.085, 0.085].into_iter().enumerate() {
+            part(d, at, trolley, &format!("Wheel{n}{}", i + 1), [wx, s * gauge, 0.012], x, 90.0, look_cyl(0.022, 0.03, BLACK));
+        }
+    }
+    for (m, t) in [("Left", -1.0), ("Right", 1.0)] {
+        part(d, at, world, &format!("Sill{m}"), [t * half, 0.0, 0.02], z, 0.0, look_box(0.07, 0.76, 0.04, BLACK));
+        part(d, at, world, &format!("Tie{m}"), [t * half, 0.0, top - 0.04], z, 0.0, look_box(0.05, 2.0 * gauge, 0.06, paint));
+    }
+    part(d, at, trolley, "Drum", [0.0, 0.0, 0.06], x, 90.0, look_cyl(0.03, 0.12, GREY));
+    part(d, at, cable, "Hook", [0.0, 0.0, -l + 0.066], z, 0.0, look_cyl(0.02, 0.03, BLACK));
+    for (i, s) in [-0.04, 0.04].into_iter().enumerate() {
+        part(d, at, cable, &format!("Strap{}", i + 1), [s, 0.0, -l], z, 0.0, look_box(0.012, 0.144, 0.104, BLACK));
+    }
+    look_block(d, first, pos, &[(world, "Gantry"), (trolley, "Trolley"), (cable, "Load")],
+               "What the crane looks like: the girders and legs, the trolley's wheels and drum, the hook and the load's straps.");
+}
+
+/// Half the span of [`gantry_look`]'s legs [m]; the trolley (0.25 m long) can go to within 3 cm of them.
+const GANTRY_HALF: f64 = 0.95;
+
+/// The look of a quarter-car test rig: a tyre (radius `rw`) on its rim, the coil spring and the
+/// damper beside the wheel, and two guide posts with the car body's bearings.
+fn quarter_car_look(d: &mut Diagram, world: u32, wheel: u32, body: u32, rw: f64, pos: [f32; 2]) {
+    let first = d.next_id;
+    let at = &mut Places { pos, k: 0 };
+    let (x, z) = (Axis::X, Axis::Z);
+    part(d, at, world, "BasePlate", [0.0, 0.05, -0.012], z, 0.0, look_box(0.8, 0.6, 0.022, DARK));
+    for (n, s) in [("Left", -1.0), ("Right", 1.0)] {
+        part(d, at, world, &format!("Guide{n}"), [0.2 * s, 0.2, 0.42], z, 0.0, look_cyl(0.014, 0.84, SILVER));
+        part(d, at, body, &format!("GuideBearing{n}"), [0.2 * s, 0.185, 0.0], z, 0.0, look_box(0.07, 0.08, 0.1, BLACK));
+    }
+    part(d, at, world, "GuideTop", [0.0, 0.2, 0.85], z, 0.0, look_box(0.5, 0.06, 0.03, BLACK));
+    part(d, at, wheel, "TyreRing", [0.0; 3], x, 90.0, look_cyl(rw, 0.09, BLACK));
+    part(d, at, wheel, "Rim", [0.0; 3], x, 90.0, look_cyl(0.62 * rw, 0.094, SILVER));
+    part(d, at, wheel, "Axle", [0.0, -0.05, 0.0], x, 90.0, look_cyl(0.014, 0.17, GREY));
+    part(d, at, body, "Cabin", [0.0, 0.0, 0.115], z, 0.0, look_box(0.3, 0.27, 0.08, GLASS));
+    part(d, at, body, "Roof", [0.0, 0.0, 0.162], z, 0.0, look_box(0.28, 0.27, 0.014, BLUE));
+    part(d, at, body, "Chassis", [0.0, 0.0, -0.082], z, 0.0, look_box(0.5, 0.26, 0.014, BLACK));
+    drawn_spring(d, at, "SpringCoil", wheel, [0.0, -0.115, 0.0], body, [0.0, -0.115, -0.085]);
+    drawn_spring(d, at, "DamperRod", wheel, [0.0, -0.115, 0.0], body, [0.0, -0.115, -0.085]);
+    look_block(d, first, pos, &[(world, "Rig"), (wheel, "Wheel"), (body, "Body")],
+               "What the test rig looks like: tyre and rim, the guide posts, the cabin, and the spring and the damper as drawn parts (the Suspension joint \
+                has their stiffness and damping). The road bump is a force on the wheel, so the road is not drawn.");
+}
+
+/// The look of a small DC motor with a flywheel (axis z, the flywheel at height `h`, radius `r`,
+/// `t` thick): the motor under a round plate on three posts, a dial ring, the shaft and its hub.
+fn servo_look(d: &mut Diagram, world: u32, shaft: u32, h: f64, r: f64, t: f64, pos: [f32; 2]) {
+    let first = d.next_id;
+    let at = &mut Places { pos, k: 0 };
+    let z = Axis::Z;
+    let plate = h - t / 2.0 - 0.03;
+    part(d, at, world, "Base", [0.0, 0.0, plate - 0.215], z, 0.0, look_cyl(1.4 * r, 0.02, BLACK));
+    part(d, at, world, "Plate", [0.0, 0.0, plate], z, 0.0, look_cyl(1.3 * r, 0.012, WHITE));
+    part(d, at, world, "Motor", [0.0, 0.0, plate - 0.075], z, 0.0, look_cyl(0.045, 0.138, SILVER));
+    part(d, at, world, "MotorCap", [0.0, 0.0, plate - 0.154], z, 0.0, look_cyl(0.038, 0.02, BLACK));
+    for i in 0..3 {
+        let (s, c) = (90.0 + 120.0 * i as f64).to_radians().sin_cos();
+        part(d, at, world, &format!("Post{}", i + 1), [1.1 * r * c, 1.1 * r * s, plate - 0.105], z, 0.0, look_cyl(0.008, 0.2, SILVER));
+    }
+    for i in 0..12 {
+        let a = i as f64 * 30.0;
+        let (s, c) = a.to_radians().sin_cos();
+        part(d, at, world, &format!("Tick{}", i + 1), [1.18 * r * c, 1.18 * r * s, plate + 0.0065], z, a, look_box(if i % 3 == 0 { 0.02 } else { 0.012 }, 0.004, 0.002, BLACK));
+    }
+    part(d, at, shaft, "ShaftPin", [0.0, 0.0, -0.01], z, 0.0, look_cyl(0.008, t + 0.06, SILVER));
+    part(d, at, shaft, "Hub", [0.0; 3], z, 0.0, look_cyl(0.2 * r, t + 0.012, BRASS));
+    for i in 0..4 {
+        let (s, c) = (45.0 + 90.0 * i as f64).to_radians().sin_cos();
+        part(d, at, shaft, &format!("Bolt{}", i + 1), [0.4 * r * c, 0.4 * r * s, 0.0], z, 0.0, look_cyl(0.05 * r, t + 0.008, BLACK));
+    }
+    look_block(d, first, pos, &[(world, "Stand"), (shaft, "Shaft")],
+               "What the motor looks like: the motor under its plate, the dial with a tick every 30°, the shaft and the hub.");
 }
 
 /// Where the pole of a [`cart_look`] rig swings: in front of the cart (y [m] from the cart's middle).
@@ -8785,7 +9032,24 @@ fn pole_y(size: [f64; 3]) -> f64 {
     r5(-size[1] / 2.0 - 0.045)
 }
 
+/// How far [m] a cart can go to each side on a [`cart_look`] rig: where its top plate (0.01 m wider
+/// than the cart on each side) meets the ends of the track.
+fn cart_travel(size: [f64; 3], half: f64) -> f64 {
+    r5(half - size[0] / 2.0 - 0.01)
+}
+
 impl Diagram {
+    /// No run ends at a drawn track's end: a frequency measurement lets a slowly drifting cart run on.
+    fn endless_tracks(&mut self) {
+        for b in &mut self.blocks {
+            match &mut b.kind {
+                BKind::Prismatic(j) => j.track = 0.0,
+                BKind::Subsystem { inner, .. } => inner.endless_tracks(),
+                _ => {}
+            }
+        }
+    }
+
     fn wire(&mut self, a: u32, pa: &str, b: u32, pb: &str) {
         self.connect(PortRef::new(a, pa), PortRef::new(b, pb)).expect("template wire");
     }
@@ -8820,6 +9084,7 @@ pub fn pendulum_pid() -> Diagram {
     d.wire(c, "y", j, "t");
     d.wire(r, "y", sc, "in1");
     d.wire(j, "q", sc, "in2");
+    pendulum_look(&mut d, w, j, 0.5, true, [640.0, 420.0]);
     d
 }
 
@@ -8836,6 +9101,7 @@ pub fn pendulum() -> Diagram {
     d.wire(t, "F", bob, "R");
     d.wire(j, "q", sc, "in1");
     d.wire(j, "w", sc, "in2");
+    pendulum_look(&mut d, w, j, 0.5, false, [340.0, -60.0]);
     d
 }
 
@@ -8843,7 +9109,7 @@ pub fn pendulum() -> Diagram {
 pub fn mass_spring_damper() -> Diagram {
     let mut d = Diagram { stop_time: 6.0, ..Default::default() };
     let w = d.add(BKind::World, [30.0, 60.0]);
-    let j = d.add_named("Slider", BKind::Prismatic(JointSpec { k: 20.0, c: 2.0, actuated: true, sense_q: true, ..JointSpec::new(Axis::X) }), [180.0, 60.0]);
+    let j = d.add_named("Slider", BKind::Prismatic(JointSpec { k: 20.0, c: 2.0, actuated: true, sense_q: true, track: MSD_TRAVEL, ..JointSpec::new(Axis::X) }), [180.0, 60.0]);
     let m = d.add_named("Mass", solid(Shape::Box, [0.2, 0.2, 0.2], 1.0, Inertia::FromShape, GREEN), [340.0, 60.0]);
     let f = d.add_named("Force", BKind::Step { t0: 0.5, y0: 0.0, y1: 5.0 }, [30.0, 220.0]);
     let sc = d.add_named("Scope", BKind::Scope { n: 1 }, [340.0, 220.0]);
@@ -8851,6 +9117,7 @@ pub fn mass_spring_damper() -> Diagram {
     d.wire(j, "F", m, "R");
     d.wire(f, "y", j, "f");
     d.wire(j, "p", sc, "in1");
+    msd_look(&mut d, w, j, [340.0, -60.0]);
     d
 }
 
@@ -8875,6 +9142,7 @@ pub fn double_pendulum() -> Diagram {
     d.wire(c2, "F", l2, "R");
     d.wire(j1, "q", sc, "in1");
     d.wire(j2, "q", sc, "in2");
+    arm_look(&mut d, w, j1, j2, [0.0; 3], -1.0, false, [770.0, 220.0]);
     d
 }
 
@@ -8884,7 +9152,7 @@ pub fn cart_pole_pid() -> Diagram {
     let w = d.add(BKind::World, [30.0, 60.0]);
     let size = [0.3, 0.2, 0.1];
     let rail = d.add_named("Rail", BKind::Transform { t: [0.0, 0.0, 0.3], axis: Axis::Z, angle: 0.0 }, [170.0, 60.0]);
-    let cj = d.add_named("Cart", BKind::Prismatic(JointSpec { c: 0.1, actuated: true, sense_q: true, ..JointSpec::new(Axis::X) }), [320.0, 60.0]);
+    let cj = d.add_named("Cart", BKind::Prismatic(JointSpec { c: 0.1, actuated: true, sense_q: true, track: cart_travel(size, 0.75), ..JointSpec::new(Axis::X) }), [320.0, 60.0]);
     let cb = d.add_named("CartBody", solid(Shape::Box, size, 1.0, Inertia::FromShape, BLUE), [470.0, 0.0]);
     let pj = d.add_named("Pole", BKind::Revolute(JointSpec { q0: 5.0, sense_q: true, ..JointSpec::new(Axis::Y) }), [470.0, 110.0]);
     let pc = d.add_named("PoleCentre", tr([0.0, pole_y(size), 0.3]), [620.0, 60.0]);
@@ -9284,6 +9552,7 @@ pub fn robot_arm_pid() -> Diagram {
     d.wire(j1, "q", sc, "in2");
     d.wire(r2, "y", sc, "in3");
     d.wire(j2, "q", sc, "in4");
+    arm_look(&mut d, w, j1, j2, [0.0, 0.0, 1.0], 0.0, true, [920.0, 220.0]);
     d
 }
 
@@ -9292,7 +9561,7 @@ pub fn gantry_crane() -> Diagram {
     let mut d = Diagram { stop_time: 10.0, ..Default::default() };
     let w = d.add(BKind::World, [30.0, 60.0]);
     let rail = d.add_named("Rail", tr([0.0, 0.0, 1.2]), [170.0, 60.0]);
-    let tj = d.add_named("Trolley", BKind::Prismatic(JointSpec { c: 0.5, actuated: true, ..JointSpec::new(Axis::X) }), [320.0, 60.0]);
+    let tj = d.add_named("Trolley", BKind::Prismatic(JointSpec { c: 0.5, actuated: true, track: r5(GANTRY_HALF - 0.125 - 0.055), ..JointSpec::new(Axis::X) }), [320.0, 60.0]);
     let tb = d.add_named("TrolleyBody", solid(Shape::Box, [0.25, 0.18, 0.08], 2.0, Inertia::FromShape, BLUE), [470.0, 0.0]);
     let cj = d.add_named("Cable", BKind::Revolute(JointSpec { c: 0.005, ..JointSpec::new(Axis::Y) }), [470.0, 110.0]);
     let cc = d.add_named("CableCentre", tr([0.0, 0.0, -0.3]), [620.0, 60.0]);
@@ -9318,6 +9587,7 @@ pub fn gantry_crane() -> Diagram {
     d.wire(r, "y", sc, "in1");
     d.wire(tj, "p", sc, "in2");
     d.wire(cj, "q", sc, "in3");
+    gantry_look(&mut d, w, tj, cj, 1.2, 0.6, [770.0, -80.0]);
     d
 }
 
@@ -9336,7 +9606,7 @@ pub fn quarter_car() -> Diagram {
     let w = d.add(BKind::World, [30.0, 60.0]);
     let axle = d.add_named("Axle", tr([0.0, 0.0, 0.15]), [170.0, 60.0]);
     let wj = d.add_named("Tyre", BKind::Prismatic(JointSpec { k: kt, c: 1.0, q_eq: round6((mb + mw) * g / kt), actuated: true, ..JointSpec::new(Axis::Z) }), [320.0, 60.0]);
-    let wb = d.add_named("Wheel", solid(Shape::Sphere, [0.12, 0.0, 0.0], mw, Inertia::FromShape, GREY), [470.0, 0.0]);
+    let wb = d.add_named("Wheel", solid(Shape::Sphere, [0.06, 0.0, 0.0], mw, Inertia::FromShape, GREY), [470.0, 0.0]);
     let up = d.add_named("Strut", tr([0.0, 0.0, 0.35]), [470.0, 110.0]);
     let bj = d.add_named("Suspension", BKind::Prismatic(JointSpec { k: ks, c: cs, q_eq: round6(mb * g / ks), ..JointSpec::new(Axis::Z) }), [620.0, 110.0]);
     let bb = d.add_named("CarBody", solid(Shape::Box, [0.5, 0.3, 0.15], mb, Inertia::FromShape, BLUE), [770.0, 110.0]);
@@ -9357,6 +9627,7 @@ pub fn quarter_car() -> Diagram {
     d.wire(road, "y", sc, "in1");
     d.wire(wj, "p", sc, "in2");
     d.wire(zb, "y", sc, "in3");
+    quarter_car_look(&mut d, w, wj, bj, 0.15, [770.0, 0.0]);
     d
 }
 
@@ -9387,6 +9658,22 @@ pub fn coupled_pendulums() -> Diagram {
     let sc = d.add_named("Scope", BKind::Scope { n: 2 }, [470.0, 380.0]);
     d.wire(q[0], "q", sc, "in1");
     d.wire(q[1], "q", sc, "in2");
+    let (first, pos) = (d.next_id, [620.0, -80.0]);
+    let at = &mut Places { pos, k: 0 };
+    let (x, y, z) = (Axis::X, Axis::Y, Axis::Z);
+    part(&mut d, at, w, "TopBar", [0.0, 0.05, 1.0], y, 90.0, look_cyl(0.014, 1.04, SILVER));
+    for (n, s) in [("Left", -1.0), ("Right", 1.0)] {
+        part(&mut d, at, w, &format!("Post{n}"), [0.5 * s, 0.05, 0.51], z, 0.0, look_cyl(0.016, 0.98, BLACK));
+        part(&mut d, at, w, &format!("Foot{n}"), [0.5 * s, 0.05, 0.0125], z, 0.0, look_box(0.08, 0.4, 0.025, BLACK));
+        part(&mut d, at, w, &format!("Pin{n}"), [0.2 * s, 0.015, 1.0], x, 90.0, look_cyl(0.007, 0.07, SILVER));
+    }
+    for (k, j) in q.iter().enumerate() {
+        part(&mut d, at, *j, &format!("RodBar{}", k + 1), [0.0, 0.0, -0.3], z, 0.0, look_cyl(0.007, 0.6, SILVER));
+        part(&mut d, at, *j, &format!("Clamp{}", k + 1), [0.0; 3], x, 90.0, look_cyl(0.02, 0.03, BRASS));
+        part(&mut d, at, *j, &format!("Collar{}", k + 1), [0.0, 0.0, -0.547], z, 0.0, look_cyl(0.013, 0.02, BLACK));
+    }
+    look_block(&mut d, first, pos, &[(w, "Stand"), (q[0], "First"), (q[1], "Second")],
+               "What the pendulums look like: the stand with its bar, the rods and their clamps.");
     d
 }
 
@@ -9424,6 +9711,18 @@ pub fn spherical_pendulum() -> Diagram {
     d.wire(py, "y", fy, "f");
     d.wire(pos, "x", sc, "in1");
     d.wire(pos, "y", sc, "in2");
+    let (first, spot) = (d.next_id, [620.0, -100.0]);
+    let at = &mut Places { pos: spot, k: 0 };
+    let (ax, z) = (Axis::X, Axis::Z);
+    part(&mut d, at, w, "Foot", [0.0, 0.4, 0.0125], z, 0.0, look_box(0.4, 0.36, 0.025, BLACK));
+    part(&mut d, at, w, "Post", [0.0, 0.5, 0.54], z, 0.0, look_cyl(0.018, 1.04, SILVER));
+    part(&mut d, at, w, "PostHead", [0.0, 0.5, 1.05], z, 0.0, look_box(0.06, 0.06, 0.06, BLACK));
+    part(&mut d, at, w, "Arm", [0.0, 0.24, 1.05], ax, 90.0, look_cyl(0.012, 0.5, SILVER));
+    part(&mut d, at, w, "Socket", [0.0, 0.0, 1.033], z, 0.0, look_cyl(0.024, 0.05, BLACK));
+    part(&mut d, at, j, "BallJoint", [0.0; 3], z, 0.0, look(Shape::Sphere, [0.018, 0.0, 0.0], SILVER));
+    part(&mut d, at, j, "Collar", [0.0, 0.0, -0.447], z, 0.0, look_cyl(0.014, 0.02, BLACK));
+    part(&mut d, at, j, "Nut", [0.0, 0.0, -0.556], z, 0.0, look_cyl(0.012, 0.016, BLACK));
+    look_block(&mut d, first, spot, &[(w, "Stand"), (j, "Pendulum")], "What the pendulum looks like: the stand, the ball joint's socket and the bob's fittings.");
     d
 }
 
@@ -9463,6 +9762,7 @@ pub fn dc_motor_servo() -> Diagram {
     d.wire(rf, "y", sc, "in1");
     d.wire(sh, "q", sc, "in2");
     d.wire(sat, "y", sc, "in3");
+    servo_look(&mut d, w, sh, 0.3, 0.1, 0.03, [770.0, 60.0]);
     d
 }
 
@@ -9954,7 +10254,7 @@ pub fn lab_inverted_pendulum() -> Diagram {
     let w = d.add(BKind::World, [30.0, 60.0]);
     let size = [0.2, 0.16, 0.07];
     let rail = d.add_named("Rail", tr([0.0, 0.0, 0.3]), [170.0, 60.0]);
-    let cj = d.add_named("Cart", BKind::Prismatic(JointSpec { c: 0.5, actuated: true, ..JointSpec::new(Axis::X) }), [320.0, 60.0]);
+    let cj = d.add_named("Cart", BKind::Prismatic(JointSpec { c: 0.5, actuated: true, track: cart_travel(size, 0.6), ..JointSpec::new(Axis::X) }), [320.0, 60.0]);
     let cb = d.add_named("CartBody", solid(Shape::Box, size, 1.0, Inertia::FromShape, BLUE), [470.0, 0.0]);
     let pj = d.add_named("Pole", BKind::Revolute(JointSpec { q0: 3.0, c: 0.001, ..JointSpec::new(Axis::Y) }), [470.0, 110.0]);
     let pc = d.add_named("PoleCentre", tr([0.0, pole_y(size), 0.3]), [620.0, 60.0]);
@@ -11935,6 +12235,7 @@ pub fn elec_dc_motor(pi: bool) -> Diagram {
     d.wire(j, "F", rotor, "R");
     d.wire(m, "t", j, "t");
     d.wire(j, "w", m, "w");
+    servo_look(&mut d, w, j, 0.0, 0.06, 0.03, [1320.0, ry + 50.0]);
     let sc = d.add_named("Scope", BKind::Scope { n: if pi { 3 } else { 2 } }, [1340.0, vy - 40.0]);
     if pi {
         let rf = d.add_named("Speed_ref", BKind::Step { t0: 0.5, y0: 0.0, y1: 1.0 }, [40.0, vy - 140.0]);
@@ -11998,7 +12299,7 @@ pub fn templates() -> Vec<(&'static str, Diagram)> {
 pub fn mpc_mass_spring() -> Diagram {
     let mut d = Diagram { stop_time: 4.0, ..Default::default() };
     let w = d.add(BKind::World, [30.0, 60.0]);
-    let j = d.add_named("Slider", BKind::Prismatic(JointSpec { k: 20.0, c: 2.0, actuated: true, sense_q: true, ..JointSpec::new(Axis::X) }), [180.0, 60.0]);
+    let j = d.add_named("Slider", BKind::Prismatic(JointSpec { k: 20.0, c: 2.0, actuated: true, sense_q: true, track: MSD_TRAVEL, ..JointSpec::new(Axis::X) }), [180.0, 60.0]);
     let m = d.add_named("Mass", solid(Shape::Box, [0.2, 0.2, 0.2], 1.0, Inertia::FromShape, GREEN), [340.0, 60.0]);
     let r = d.add_named("Reference", BKind::Step { t0: 0.5, y0: 0.0, y1: 0.2 }, [30.0, 240.0]);
     let c = d.add_named("MPC", BKind::Mpc(MpcSpec { num: vec![1.0], den: vec![1.0, 2.0, 20.0], ts: 0.05, np: 30, nc: 5,
@@ -12013,6 +12314,7 @@ pub fn mpc_mass_spring() -> Diagram {
     d.wire(r, "y", sc, "in1");
     d.wire(j, "p", sc, "in2");
     d.wire(c, "y", sf, "in1");
+    msd_look(&mut d, w, j, [340.0, -60.0]);
     d.card = card("Move the mass 0.2 m with model predictive control while the force stays within ±10 N.",
                   "Weights Q and R, the horizons, the limits; or ⚙ Model from linearisation (MPC block) to fill the model from the plant.",
                   "Position: reference and position [m]; Force: the MPC's output [N] (flat at a limit while it saturates).",
@@ -12025,7 +12327,7 @@ pub fn mpc_mass_spring() -> Diagram {
 pub fn relay_mass_spring() -> Diagram {
     let mut d = Diagram { stop_time: 6.0, ..Default::default() };
     let w = d.add(BKind::World, [30.0, 60.0]);
-    let j = d.add_named("Slider", BKind::Prismatic(JointSpec { k: 20.0, c: 2.0, actuated: true, sense_q: true, ..JointSpec::new(Axis::X) }), [180.0, 60.0]);
+    let j = d.add_named("Slider", BKind::Prismatic(JointSpec { k: 20.0, c: 2.0, actuated: true, sense_q: true, track: MSD_TRAVEL, ..JointSpec::new(Axis::X) }), [180.0, 60.0]);
     let m = d.add_named("Mass", solid(Shape::Box, [0.2, 0.2, 0.2], 1.0, Inertia::FromShape, GREEN), [340.0, 60.0]);
     let r = d.add_named("Reference", BKind::Step { t0: 0.5, y0: 0.0, y1: 0.2 }, [30.0, 240.0]);
     let e = d.add_named("Error", BKind::Sum { signs: "+-".into() }, [170.0, 240.0]);
@@ -12041,6 +12343,7 @@ pub fn relay_mass_spring() -> Diagram {
     d.wire(r, "y", sc, "in1");
     d.wire(j, "p", sc, "in2");
     d.wire(c, "y", sf, "in1");
+    msd_look(&mut d, w, j, [340.0, -60.0]);
     d.card = card("On-off control: full force (8 N) while the mass is below the reference, none above it, with a ±5 mm dead band.",
                   "The switch points (hysteresis band) and the on/off values of the Relay.",
                   "Position: reference and position [m]; Force: 0 or 8 N.",
@@ -12054,7 +12357,7 @@ fn cart_pole_plant(k: Vec<f64>, nbar: f64) -> Diagram {
     let w = d.add(BKind::World, [30.0, 60.0]);
     let size = [0.3, 0.2, 0.1];
     let rail = d.add_named("Rail", BKind::Transform { t: [0.0, 0.0, 0.3], axis: Axis::Z, angle: 0.0 }, [170.0, 60.0]);
-    let cj = d.add_named("Cart", BKind::Prismatic(JointSpec { c: 0.1, actuated: true, sense_q: true, sense_v: true, ..JointSpec::new(Axis::X) }), [320.0, 60.0]);
+    let cj = d.add_named("Cart", BKind::Prismatic(JointSpec { c: 0.1, actuated: true, sense_q: true, sense_v: true, track: cart_travel(size, 0.75), ..JointSpec::new(Axis::X) }), [320.0, 60.0]);
     let cb = d.add_named("CartBody", solid(Shape::Box, size, 1.0, Inertia::FromShape, BLUE), [470.0, 0.0]);
     let pj = d.add_named("Pole", BKind::Revolute(JointSpec { q0: 5.0, sense_q: true, sense_v: true, ..JointSpec::new(Axis::Y) }), [470.0, 110.0]);
     let pc = d.add_named("PoleCentre", tr([0.0, pole_y(size), 0.3]), [620.0, 60.0]);

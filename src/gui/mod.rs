@@ -450,9 +450,11 @@ impl App {
             self.time.sys.push(&mut self.shared.model);
             self.shared.analysis_empty = false;
         }
-        // MUJOCO_LAB_SIM_TIME=<s> sets the Control tab's simulation time
+        // MUJOCO_LAB_SIM_TIME=<s> sets the simulation time of the Response and the Control page
         if let Some(t) = std::env::var("MUJOCO_LAB_SIM_TIME").ok().and_then(|v| v.parse::<f64>().ok()) {
             self.shared.loop_spec.duration = t;
+            self.time.on_plant(&self.shared.registry);
+            self.time.set_duration(t);
         }
         // MUJOCO_LAB_TS=<s> sets the controller's sampling time, MUJOCO_LAB_PHYSICS_DT=<s> the physics step
         if let Some(t) = std::env::var("MUJOCO_LAB_TS").ok().and_then(|v| v.parse::<f64>().ok()) {

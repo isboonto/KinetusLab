@@ -29,6 +29,8 @@ pub struct LinearTab {
     diverged: bool,
     /// the nonlinear run diverged at this time (MuJoCo stopped it)
     nl_diverged: Option<f64>,
+    /// … or ended at the end of a drawn track (the sentence that says so)
+    nl_track_end: Option<String>,
     pz: (Vec<[f64; 2]>, Vec<[f64; 2]>),
     view: View3D,
     seen_gen: u64,
@@ -63,6 +65,7 @@ impl LinearTab {
             sim: None,
             diverged: false,
             nl_diverged: None,
+            nl_track_end: None,
             pz: (vec![], vec![]),
             view: View3D::new("lin3d"),
             seen_gen: 0,
@@ -150,6 +153,7 @@ impl LinearTab {
         // a diverged run stops early: compare only up to its last sample
         let (n, t) = (res.t.len(), t[..res.t.len()].to_vec());
         self.nl_diverged = res.diverged_at;
+        self.nl_track_end = res.track_end.clone();
         let y = res.col(self.io.i_out);
         let dx0 = p.deviation(&x0, &lin.x_op);
         let dx0: Vec<f64> = lin.kept.iter().map(|k| dx0[*k]).collect();
@@ -413,6 +417,9 @@ impl LinearTab {
                 results_box(ui, summary, "lin_summary");
                 if let Some(td) = self.nl_diverged {
                     ui.label(egui::RichText::new(core::diverged_text(td)).small().color(pal().bad));
+                }
+                if let Some(s) = &self.nl_track_end {
+                    ui.label(egui::RichText::new(s).small().color(pal().warn));
                 }
                 if diverged {
                     ui.label(egui::RichText::new("Validity check: the linear prediction leaves the nonlinear response (see the plot).")

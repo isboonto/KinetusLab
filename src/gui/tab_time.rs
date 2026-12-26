@@ -30,6 +30,8 @@ struct Run {
     y_lin: Option<(Vec<f64>, &'static str)>,
     /// the run diverged at this time (MuJoCo stopped it); the samples end there
     diverged: Option<f64>,
+    /// the run ended at the end of a drawn track: the sentence that says so
+    track_end: Option<String>,
     /// … because MuJoCo would ignore the input (F171)
     badctrl: bool,
 }
@@ -112,7 +114,7 @@ impl TimeTab {
         }
     }
 
-    fn on_plant(&mut self, reg: &super::common::Registry) {
+    pub fn on_plant(&mut self, reg: &super::common::Registry) {
         let Some(p) = self.sys.plant.clone() else { return };
         self.io.sync(&p);
         self.ic.sync(&p);
@@ -212,7 +214,7 @@ impl TimeTab {
         let y_lin = y_lin.map(|(y, src)| (dec(y), src));
         let run = Run { label, out_name: p.outputs[i_out].name.clone(), y_label: p.output_label(i_out),
                         u_label: p.input_label(self.io.i_in), t: dec(t), u: dec(u), d: dec(d), y: dec(y), y_lin,
-                        diverged: res.diverged_at, badctrl: res.badctrl };
+                        diverged: res.diverged_at, badctrl: res.badctrl, track_end: res.track_end };
         if let Some(prev) = self.cur.take() {
             if self.keep {
                 self.runs.push(prev);
@@ -227,7 +229,7 @@ impl TimeTab {
         self.summary = self.summary_of(&p, &run, kind, lin_note.as_deref());
         self.info = self.build_info(&p, &run, kind, lin_note);
         self.view.set_trajectory(res.t.clone(), res.qpos, true);
-        shared.status = format!("{}: simulated {} steps (h = {}, {}) in {:.0} ms", p.name, n, super::common::fmt_time(dt),
+        shared.status = format!("{}: simulated {} steps (h = {}, {}) in {:.0} ms", p.name, res.t.len(), super::common::fmt_time(dt),
                                 p.model.integrator_name(), elapsed * 1e3);
         self.cur = Some(run);
     }
@@ -259,12 +261,13 @@ impl TimeTab {
         if let Some(td) = r.diverged {
             it.push(Item::Bad(format!("{} Lower the input amplitude, or check the model.", core::stop_text(td, r.badctrl))));
         }
+        it.extend(r.track_end.clone().map(Item::Warn));
         let line = match kind {
             "Step" if r.diverged.is_some() => None,
             "Step" => {
                 let m = core::step_metrics(&r.t, &r.y, Some(r.y[i0]), None, tstart);
                 let lin = self.model_tf(p, &r.out_name).map(|(n, d)| core::linear_step(&n, &d, self.amp));
-                let (settle, v) = step_verdict(&m, lin.as_ref(), self.duration - tstart, "G(s)");
+                let (settle, v) = step_verdict(&m, lin.as_ref(), r.t.last().map_or(self.duration, |t| t.min(self.duration)) - tstart, r.track_end.is_some(), "G(s)");
                 if settle == core::Settle::Settled {
                     it.extend(summary_line(&[("Overshoot", f(m.overshoot_pct).map(|v| format!("{v} %"))),
                                    ("settling (2 %)", f(m.settling_time).map(|v| format!("{v} s"))),
@@ -347,7 +350,7 @@ impl TimeTab {
                 let m = core::step_metrics(&r.t, &r.y, Some(r.y[i0]), None, tstart);
                 let ml = ylin.map(|y| core::step_metrics(&r.t, y, Some(y[i0]), None, tstart));
                 let lin = self.model_tf(p, &r.out_name).map(|(n, d)| core::linear_step(&n, &d, self.amp));
-                let (settle, verdict) = step_verdict(&m, lin.as_ref(), self.duration - tstart, "G(s)");
+                let (settle, verdict) = step_verdict(&m, lin.as_ref(), r.t.last().map_or(self.duration, |t| t.min(self.duration)) - tstart, r.track_end.is_some(), "G(s)");
                 // measured values that need a steady state are not shown when there is none
                 let mask = |mut m: Metrics| -> Metrics {
                     if m.settle != core::Settle::Settled || settle != core::Settle::Settled {

@@ -183,6 +183,14 @@ impl Model {
         if n == 0 || p.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(p, n) } }
     }
     pub fn jnt_type(&self) -> &[i32] { self.islice(self.raw().jnt_type, self.njnt()) }
+    /// The values of the MJCF's `<custom><numeric name="…" data="…"/>`.
+    pub fn numeric(&self, name: &str) -> Option<Vec<f64>> {
+        let r = self.raw();
+        let i = (0..r.nnumeric as usize).find(|&i| self.name(ffi::mjtObj_::mjOBJ_NUMERIC, i).as_deref() == Some(name))?;
+        let (adr, n) = (self.islice(r.numeric_adr, r.nnumeric as usize)[i] as usize, self.islice(r.numeric_size, r.nnumeric as usize)[i] as usize);
+        // SAFETY: MuJoCo keeps nnumericdata values there, and [adr, adr + n) lies inside them
+        Some((adr..adr + n).map(|k| unsafe { *r.numeric_data.add(k) }).collect())
+    }
     pub fn jnt_qposadr(&self) -> &[i32] { self.islice(self.raw().jnt_qposadr, self.njnt()) }
     pub fn jnt_bodyid(&self) -> &[i32] { self.islice(self.raw().jnt_bodyid, self.njnt()) }
     pub fn jnt_dofadr(&self) -> &[i32] { self.islice(self.raw().jnt_dofadr, self.njnt()) }
@@ -392,6 +400,109 @@ pub fn integrate_pos(m: &Model, qpos: &mut [f64], qvel: &[f64], dt: f64) {
 // OpenGL rendering into the host (eframe/glow) context
 // ---------------------------------------------------------------------------
 
+/// What a tendon stands for in the 3-D view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TendonLook {
+    Spring,
+    Damper,
+}
+
+impl Model {
+    /// How the 3-D view draws tendon `i`: a coil spring or a damper when its name says so or it has
+    /// a stiffness or a damping, else MuJoCo's plain line. Only a straight tendon between two sites.
+    pub fn tendon_look(&self, i: usize) -> Option<TendonLook> {
+        let r = self.raw();
+        if i >= r.ntendon as usize || unsafe { *r.tendon_num.add(i) } != 2 {
+            return None;
+        }
+        let name = self.name(ffi::mjtObj_::mjOBJ_TENDON, i).unwrap_or_default().to_lowercase();
+        let (k, c) = unsafe { (*r.tendon_stiffness.add(i), *r.tendon_damping.add(i)) };
+        if name.contains("spring") || k > 0.0 {
+            Some(TendonLook::Spring)
+        } else if name.contains("damper") || c > 0.0 {
+            Some(TendonLook::Damper)
+        } else {
+            None
+        }
+    }
+}
+
+/// The middle line of a coil spring from `a` to `b`: straight ends, and `turns` turns of radius `r`
+/// in between, 12 points each. The coils spread as the spring gets longer.
+pub fn coil(a: [f64; 3], b: [f64; 3], r: f64, turns: usize) -> Vec<[f64; 3]> {
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let l = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if l < 1e-9 {
+        return vec![a, b];
+    }
+    let e = d.map(|v| v / l);
+    // two directions across the spring
+    let h = if e[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+    let cross = |p: [f64; 3], q: [f64; 3]| [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+    let u = cross(e, h);
+    let n = u.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let u = u.map(|v| v / n);
+    let v = cross(e, u);
+    let lead = 0.08 * l;
+    let m = turns * 12;
+    let mut out = vec![a];
+    for i in 0..=m {
+        let (s, f) = (lead + (l - 2.0 * lead) * i as f64 / m as f64, i as f64 / 12.0 * std::f64::consts::TAU);
+        out.push(std::array::from_fn(|k| a[k] + e[k] * s + r * (f.cos() * u[k] + f.sin() * v[k])));
+    }
+    out.push(b);
+    out
+}
+
+/// Replace the straight lines MuJoCo draws for springs and dampers by a coil, and by a cylinder with
+/// a rod. Drawing only: the model does not change.
+unsafe fn draw_springs(m: &Model, scn: &mut ffi::mjvScene) {
+    unsafe {
+        for gi in 0..scn.ngeom as usize {
+            let g = *scn.geoms.add(gi);
+            if g.objtype != ffi::mjtObj_::mjOBJ_TENDON || g.r#type != ffi::mjtGeom_::mjGEOM_CAPSULE {
+                continue;
+            }
+            let Some(look) = m.tendon_look(g.objid as usize) else { continue };
+            // the capsule runs along its local z; size = (radius, half length, …)
+            let half = g.size[2] as f64;
+            let (w, z) = (g.size[0] as f64, [g.mat[2] as f64, g.mat[5] as f64, g.mat[8] as f64]);
+            let end = |s: f64| -> [f64; 3] { std::array::from_fn(|k| g.pos[k] as f64 + s * half * z[k]) };
+            let (a, b) = (end(-1.0), end(1.0));
+            let rest = *m.raw().tendon_length0.add(g.objid as usize);
+            let mut put = |slot: Option<usize>, kind: i32, r: f64, p: [f64; 3], q: [f64; 3], rgba: Option<[f32; 4]>| {
+                let i = slot.unwrap_or(scn.ngeom as usize);
+                if i >= scn.maxgeom as usize {
+                    return;
+                }
+                let mut n = g;
+                n.rgba = rgba.unwrap_or(g.rgba);
+                ffi::mjv_connector(&mut n, kind, r, p.as_ptr(), q.as_ptr());
+                *scn.geoms.add(i) = n;
+                if slot.is_none() {
+                    scn.ngeom += 1;
+                }
+            };
+            match look {
+                TendonLook::Spring => {
+                    let r = 3.2 * w;
+                    let turns = ((rest / (1.6 * r)).round() as usize).clamp(5, 12);
+                    for (k, s) in coil(a, b, r, turns).windows(2).enumerate() {
+                        put((k == 0).then_some(gi), ffi::mjtGeom_::mjGEOM_CAPSULE, 0.45 * w, s[0], s[1], None);
+                    }
+                }
+                TendonLook::Damper => {
+                    let l = 2.0 * half;
+                    let f = if l > 0.0 { (0.55 * rest / l).min(0.92) } else { 0.5 };
+                    let c: [f64; 3] = std::array::from_fn(|k| a[k] + f * (b[k] - a[k]));
+                    put(Some(gi), ffi::mjtGeom_::mjGEOM_CYLINDER, 1.3 * w, a, c, Some([0.2, 0.21, 0.24, 1.0]));
+                    put(None, ffi::mjtGeom_::mjGEOM_CAPSULE, 0.45 * w, c, b, Some([0.75, 0.76, 0.79, 1.0]));
+                }
+            }
+        }
+    }
+}
+
 /// MuJoCo visualisation state. All `mjr_*` calls must happen while the host GL
 /// context is current, i.e. inside an egui_glow paint callback.
 pub struct GlScene {
@@ -422,7 +533,7 @@ impl GlScene {
             ffi::mjv_defaultOption(&mut *opt);
             ffi::mjv_defaultPerturb(&mut *pert);
             ffi::mjv_defaultCamera(&mut cam);
-            ffi::mjv_makeScene(model.ptr(), &mut *scn, 2000);
+            ffi::mjv_makeScene(model.ptr(), &mut *scn, 8000);
             let mut data = Data::new(model);
             data.forward();
             GlScene { model: model.clone(), data, scn, con, opt, pert, cam, gl_ready: false,
@@ -450,7 +561,7 @@ impl GlScene {
         unsafe {
             if let Some(m) = self.pending_model.take() {
                 ffi::mjv_freeScene(&mut *self.scn);
-                ffi::mjv_makeScene(m.ptr(), &mut *self.scn, 2000);
+                ffi::mjv_makeScene(m.ptr(), &mut *self.scn, 8000);
                 if self.gl_ready && !self.keep_gl {
                     ffi::mjr_freeContext(&mut *self.con);
                     ffi::mjr_defaultContext(&mut *self.con);
@@ -466,6 +577,7 @@ impl GlScene {
             self.data.forward();
             ffi::mjv_updateScene(self.model.ptr(), self.data.ptr(), &*self.opt, &*self.pert, &mut self.cam,
                                  ffi::mjtCatBit_::mjCAT_ALL, &mut *self.scn);
+            draw_springs(&self.model, &mut self.scn);
             ffi::mjr_setBuffer(ffi::mjtFramebuffer_::mjFB_WINDOW, &mut *self.con);
             let vp = ffi::mjrRect { left: rect.0, bottom: rect.1, width: rect.2, height: rect.3 };
             ffi::mjr_render(vp, &mut *self.scn, &*self.con);

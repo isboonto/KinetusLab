@@ -5290,6 +5290,10 @@ impl ScapeTab {
                             ui.end_row();
                         }
                     }
+                    if !rev {
+                        changed |= n(ui, "Track ends at ±", &mut j.track, 0.01, pu);
+                        j.track = j.track.max(0.0);
+                    }
                     ui.label("Actuation");
                     changed |= ui.checkbox(&mut j.actuated, if rev { "torque input t [N·m]" } else { "force input f [N]" }).changed();
                     ui.end_row();

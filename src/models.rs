@@ -102,6 +102,76 @@ pub(crate) fn header(name: &str, gravity: bool) -> String {
 
 pub(crate) const LIGHT: &str = r#"<light pos="0 -2 4" dir="0 0.4 -1" diffuse=".7 .7 .7" castshadow="true"/>"#;
 
+/// The materials of the machine parts: steel, black, brass, and a floor of tiles without a mirror image.
+const PARTS: &str = r#"<material name="floor" texture="grid" texrepeat="1.6667 1.6667" texuniform="true"/>
+    <material name="steel" rgba="0.72 0.74 0.78 1" specular="0.9" shininess="0.8"/>
+    <material name="beam" rgba="0.62 0.64 0.67 1" specular="0.5" shininess="0.4"/>
+    <material name="black" rgba="0.09 0.09 0.1 1" specular="0.4" shininess="0.5"/>
+    <material name="brass" rgba="0.6 0.44 0.16 1" specular="0.3" shininess="0.6"/>"#;
+
+/// The ruler's black and white fields (0.1 m each), for [`ruler`].
+const RULER: &str = r#"<texture name="scale" type="2d" builtin="checker" rgb1=".96 .96 .93" rgb2=".09 .09 .1" width="256" height="256"/>
+    <material name="scale" texture="scale" texrepeat="5 5" texuniform="true" specular=".1"/>"#;
+
+/// The floor under the carts' wheels [m].
+const CART_FLOOR: f64 = -0.12;
+
+/// A concrete wall with its face at `x` (`side` −1: the wall is on the left), and a bolted steel
+/// plate for the spring or the damper. Look only, as all parts here: the masses are on the carts' boxes.
+fn wall(name: &str, x: f64, side: f64) -> String {
+    let mut g = format!("<geom name=\"{name}\" type=\"box\" size=\".05 .3 .24\" pos=\"{} 0 {}\" material=\"wall\"/>\n", r4(x + side * 0.056), CART_FLOOR + 0.24);
+    g += &format!("    <geom type=\"box\" size=\".003 .12 .09\" pos=\"{} 0 0\" material=\"steel\"/>\n", r4(x + side * 0.003));
+    for (y, z) in [(-0.1, -0.07), (0.1, -0.07), (-0.1, 0.07), (0.1, 0.07)] {
+        g += &format!("    <geom type=\"cylinder\" fromto=\"{x} {y} {z} {} {y} {z}\" size=\".008\" material=\"black\"/>\n", r4(x - side * 0.006));
+    }
+    g
+}
+
+/// A ruler on the floor in front of the carts, from `x0` to `x1`.
+fn ruler(x0: f64, x1: f64) -> String {
+    format!("<geom type=\"box\" size=\"{} .012 .002\" pos=\"{} -.2 {}\" material=\"scale\" group=\"1\"/>\n",
+            r4((x1 - x0) / 2.0), r4((x0 + x1) / 2.0), CART_FLOOR + 0.002)
+}
+
+/// What makes a box of half-size `h` a cart: four wheels on the floor, a steel plate at the ends
+/// that carry a spring or damper (`ends`: −1 left, 1 right), and a pointer to the ruler.
+fn cart_parts(h: f64, ends: &[f64]) -> String {
+    let mut g = String::new();
+    let (rw, z) = (0.032, CART_FLOOR + 0.032);
+    for x in [-0.6 * h, 0.6 * h] {
+        for s in [-1.0, 1.0] {
+            g += &format!("      <geom type=\"cylinder\" fromto=\"{x} {} {z} {x} {} {z}\" size=\"{rw}\" material=\"black\" mass=\"0\"/>\n",
+                          r4(s * (h + 0.002)), r4(s * (h + 0.022)), x = r4(x), z = r4(z));
+            g += &format!("      <geom type=\"cylinder\" fromto=\"{x} {} {z} {x} {} {z}\" size=\".014\" material=\"steel\" mass=\"0\"/>\n",
+                          r4(s * (h + 0.022)), r4(s * (h + 0.025)), x = r4(x), z = r4(z));
+        }
+    }
+    for e in ends {
+        g += &format!("      <geom type=\"box\" size=\".003 {} {}\" pos=\"{} 0 0\" material=\"steel\" mass=\"0\"/>\n",
+                      r4(0.75 * h), r4(0.75 * h), r4(e * (h - 0.002)));
+    }
+    g += &format!("      <geom type=\"box\" size=\".003 {} .003\" pos=\"0 {} {}\" material=\"accent\" mass=\"0\"/>\n",
+                  r4((0.21 - h) / 2.0), r4(-(h + 0.21) / 2.0), r4(CART_FLOOR + 0.05));
+    g
+}
+
+/// A round dial behind a pendulum: a disc of radius `r` at height `z`, its face at `y`, with a tick every 30°.
+fn dial(r: f64, y: f64, z: f64) -> String {
+    let mut g = format!("<geom type=\"cylinder\" fromto=\"0 {y} {z} 0 {} {z}\" size=\"{r}\" rgba=\".93 .93 .9 1\"/>\n", r4(y + 0.006));
+    for i in 0..12 {
+        let a = i as f64 * 30.0;
+        let (s, c) = a.to_radians().sin_cos();
+        g += &format!("    <geom type=\"box\" size=\".002 .001 {}\" pos=\"{} {} {}\" euler=\"0 {a} 0\" material=\"black\"/>\n",
+                      if i % 3 == 0 { 0.014 } else { 0.008 }, r4(0.86 * r * s), r4(y - 0.001), r4(z + 0.86 * r * c));
+    }
+    g
+}
+
+/// 0.1 mm, for the numbers of the drawn parts.
+fn r4(v: f64) -> f64 {
+    (v * 1e4).round() / 1e4 + 0.0
+}
+
 fn mat(r: usize, c: usize, v: &[f64]) -> DMatrix<f64> {
     DMatrix::from_row_slice(r, c, v)
 }
@@ -118,15 +188,20 @@ fn s(v: &[&str]) -> Vec<String> {
 fn mass_damper_xml(p: &Params) -> String {
     let (m, c) = (p["m"], p["c"]);
     header("mass_damper", false) + &format!(r#"
+  <asset>
+    {PARTS}
+    {RULER}
+  </asset>
+  <!-- the wall: a run ends before the cart is squeezed against it -->
+  <custom><numeric name="travel_x" data="-0.55 1e6"/></custom>
   <worldbody>
     {LIGHT}
-    <geom name="floor" type="plane" size="3 1 .1" pos="0 0 -0.12" material="grid"/>
-    <geom name="wall" type="box" size=".03 .25 .2" pos="-0.8 0 0.08" material="wall"/>
-    <site name="anchor" pos="-0.77 0 0"/>
+    <geom name="floor" type="plane" size="0 0 .1" pos="0 0 {CART_FLOOR}" material="floor"/>
+    {wall}    {ruler}    <site name="anchor" pos="-0.77 0 0"/>
     <body name="cart">
       <joint name="x" type="slide" axis="1 0 0" damping="{c}"/>
       <geom type="box" size=".1 .1 .1" mass="{m}" material="mass"/>
-      <site name="attach" pos="-0.1 0 0"/>
+{cart}      <site name="attach" pos="-0.1 0 0"/>
     </body>
   </worldbody>
   <tendon>
@@ -139,7 +214,7 @@ fn mass_damper_xml(p: &Params) -> String {
     <jointpos name="position" joint="x"/>
     <jointvel name="velocity" joint="x"/>
   </sensor>
-</mujoco>"#)
+</mujoco>"#, wall = wall("wall", -0.77, -1.0), ruler = ruler(-0.77, 5.23), cart = cart_parts(0.1, &[-1.0]))
 }
 
 fn mass_damper_theory(p: &Params) -> Theory {
@@ -162,16 +237,21 @@ fn mass_damper_theory(p: &Params) -> Theory {
 fn msd_xml(p: &Params) -> String {
     let (m, k, c) = (p["m"], p["k"], p["c"]);
     header("mass_spring_damper", false) + &format!(r#"
+  <asset>
+    {PARTS}
+    {RULER}
+  </asset>
+  <!-- the wall: a run ends before the cart is squeezed against it -->
+  <custom><numeric name="travel_x" data="-0.55 1e6"/></custom>
   <worldbody>
     {LIGHT}
-    <geom name="floor" type="plane" size="3 1 .1" pos="0 0 -0.12" material="grid"/>
-    <geom name="wall" type="box" size=".03 .25 .2" pos="-0.8 0 0.08" material="wall"/>
-    <site name="anchor_k" pos="-0.77 0 0.05"/>
+    <geom name="floor" type="plane" size="0 0 .1" pos="0 0 {CART_FLOOR}" material="floor"/>
+    {wall}    {ruler}    <site name="anchor_k" pos="-0.77 0 0.05"/>
     <site name="anchor_c" pos="-0.77 0 -0.05"/>
     <body name="cart">
       <joint name="x" type="slide" axis="1 0 0" stiffness="{k}" damping="{c}"/>
       <geom type="box" size=".1 .1 .1" mass="{m}" material="mass"/>
-      <site name="attach_k" pos="-0.1 0 0.05"/>
+{cart}      <site name="attach_k" pos="-0.1 0 0.05"/>
       <site name="attach_c" pos="-0.1 0 -0.05"/>
     </body>
   </worldbody>
@@ -188,7 +268,7 @@ fn msd_xml(p: &Params) -> String {
     <jointpos name="position" joint="x"/>
     <jointvel name="velocity" joint="x"/>
   </sensor>
-</mujoco>"#)
+</mujoco>"#, wall = wall("wall", -0.77, -1.0), ruler = ruler(-0.77, 1.23), cart = cart_parts(0.1, &[-1.0]))
 }
 
 fn msd_theory(p: &Params) -> Theory {
@@ -214,16 +294,26 @@ fn pendulum_xml(p: &Params) -> String {
     let (m, l, b) = (p["m"], p["L"], p["b"]);
     let h = l + 0.35;
     header("pendulum", true) + &format!(r#"
+  <asset>
+    {PARTS}
+  </asset>
   <worldbody>
     {LIGHT}
-    <geom name="floor" type="plane" size="3 2 .1" material="grid"/>
-    <geom name="post" type="capsule" fromto="0 0.12 0 0 0.12 {h}" size=".03" material="wall"/>
-    <body name="pendulum" pos="0 0 {h}">
+    <geom name="floor" type="plane" size="0 0 .1" material="floor"/>
+    <geom type="box" size=".2 .16 .012" pos="0 .1 .012" material="black"/>
+    <geom type="cylinder" fromto="0 .12 .024 0 .12 .05" size=".05" material="steel"/>
+    <geom name="post" type="cylinder" fromto="0 .12 .05 0 .12 {ht}" size=".022" material="beam"/>
+    <geom type="box" size=".045 .035 .045" pos="0 .12 {h}" material="black"/>
+    <geom type="cylinder" fromto="0 .155 {h} 0 .23 {h}" size=".035" material="wall"/>
+    {dial}    <body name="pendulum" pos="0 0 {h}">
       <joint name="theta" type="hinge" axis="0 1 0" damping="{b}"/>
       <inertial pos="0 0 {nl}" mass="{m}" diaginertia="1e-6 1e-6 1e-6"/>
-      <geom type="cylinder" fromto="0 -0.03 0 0 0.12 0" size=".03" material="accent"/>
-      <geom type="capsule" fromto="0 0 0 0 0 {nl}" size=".012" material="rod"/>
+      <geom type="cylinder" fromto="0 -.02 0 0 .085 0" size=".008" material="steel"/>
+      <geom type="cylinder" fromto="0 -.016 0 0 .016 0" size=".024" material="brass"/>
+      <geom type="cylinder" fromto="0 0 0 0 0 {nl}" size=".008" material="steel"/>
       <geom type="sphere" pos="0 0 {nl}" size=".06" material="mass"/>
+      <geom type="cylinder" fromto="0 0 {b0} 0 0 {b1}" size=".014" material="black"/>
+      <geom type="cylinder" fromto="0 0 {n0} 0 0 {n1}" size=".013" material="black"/>
     </body>
   </worldbody>
   <actuator><motor name="torque" joint="theta" gear="1"/></actuator>
@@ -231,7 +321,8 @@ fn pendulum_xml(p: &Params) -> String {
     <jointpos name="angle" joint="theta"/>
     <jointvel name="angular_velocity" joint="theta"/>
   </sensor>
-</mujoco>"#, nl = -l)
+</mujoco>"#, nl = -l, ht = r4(h - 0.04), dial = dial((0.45 * l).min(0.16), 0.07, h),
+        b0 = r4(0.055 - l), b1 = r4(0.08 - l), n0 = r4(-l - 0.055), n1 = r4(-l - 0.072))
 }
 
 fn pendulum_theory(p: &Params) -> Theory {
@@ -258,21 +349,26 @@ fn pendulum_theory(p: &Params) -> Theory {
 fn two_mass_xml(p: &Params) -> String {
     let (m1, m2, k1, k2, c1, c2) = (p["m1"], p["m2"], p["k1"], p["k2"], p["c1"], p["c2"]);
     header("two_mass", false) + &format!(r#"
+  <asset>
+    {PARTS}
+    {RULER}
+  </asset>
+  <!-- the wall: a run ends before the cart is squeezed against it -->
+  <custom><numeric name="travel_x1" data="-0.56 1e6"/></custom>
   <worldbody>
     {LIGHT}
-    <geom name="floor" type="plane" size="3 1 .1" pos="0 0 -0.12" material="grid"/>
-    <geom name="wall" type="box" size=".03 .25 .2" pos="-0.8 0 0.08" material="wall"/>
-    <site name="anchor" pos="-0.77 0 0"/>
+    <geom name="floor" type="plane" size="0 0 .1" pos="0 0 {CART_FLOOR}" material="floor"/>
+    {wall}    {ruler}    <site name="anchor" pos="-0.77 0 0"/>
     <body name="mass1">
       <joint name="x1" type="slide" axis="1 0 0" stiffness="{k1}" damping="{c1}"/>
       <geom type="box" size=".09 .09 .09" mass="{m1}" material="mass"/>
-      <site name="m1_left" pos="-0.09 0 0"/>
+{cart1}      <site name="m1_left" pos="-0.09 0 0"/>
       <site name="m1_right" pos="0.09 0 0"/>
     </body>
     <body name="mass2" pos="0.7 0 0">
       <joint name="x2" type="slide" axis="1 0 0"/>
       <geom type="box" size=".08 .08 .08" mass="{m2}" material="mass2"/>
-      <site name="m2_left" pos="-0.08 0 0"/>
+{cart2}      <site name="m2_left" pos="-0.08 0 0"/>
     </body>
   </worldbody>
   <tendon>
@@ -293,7 +389,7 @@ fn two_mass_xml(p: &Params) -> String {
     <jointvel name="v1" joint="x1"/>
     <jointvel name="v2" joint="x2"/>
   </sensor>
-</mujoco>"#)
+</mujoco>"#, wall = wall("wall", -0.77, -1.0), ruler = ruler(-0.77, 2.23), cart1 = cart_parts(0.09, &[-1.0, 1.0]), cart2 = cart_parts(0.08, &[-1.0]))
 }
 
 fn two_mass_theory(p: &Params) -> Theory {
@@ -363,14 +459,12 @@ fn cartpole_xml(p: &Params) -> String {
     }
     header("cart_pole", true) + &format!(r#"
   <asset>
-    <material name="floor" texture="grid" texrepeat="1.6667 1.6667" texuniform="true"/>
-    <material name="steel" rgba="0.72 0.74 0.78 1" specular="0.9" shininess="0.8"/>
-    <material name="beam" rgba="0.62 0.64 0.67 1" specular="0.5" shininess="0.4"/>
-    <material name="black" rgba="0.09 0.09 0.1 1" specular="0.4" shininess="0.5"/>
-    <material name="brass" rgba="0.6 0.44 0.16 1" specular="0.3" shininess="0.6"/>
+    {PARTS}
     <material name="scale" rgba="0.96 0.96 0.93 1" specular="0.1"/>
   </asset>
   <statistic extent="3"/>
+  <!-- where the cart (0.14 m to each side) meets the ends of the track: the app ends a run there -->
+  <custom><numeric name="travel_x" data="-{end} {end}"/></custom>
   <worldbody>
     {LIGHT}
     <geom name="floor" type="plane" size="9 5 .1" pos="0 0 {floor}" material="floor"/>
@@ -401,7 +495,7 @@ fn cartpole_xml(p: &Params) -> String {
     <jointvel name="cart_velocity" joint="x"/>
     <jointvel name="pole_rate" joint="theta"/>
   </sensor>
-</mujoco>"#, i = 0.01 * mc, y0 = -0.127 - 0.75 * r, y1 = -0.127 + 0.4 * r, y2 = -0.13 - 0.75 * r, rb = 0.3 * r)
+</mujoco>"#, end = half - 0.14, i = 0.01 * mc, y0 = -0.127 - 0.75 * r, y1 = -0.127 + 0.4 * r, y2 = -0.13 - 0.75 * r, rb = 0.3 * r)
 }
 
 fn cartpole_theory(p: &Params) -> Theory {
@@ -437,22 +531,32 @@ fn furuta_xml(p: &Params) -> String {
     let (j, r, m, l, b, c) = (p["J"], p["r"], p["m"], p["l"], p["b"], p["c"]);
     let h = 0.45;
     header("furuta_pendulum", true) + &format!(r#"
+  <asset>
+    {PARTS}
+  </asset>
   <worldbody>
     {LIGHT}
-    <geom name="floor" type="plane" size="2 2 .1" material="grid"/>
-    <geom name="base" type="cylinder" fromto="0 0 0 0 0 0.04" size=".16" material="wall"/>
-    <geom name="post" type="cylinder" fromto="0 0 0.04 0 0 {hp}" size=".045" material="wall"/>
+    <geom name="floor" type="plane" size="0 0 .1" material="floor"/>
+    <geom name="base" type="cylinder" fromto="0 0 0 0 0 .025" size=".16" material="black"/>
+{posts}    <geom name="plate" type="cylinder" fromto="0 0 {p0} 0 0 {hp}" size=".13" material="black"/>
+    <geom name="motor" type="cylinder" fromto="0 0 {m0} 0 0 {p0}" size=".045" material="steel"/>
+    <geom type="cylinder" fromto="0 0 {m1} 0 0 {m0}" size=".038" material="black"/>
     <body name="arm" pos="0 0 {h}">
       <joint name="phi" type="hinge" axis="0 0 1" damping="{b}"/>
       <inertial pos="0 0 0" mass="0.1" diaginertia="{j} {j} {j}"/>
-      <geom type="cylinder" fromto="0 0 -0.035 0 0 0.02" size=".05" material="mass"/>
-      <geom type="capsule" fromto="0 0 0 {r} 0 0" size=".014" material="rod"/>
+      <geom type="cylinder" fromto="0 0 -.035 0 0 .024" size=".034" material="brass"/>
+      <geom type="cylinder" fromto="0 0 .024 0 0 .032" size=".012" material="steel"/>
+      <geom type="box" size="{ra} .012 .009" pos="{rc} 0 0" material="steel"/>
+      <geom type="cylinder" fromto="-.13 0 0 -.08 0 0" size=".024" material="black"/>
       <body name="pendulum" pos="{r} 0 0">
         <joint name="theta" type="hinge" axis="-1 0 0" damping="{c}"/>
         <inertial pos="0 0 {l}" mass="{m}" diaginertia="1e-6 1e-6 1e-6"/>
-        <geom type="cylinder" fromto="-0.012 0 0 0.03 0 0" size=".024" material="accent"/>
-        <geom type="capsule" fromto="0.03 0 0 0.03 0 {l}" size=".009" material="rod"/>
-        <geom type="sphere" pos="0.03 0 {l}" size=".032" material="accent"/>
+        <geom type="cylinder" fromto="-.03 0 0 .012 0 0" size=".02" material="black"/>
+        <geom type="cylinder" fromto=".012 0 0 .04 0 0" size=".006" material="steel"/>
+        <geom type="cylinder" fromto=".02 0 0 .04 0 0" size=".014" material="brass"/>
+        <geom type="cylinder" fromto=".03 0 0 .03 0 {l}" size=".006" material="mass"/>
+        <geom type="cylinder" fromto=".018 0 {l} .042 0 {l}" size=".032" material="accent"/>
+        <geom type="cylinder" fromto=".016 0 {l} .044 0 {l}" size=".01" material="steel"/>
       </body>
     </body>
   </worldbody>
@@ -463,7 +567,12 @@ fn furuta_xml(p: &Params) -> String {
     <jointvel name="arm_rate" joint="phi"/>
     <jointvel name="pendulum_rate" joint="theta"/>
   </sensor>
-</mujoco>"#, hp = h - 0.035)
+</mujoco>"#, hp = r4(h - 0.035), p0 = r4(h - 0.047), m0 = r4(h - 0.17), m1 = r4(h - 0.195), ra = r4((r + 0.08) / 2.0), rc = r4((r - 0.08) / 2.0),
+        posts = [90.0f64, 210.0, 330.0].map(|a| {
+            let (s, c) = a.to_radians().sin_cos();
+            let (x, y) = (r4(0.105 * c), r4(0.105 * s));
+            format!("    <geom type=\"cylinder\" fromto=\"{x} {y} .025 {x} {y} {}\" size=\".01\" material=\"steel\"/>\n", r4(h - 0.047))
+        }).concat())
 }
 
 fn furuta_theory(p: &Params) -> Theory {
@@ -512,15 +621,26 @@ fn dc_motor_xml(p: &Params) -> String {
     let (j, b, k, r, te) = (p["J"], p["b"], p["K"], p["R"], p["tau_e"]);
     let (g, bemf) = (k / r, -k * k / r);
     header("dc_motor", true) + &format!(r#"
+  <asset>
+    {PARTS}
+  </asset>
   <worldbody>
     {LIGHT}
-    <geom name="floor" type="plane" size="2 1 .1" material="grid"/>
-    <geom name="stator" type="cylinder" fromto="0 0.06 0.45 0 0.3 0.45" size=".12" material="wall"/>
+    <geom name="floor" type="plane" size="0 0 .1" material="floor"/>
+    <geom type="box" size=".24 .22 .015" pos="0 .16 .015" material="black"/>
+    <geom type="box" size=".09 .1 .15" pos="0 .22 .18" material="beam"/>
+    <geom name="stator" type="cylinder" fromto="0 .1 .45 0 .34 .45" size=".12" material="wall"/>
+{fins}    <geom type="cylinder" fromto="0 .34 .45 0 .37 .45" size=".105" material="black"/>
+    <geom type="cylinder" fromto="0 .085 .45 0 .1 .45" size=".105" material="black"/>
+    <geom type="box" size=".05 .06 .03" pos="0 .22 .595" material="black"/>
     <body name="rotor" pos="0 0 0.45">
       <joint name="theta" type="hinge" axis="0 1 0" damping="{b}"/>
       <inertial pos="0 0 0" mass="1" diaginertia="{j} {j} {j}"/>
-      <geom type="cylinder" fromto="0 -0.04 0 0 0.06 0" size=".25" material="mass"/>
-      <geom type="box" pos="0.17 -0.05 0" size=".07 .012 .025" material="accent"/>
+      <geom type="cylinder" fromto="0 -.02 0 0 .04 0" size=".25" material="beam"/>
+      <geom type="cylinder" fromto="0 -.025 0 0 .045 0" size=".215" material="mass"/>
+      <geom type="cylinder" fromto="0 -.05 0 0 .06 0" size=".05" material="brass"/>
+      <geom type="cylinder" fromto="0 -.065 0 0 .1 0" size=".02" material="steel"/>
+{bolts}      <geom type="box" pos=".155 -.028 0" size=".055 .005 .012" material="accent"/>
     </body>
   </worldbody>
   <actuator>
@@ -532,7 +652,16 @@ fn dc_motor_xml(p: &Params) -> String {
     <jointvel name="speed" joint="theta"/>
     <actuatorfrc name="torque" actuator="voltage"/>
   </sensor>
-</mujoco>"#)
+</mujoco>"#,
+        fins = (0..7).map(|i| {
+            let y = r4(0.13 + 0.03 * i as f64);
+            format!("    <geom type=\"cylinder\" fromto=\"0 {y} .45 0 {} .45\" size=\".128\" material=\"wall\"/>\n", r4(y + 0.01))
+        }).collect::<String>(),
+        bolts = (0..6).map(|i| {
+            let (s, c) = (30.0 + 60.0 * i as f64).to_radians().sin_cos();
+            let (x, z) = (r4(0.09 * c), r4(0.09 * s));
+            format!("      <geom type=\"cylinder\" fromto=\"{x} -.034 {z} {x} -.02 {z}\" size=\".009\" material=\"steel\"/>\n")
+        }).collect::<String>())
 }
 
 fn dc_motor_theory(p: &Params) -> Theory {
@@ -592,9 +721,9 @@ fn masses_xml(p: &Params) -> String {
     <body name="mass{j}" pos="{x} 0 0">
       <joint name="x{j}" type="slide" axis="1 0 0" stiffness="{ks}" damping="{c}"/>
       <geom type="box" size=".08 .08 .08" mass="{m}" material="{matl}"/>
-      <site name="m{j}_left" pos="-0.08 0 0"/>
+{cart}      <site name="m{j}_left" pos="-0.08 0 0"/>
       <site name="m{j}_right" pos="0.08 0 0"/>
-    </body>"#, j = i + 1, x = x0 + i as f64 * gap);
+    </body>"#, j = i + 1, x = x0 + i as f64 * gap, cart = cart_parts(0.08, &[-1.0, 1.0]));
     }
     let mut tendons = String::new();
     for i in 1..n {
@@ -604,7 +733,7 @@ fn masses_xml(p: &Params) -> String {
     </fixed>"#, j = i + 1);
     }
     let spring = |a: &str, b: &str| format!(r#"
-    <spatial width=".012" rgba=".92 .62 .1 1"><site site="{a}"/><site site="{b}"/></spatial>"#);
+    <spatial name="spring_{a}" width=".012" rgba=".92 .62 .1 1"><site site="{a}"/><site site="{b}"/></spatial>"#);
     tendons += &spring("left_anchor", "m1_left");
     for i in 1..n {
         tendons += &spring(&format!("m{i}_right"), &format!("m{}_left", i + 1));
@@ -612,20 +741,28 @@ fn masses_xml(p: &Params) -> String {
     tendons += &spring(&format!("m{n}_right"), "right_anchor");
     let acts: String = spread(ni, n).iter().map(|&i| format!(r#"<motor name="F{j}" joint="x{j}" gear="1"/>"#, j = i + 1)).collect();
     let sens: String = spread(no, n).iter().map(|&i| format!(r#"<jointpos name="x{j}" joint="x{j}"/>"#, j = i + 1)).collect();
+    // 0.47 m from an end mass to its wall, less half its width and the squeezed spring
+    let near = |j: usize, lo: f64, hi: f64| format!("<numeric name=\"travel_x{j}\" data=\"{lo} {hi}\"/>");
+    let ends = if n == 1 { near(1, -0.3, 0.3) } else { near(1, -0.3, 1e6) + &near(n, -1e6, 0.3) };
     header("coupled_masses", false) + &format!(r#"
+  <asset>
+    {PARTS}
+    {RULER}
+  </asset>
+  <!-- the wall: a run ends before the end masses are squeezed against it -->
+  <custom>{ends}</custom>
   <worldbody>
     {LIGHT}
-    <geom name="floor" type="plane" size="4 1 .1" pos="0 0 -0.12" material="grid"/>
-    <geom name="wall_left" type="box" size=".03 .25 .2" pos="{wl} 0 0.08" material="wall"/>
-    <geom name="wall_right" type="box" size=".03 .25 .2" pos="{wr} 0 0.08" material="wall"/>
-    <site name="left_anchor" pos="{al} 0 0"/>
+    <geom name="floor" type="plane" size="0 0 .1" pos="0 0 {CART_FLOOR}" material="floor"/>
+    {left}    {right}    {ruler}    <site name="left_anchor" pos="{al} 0 0"/>
     <site name="right_anchor" pos="{ar} 0 0"/>{bodies}
   </worldbody>
   <tendon>{tendons}
   </tendon>
   <actuator>{acts}</actuator>
   <sensor>{sens}</sensor>
-</mujoco>"#, al = wl + 0.03, ar = wr - 0.03)
+</mujoco>"#, al = r4(wl + 0.03), ar = r4(wr - 0.03), left = wall("wall_left", r4(wl + 0.03), -1.0), right = wall("wall_right", r4(wr - 0.03), 1.0),
+        ruler = ruler(wl + 0.03, wr - 0.03), ends = ends)
 }
 
 fn masses_theory(p: &Params) -> Theory {

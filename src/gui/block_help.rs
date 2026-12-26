@@ -173,6 +173,7 @@ pub static PAGES: &[Page] = &[
                   ("End stops", "limited: the joint stops at the range"),
                   ("Range from", "lower stop [m]"),
                   ("Range to", "upper stop [m]"),
+                  ("Track ends at ±", "a run ends when the joint gets this far [m]; 0 = no track. Unlike End stops it adds no force"),
                   ("Actuation", "force input f [N]: adds the input port f"),
                   ("Force limit", "± the largest force the actuator gives [N] (when ± is ticked)"),
                   ("Sensing", "position p [m] and velocity v [m/s]: add the output ports")],

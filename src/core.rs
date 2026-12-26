@@ -95,6 +95,8 @@ pub struct Plant {
     pub nx: usize,
     pub inputs: Vec<String>,
     pub joints: Vec<Joint1>,
+    /// the drawn tracks whose end ends a run
+    pub travel: Vec<Travel>,
     pub outputs: Vec<Output>,
     pub default_input: usize,
     pub default_output: usize,
@@ -117,6 +119,49 @@ pub struct SimResult {
     pub diverged_at: Option<f64>,
     /// the run stopped because MuJoCo would ignore the control (non-finite or huge, F171)
     pub badctrl: bool,
+    /// the run stopped at the end of a drawn track (see [`Travel`]): the sentence that says so
+    pub track_end: Option<String>,
+}
+
+/// How far a joint can go on the track that is drawn for it, from the MJCF's
+/// `<custom><numeric name="travel_<joint>" data="lo hi"/></custom>`. It is no joint limit: the
+/// equations stay those of a free joint, and a run ends where the joint passes `lo` or `hi`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Travel {
+    pub joint: String,
+    pub qposadr: usize,
+    pub lo: f64,
+    pub hi: f64,
+}
+
+impl Travel {
+    /// The tracks a model's MJCF marks.
+    pub fn of(m: &Model) -> Vec<Travel> {
+        (0..m.njnt()).filter_map(|j| {
+            let joint = m.name(mjtObj_::mjOBJ_JOINT, j)?;
+            match m.numeric(&format!("travel_{joint}")).as_deref() {
+                Some(&[lo, hi]) if lo < hi => Some(Travel { joint, qposadr: m.jnt_qposadr()[j] as usize, lo, hi }),
+                _ => None,
+            }
+        }).collect()
+    }
+
+    /// The end that a step from `before` to `after` (positions) passed. A joint that already was
+    /// past its end (an initial state out there) does not count.
+    pub fn passed<'a>(all: &'a [Travel], before: &[f64], after: &[f64]) -> Option<&'a Travel> {
+        all.iter().find(|tr| tr.inside(before) && !tr.inside(after))
+    }
+
+    fn inside(&self, qpos: &[f64]) -> bool {
+        qpos.get(self.qposadr).is_none_or(|q| (self.lo..=self.hi).contains(q))
+    }
+
+    /// The sentence for a run that ended at `t` at this track's end.
+    pub fn text(&self, qpos: &[f64], t: f64) -> String {
+        let end = if qpos[self.qposadr] > self.hi { self.hi } else { self.lo };
+        format!("{} reached the end of its track ({} m) at t = {} s: the run ends there, because the equations do not \
+                 describe hitting the end.", self.joint, fmt(end), fmt(t))
+    }
 }
 
 /// The sentence for a run that diverged at `t`.
@@ -420,6 +465,7 @@ impl Plant {
             sysdef: None,
             params: vec![],
             inputs,
+            travel: Travel::of(m),
             joints,
             outputs,
             default_input: 0,
@@ -556,11 +602,28 @@ impl Plant {
     /// [`run`](Self::run) that also says why it stopped: (t, true) when MuJoCo would ignore the
     /// control (non-finite or above mjMAXVAL: it zeroes every control and runs on, so the loop is
     /// no longer closed, F171); that sample is not recorded.
-    pub fn run_ex<F, G>(&self, x0: &[f64], n: usize, mut set_ctrl: F, mut record: G) -> Option<(f64, bool)>
+    pub fn run_ex<F, G>(&self, x0: &[f64], n: usize, set_ctrl: F, record: G) -> Option<(f64, bool)>
     where
         F: FnMut(usize, f64, &mut [f64]),
         G: FnMut(usize, f64, &mut Data),
     {
+        self.run_until(x0, n, set_ctrl, record, |_, _| false)
+    }
+
+    /// The end of a drawn track that a step passed (see [`Travel::passed`]).
+    pub fn track_end(&self, before: &[f64], after: &[f64]) -> Option<&Travel> {
+        Travel::passed(&self.travel, before, after)
+    }
+
+    /// [`run_ex`](Self::run_ex) that also stops when `ended(positions before the step, data after
+    /// it)` says so (it then returns None, as a run that went to its end does).
+    fn run_until<F, G, E>(&self, x0: &[f64], n: usize, mut set_ctrl: F, mut record: G, mut ended: E) -> Option<(f64, bool)>
+    where
+        F: FnMut(usize, f64, &mut [f64]),
+        G: FnMut(usize, f64, &mut Data),
+        E: FnMut(&[f64], &mut Data) -> bool,
+    {
+        let mut before = vec![0.0; self.nq()];
         let mut d = Data::new(&self.model);
         d.set_state(x0, mj::STATE_FULL);
         let h = self.model.timestep();
@@ -574,6 +637,7 @@ impl Plant {
             let w0 = d.warning_count(bad);
             d.step1();
             record(i, t, &mut d);
+            before.copy_from_slice(d.qpos());
             d.step2();
             if d.warning_count(bad) > w0 {
                 return Some((t, true));
@@ -581,11 +645,15 @@ impl Plant {
             if d.time() < t + 0.5 * h || !d.qpos().iter().all(|v| v.is_finite()) {
                 return Some((t, false));
             }
+            if ended(&before, &mut d) {
+                return None;
+            }
         }
         None
     }
 
-    /// Open-loop simulation. `u` is row-major (n, nu).
+    /// Open-loop simulation. `u` is row-major (n, nu). It ends early where a joint passes the end
+    /// of its drawn track ([`Travel`]).
     pub fn simulate(&self, u: &[f64], n: usize, x0: &[f64]) -> SimResult {
         let nu = self.nu();
         let nout = self.outputs.len();
@@ -593,14 +661,19 @@ impl Plant {
         let mut t = Vec::with_capacity(n);
         let mut y = Vec::with_capacity(n * nout);
         let mut qpos = Vec::with_capacity(n * nq);
-        let stop = self.run_ex(x0, n, |i, _, ctrl| ctrl.copy_from_slice(&u[i * nu..(i + 1) * nu]), |_, ti, d| {
+        let mut track_end = None;
+        let stop = self.run_until(x0, n, |i, _, ctrl| ctrl.copy_from_slice(&u[i * nu..(i + 1) * nu]), |_, ti, d| {
             t.push(ti);
             for j in 0..nout {
                 y.push(self.output_value(d, j));
             }
             qpos.extend_from_slice(d.qpos());
+        }, |before, d| {
+            let t = d.time();
+            track_end = self.track_end(before, d.qpos()).map(|tr| tr.text(d.qpos(), t));
+            track_end.is_some()
         });
-        SimResult { t, y, nout, qpos, nq, diverged_at: stop.map(|s| s.0), badctrl: stop.is_some_and(|s| s.1) }
+        SimResult { t, y, nout, qpos, nq, diverged_at: stop.map(|s| s.0), badctrl: stop.is_some_and(|s| s.1), track_end }
     }
 }
 

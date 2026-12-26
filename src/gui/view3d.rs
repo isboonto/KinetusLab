@@ -234,17 +234,19 @@ impl View3D {
         s.cam.distance = s.cam.distance.max(d);
     }
 
-    /// The body that travels furthest in the trajectory, if it leaves the 3-D view (> 2.5 m).
+    /// The body that travels furthest in the trajectory, if it leaves the 3-D view: more than 0.8 of the
+    /// camera's distance (the picture is about 1.3 of it wide), or 2.5 m.
     fn far_body(&self) -> Option<i32> {
         let n = self.traj_t.len();
         if self.nq == 0 || n == 0 {
             return None;
         }
+        let far = self.scene.as_ref().map_or(2.5, |s| (0.8 * s.lock().unwrap().cam.distance).clamp(1.0, 2.5));
         self.slides.iter().map(|&(i, b)| {
             let col = (0..n).map(|k| self.traj_q[k * self.nq + i]);
             let (lo, hi) = col.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
             (hi - lo, b)
-        }).filter(|(r, _)| *r > 2.5).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, b)| b)
+        }).filter(|(r, _)| *r > far).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, b)| b)
     }
 
     pub fn set_trajectory(&mut self, t: Vec<f64>, qpos: Vec<f64>, autoplay: bool) {

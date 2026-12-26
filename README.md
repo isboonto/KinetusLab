@@ -295,6 +295,10 @@ upright; nonlinear Lagrange equations, hand-derived M, C, K and A, B checked aga
 K [N·m/A = V·s/rad] with back-EMF, and a voltage lag τe for the amplifier and coil, with L lumped into it: Ω/V =
 (K/R)/((τe s + 1)(J s + b + K²/R)); MuJoCo actuator gain K/R with an affine velocity bias −K²/R; its third state is
 the lagged voltage [V], the current is the torque output divided by K) and **coupled masses (MIMO)**.
+They look like lab hardware: carts on wheels between walls, coil springs and dampers that stretch with the motion, a
+motor with a flywheel, a pendulum on a stand with a dial. A run ends, with a message, where the cart-pole's cart meets
+the end of its track (±5.86 m) or a cart comes within a squeezed spring's length of its wall: the equations do not
+describe hitting them. A frequency sweep takes no notice of the ends.
 
 ## Graph tabs and windows
 
@@ -775,6 +779,10 @@ mass-spring-damper (limit cycle around the reference).
 PID, swinging load), quarter-car suspension over a bump (road input through a Gain, static sag removed), coupled
 pendulums (spring, energy beats), spherical pendulum (ball joint, force pulses, Transform Sensor), DC motor
 position servo (PID → ±12 V → Kt/(Ls+R) with back-EMF → flywheel), plus the PID, cart-pole and Furuta templates.
+These and the templates look like real rigs too (a crane on legs, a car body on guide posts, an arm with motors and a
+gripper, pendulums on stands, a spring bench): the added parts have mass 0 and sit in one block, *RigLook*; delete it
+and the motion stays the same. In the 3-D view a Spring-Damper is drawn as a coil spring (or, with a damping only, as a
+damper).
 
 **Virtual controls lab** (in 📚 Examples; the exercises of the MathWorks Teaching Resources *Virtual Controls
 Laboratory*, rebuilt as MuJoCo models).
@@ -837,7 +845,8 @@ The labs look like the lab hardware: the cruise-control car is a sedan (cabin, g
 the DC motor stands on a base plate with its shaft through a dial and pointer; the inverted pendulum's cart runs on
 linear bearings along two steel shafts, over a beam with a scale (black and white, 0.1 m each) on trestles, driven by a
 belt motor, and its pole swings in front of the cart (these parts sit in one block, *RigLook*, also in the two
-cart-pole templates; the built-in cart-pole of the Analysis window has the same kind of track); the ball and plate is a
+cart-pole templates; the built-in cart-pole of the Analysis window has the same kind of track; a run ends where the
+cart meets the end of the track); the ball and plate is a
 framed glass plate on a column in a tray, with two servos and links; the rotary pendulum stands on a round base with
 three posts and a top plate, the motor hangs under the plate, and the arm (with a counterweight) carries the blue
 pendulum on a pivot block; the ball and beam has a base plate, a beam of two rails between end brackets pivoting on a
@@ -1033,7 +1042,9 @@ same motion to the last digit. The integrator is saved in the file only when it 
 ("h = 1.00 ms, mechanics RK4"). **Joint nonlinearities:** a Revolute or Prismatic joint has *Coulomb friction*
 [N·m or N] (MuJoCo `frictionloss`, with near-hard impedance so a body pushed below the friction force stays put:
 under 1 µm of creep in 2 s), *End stops* (limited, range in ° or m; stiff joint limits: a hinge under 5 N·m comes to
-rest within 0.1° of its stop after a short impact transient, since MuJoCo's limit is a soft constraint) and, when actuated, a *Torque/Force limit* ± (the motor's output is clipped, MuJoCo
+rest within 0.1° of its stop after a short impact transient, since MuJoCo's limit is a soft constraint), a Prismatic
+joint's *Track ends at ±* [m] (a run ends there, with a message; it adds no force, and the frequency response takes no
+notice of it) and, when actuated, a *Torque/Force limit* ± (the motor's output is clipped, MuJoCo
 `forcerange`; the input signal is not; a joint with a limit gets an output port *t_applied* / *f_applied* with
 the torque or force it actually got, read one step h behind like every sensor; it is a plant output only while
 something is wired to it, and then after the joint's angle and rate, so the Analysis window's pages and Julia never

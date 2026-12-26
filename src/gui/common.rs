@@ -1101,9 +1101,10 @@ pub fn summary_line(pairs: &[(&str, Option<String>)]) -> Option<Item> {
 
 /// The verdict on a measured step response `m` (window `window` s) and, from its linear model,
 /// `lin` = `core::linear_step(..)`. Returns the verdict and the lines for the results box when the
-/// measured metrics cannot be trusted (empty when the response has settled).
+/// measured metrics cannot be trusted (empty when the response has settled). `track_end`: the run ended
+/// at the end of a track, so a longer simulation time cannot help.
 pub fn step_verdict(m: &core::Metrics, lin: Option<&(core::Settle, Option<core::Metrics>, Option<f64>)>, window: f64,
-                    lin_name: &str) -> (core::Settle, Vec<Item>) {
+                    track_end: bool, lin_name: &str) -> (core::Settle, Vec<Item>) {
     use core::Settle;
     let settle = match lin {
         Some((s @ (Settle::Unstable | Settle::Integrator), _, _)) => *s,
@@ -1119,7 +1120,9 @@ pub fn step_verdict(m: &core::Metrics, lin: Option<&(core::Settle, Option<core::
         Settle::NotSettled => {
             let need = lin.and_then(|l| l.2).map(|t| format!(" (its slowest pole needs ≈ {} s)", fmt(t))).unwrap_or_default();
             it.push(Item::Warn(format!("Not settled in {} s{need}: overshoot and settling time cannot be measured yet. \
-                                        Increase Simulation time.", fmt(window))));
+                                        {}", fmt(window),
+                                       if track_end { "Use a smaller input: the track is too short for this one." }
+                                       else { "Increase Simulation time." })));
             it.extend(linear_model_line(lin, lin_name));
         }
     }
