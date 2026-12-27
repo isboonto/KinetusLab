@@ -40,6 +40,7 @@ opt-level = 1
 opt-level = 3
 
 [patch.crates-io]
-# eframe 0.35.0 with a one-line change: request a compatibility-profile OpenGL
+# eframe 0.35.0 with small changes (marked "patch" in glow_integration.rs): letters uploaded in the
+# right order with several windows, screenshots of every window, and request a compatibility-profile OpenGL
 # context so MuJoCo's (legacy-GL) renderer can draw inside the egui window.
 eframe = { path = "third_party/eframe-0.35.0-compat" }

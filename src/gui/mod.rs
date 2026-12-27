@@ -145,8 +145,6 @@ struct App {
     /// a model was recovered in this window: the next one gets a window of its own
     recovered: bool,
     recover_err: Option<String>,
-    /// WP57 font refresh: (last rebuild, runs seen, a rebuild due at)
-    font_refresh: (std::time::Instant, u64, Option<std::time::Instant>),
     /// bring a window to the front on its next frame
     focus_analysis: bool,
     focus_editor: bool,
@@ -248,7 +246,6 @@ impl App {
             editor: tab_editor::EditorTab::new(),
             julia: tab_julia::JuliaTab::new(),
             show_analysis: false,
-            font_refresh: (std::time::Instant::now(), 0, None),
             autosaved: std::time::Instant::now(),
             link_try: std::time::Instant::now(),
             title: String::new(),
@@ -1163,31 +1160,6 @@ impl App {
         vb
     }
 
-    /// Remember a child window's geometry; on close save it, so it reopens there.
-    /// WP57: when to rebuild the font atlas ([`refresh_fonts_now`]): 1 s after a run ends (its
-    /// messages are drawn by then), and every 5 s while another window is open; never while the
-    /// pointer is down or a text field has the keyboard.
-    fn refresh_fonts(&mut self, ctx: &egui::Context) {
-        let now = std::time::Instant::now();
-        let runs = self.builder.runs_done;
-        if runs != self.font_refresh.1 {
-            self.font_refresh.1 = runs;
-            self.font_refresh.2 = Some(now + std::time::Duration::from_secs(1));
-        }
-        let others = self.show_analysis || self.show_editor || self.builder.show_scopes;
-        let periodic = others && now.duration_since(self.font_refresh.0).as_secs_f32() > 5.0;
-        let after_run = self.font_refresh.2.is_some_and(|t| now >= t);
-        let busy = ctx.input(|i| i.pointer.any_down()) || ctx.memory(|m| m.focused().is_some());
-        if (periodic || after_run) && !busy {
-            refresh_fonts_now(ctx, if after_run { "after a run" } else { "periodic" });
-            self.font_refresh.0 = now;
-            self.font_refresh.2 = None;
-        }
-        if self.font_refresh.2.is_some() || others {
-            ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        }
-    }
-
     /// WP58 (U4): autosave the changed model every 2 min; at start, after a run that did not close
     /// properly, offer the autosaved models.
     fn autosave_and_recover(&mut self, ctx: &egui::Context) {
@@ -1283,6 +1255,7 @@ impl App {
         }
     }
 
+    /// Remember a child window's geometry; on close save it, so it reopens there.
     fn child_geom(&mut self, ui: &Ui, k: usize) {
         if !self.remember_geom {
             return;
@@ -1594,7 +1567,6 @@ impl eframe::App for App {
         // its own taskbar icon (the other windows get their own group and icon in their viewports)
         taskbar::tag("KinetusLab — ", None, taskbar::ICON_MUJOCO_LAB);
         log_font_atlas(ui.ctx());
-        self.refresh_fonts(ui.ctx());
         self.autosave_and_recover(ui.ctx());
         self.screenshot_driver(ui);
         if std::mem::take(&mut self.open_model_requested) {
@@ -2105,29 +2077,9 @@ pub(super) fn open_kinetuslab(args: &[&std::ffi::OsStr]) -> Result<(), String> {
     std::process::Command::new(exe).args(args).env("MUJOCO_LAB_SPLASH", "0").spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// WP57 (F315): rebuild the font atlas (a full upload of the glyph texture) every few seconds while
-/// another window (Analysis, Scopes, Model Editor) is open, and after a run ends. With several
-/// windows, eframe 0.35 can drop a frame's glyph upload (an immediate viewport that paints nothing
-/// that frame); the glyphs rasterised then stay blank in every window ("the simulation became
-/// unstable at t   .  1 s and  as stopped"). A rebuild sends the whole atlas again. Never during a
-/// drag or while typing, so it never stutters under the hand.
-fn refresh_fonts_now(ctx: &egui::Context, why: &str) {
-    let mut defs = ctx.fonts(|f| f.definitions().clone());
-    // a changed definition makes egui build new fonts at the next pass: toggle a duplicate entry
-    let key = "kinetuslab_refresh".to_string();
-    if defs.font_data.remove(&key).is_none() {
-        if let Some(v) = defs.font_data.values().next().cloned() {
-            defs.font_data.insert(key, v);
-        }
-    }
-    ctx.set_fonts(defs);
-    if std::env::var_os("MUJOCO_LAB_FONT_LOG").is_some() {
-        log_line(&format!("fonts rebuilt ({why})"));
-    }
-}
-
-/// WP57 (F315): log the font atlas when it gets full (over half) or is rebuilt (its fill drops):
-/// the log tells whether missing letters come with an atlas overflow.
+/// WP57 (F315): log the font atlas when it gets full (over half) or is rebuilt (its fill drops).
+/// Letters went missing when their uploads came in the wrong order (fixed in
+/// `third_party/eframe-0.35.0-compat`); `MUJOCO_LAB_FONT_CHECK=<file>` checks every frame for it.
 pub(crate) fn log_font_atlas(ctx: &egui::Context) {
     use std::sync::atomic::{AtomicU32, Ordering};
     static LAST: AtomicU32 = AtomicU32::new(0);

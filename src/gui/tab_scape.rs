@@ -200,8 +200,6 @@ pub struct ScapeTab {
     plant: Option<Arc<Plant>>,
     view: View3D,
     out: Option<scape::SimOut>,
-    /// runs finished since start (the font refresh after a run, WP57)
-    pub runs_done: u64,
     /// the diagram (positions zeroed) of the last run: results are stale when it differs
     ran: Option<Diagram>,
     fit_pending: bool,
@@ -603,7 +601,6 @@ impl ScapeTab {
             plant: None,
             view: View3D::new("scape_view"),
             out: None,
-            runs_done: 0,
             ran: None,
             fit_pending: true,
             space_held: false,
@@ -3641,7 +3638,6 @@ impl ScapeTab {
                     self.prev_runs.clear();
                 }
                 self.out = Some(out);
-                self.runs_done += 1;
                 self.ran = Some(job.ran);
                 // the Scopes draw the run as the 3-D view replays it, in step (1× real time, or ⏩ 10×)
                 // (a run on the Arduino was drawn as it ran: no replay of the Scopes)

@@ -104,6 +104,54 @@ struct GlutinWindowContext {
     window_from_viewport: OrderedViewportIdMap<WindowId>,
 
     focused_viewport: Option<ViewportId>,
+
+    /// KinetusLab patch: keeps the font texture right with several viewports.
+    textures: TextureSync,
+}
+
+/// KinetusLab patch: what [`upload_textures`] needs to send the glyphs in the right order.
+///
+/// A viewport that runs several passes (`request_discard`) gets the texture changes of all its
+/// passes at the end of the frame. An immediate viewport shown inside a later pass uploads its own,
+/// newer changes before that, so upstream eframe then overwrites them with the older ones: glyphs
+/// stay blank in every window until the atlas is sent as a whole again.
+#[derive(Default)]
+struct TextureSync {
+    /// Changes not uploaded yet (a viewport went away during its own frame).
+    pending: egui::TexturesDelta,
+
+    /// The viewports being run (outermost first), with their pass number at the start of the frame.
+    running: Vec<(ViewportId, u64)>,
+}
+
+impl TextureSync {
+    /// Does a viewport around this one hold texture changes of an earlier pass?
+    fn parent_holds_changes(&self, egui_ctx: &egui::Context) -> bool {
+        self.running
+            .iter()
+            .any(|(id, start)| egui_ctx.cumulative_pass_nr_for(*id) > *start)
+    }
+}
+
+/// KinetusLab patch: upload the changed textures. `out_of_order`: the glyph changes may be older
+/// than what is on the GPU, or some may still be on their way, so send the font atlas as it is now.
+fn upload_textures(
+    egui_ctx: &egui::Context,
+    painter: &mut egui_glow::Painter,
+    textures_delta: &egui::TexturesDelta,
+    out_of_order: bool,
+) {
+    let font = egui::TextureId::default();
+    for (id, image_delta) in &textures_delta.set {
+        if !(out_of_order && *id == font) {
+            painter.set_texture(*id, image_delta);
+        }
+    }
+    if out_of_order {
+        let atlas = egui_ctx.fonts(|fonts| fonts.image());
+        let options = egui::epaint::TextureAtlas::texture_options();
+        painter.set_texture(font, &egui::epaint::ImageDelta::full(atlas, options));
+    }
 }
 
 struct Viewport {
@@ -639,6 +687,12 @@ impl GlowWinitRunning<'_> {
         // The update function, which could call immediate viewports,
         // so make sure we don't hold any locks here required by the immediate viewports rendeer.
 
+        {
+            let mut glutin = self.glutin.borrow_mut();
+            let start = glutin.egui_ctx.cumulative_pass_nr_for(viewport_id);
+            glutin.textures.running = vec![(viewport_id, start)];
+        }
+
         let full_output = self.integration.update(
             self.app.as_mut(),
             viewport_ui_cb.as_deref(),
@@ -667,12 +721,17 @@ impl GlowWinitRunning<'_> {
             viewport_output,
         } = full_output;
 
+        glutin.textures.running.clear();
+        glutin.textures.pending.append(textures_delta);
+        let several_passes = platform_output.num_completed_passes > 1;
+
         glutin.remove_viewports_not_in(&viewport_output);
 
         let GlutinWindowContext {
             viewports,
             current_gl_context,
             not_current_gl_context,
+            textures,
             ..
         } = &mut *glutin;
 
@@ -687,6 +746,8 @@ impl GlowWinitRunning<'_> {
 
         egui_winit.handle_platform_output_with_event_loop(&window, event_loop, platform_output);
 
+        let textures_delta = std::mem::take(&mut textures.pending);
+
         // Upload textures even when not visible: the atlas dirty region is already
         // consumed, so dropping the delta would desync the font texture.
         let has_texture_updates = !textures_delta.set.is_empty() || !textures_delta.free.is_empty();
@@ -697,8 +758,13 @@ impl GlowWinitRunning<'_> {
             frame_timer.resume();
         }
 
-        for (id, image_delta) in &textures_delta.set {
-            painter.set_texture(*id, image_delta);
+        if has_texture_updates {
+            upload_textures(
+                &integration.egui_ctx,
+                &mut painter,
+                &textures_delta,
+                several_passes,
+            );
         }
 
         if is_visible {
@@ -771,6 +837,8 @@ impl GlowWinitRunning<'_> {
                 save_screenshot_and_exit(&path, &painter, screen_size_in_pixels);
             }
         }
+
+        check_font_texture(&integration.egui_ctx, &painter, viewport_id);
 
         // Free textures *after* painting, since they may still be used in the frame we just drew.
         for id in &textures_delta.free {
@@ -1147,6 +1215,7 @@ impl GlutinWindowContext {
             max_texture_side: None,
             window_from_viewport,
             focused_viewport: Some(ViewportId::ROOT),
+            textures: TextureSync::default(),
         };
 
         slf.initialize_window(ViewportId::ROOT, event_loop)?;
@@ -1560,6 +1629,16 @@ fn render_immediate_viewport(
         raw_input
     };
 
+    // KinetusLab patch: the glyph changes of a parent's earlier pass come after this viewport's
+    let out_of_order = {
+        let mut glutin = glutin.borrow_mut();
+        let out_of_order = glutin.textures.parent_holds_changes(egui_ctx);
+        let start = egui_ctx.cumulative_pass_nr_for(viewport_id);
+        glutin.textures.running.push((viewport_id, start));
+        out_of_order
+    };
+    let atlas_size = egui_ctx.fonts(|fonts| fonts.font_image_size());
+
     // ---------------------------------------------------
     // Call the user ui-code, which could re-entrantly call this function again!
     // No locks may be hold while calling this function.
@@ -1576,14 +1655,30 @@ fn render_immediate_viewport(
 
     // ---------------------------------------------------
 
+    // KinetusLab patch: new fonts start with the next pass, which may be this viewport's (a theme or
+    // font change in the parent's ui). The parent has then laid out its text with the old atlas:
+    // run it again. (A whole new atlas that did not grow is a new one.)
+    let font = egui::TextureId::default();
+    if textures_delta.set.iter().any(|(id, delta)| {
+        *id == font && delta.is_whole() && delta.image.height() <= atlas_size[1]
+    }) {
+        egui_ctx.request_discard("the fonts changed in an immediate viewport");
+        egui_ctx.request_repaint_of(ids.parent);
+    }
+
     let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
 
     let mut glutin = glutin.borrow_mut();
+
+    glutin.textures.running.pop();
+    glutin.textures.pending.append(textures_delta);
+    let out_of_order = out_of_order || platform_output.num_completed_passes > 1;
 
     let GlutinWindowContext {
         current_gl_context,
         not_current_gl_context,
         viewports,
+        textures,
         ..
     } = &mut *glutin;
 
@@ -1621,12 +1716,16 @@ fn render_immediate_viewport(
         [0.0, 0.0, 0.0, 0.0],
     );
 
-    painter.borrow_mut().paint_and_update_textures(
-        screen_size_in_pixels,
-        pixels_per_point,
-        &clipped_primitives,
-        &textures_delta,
-    );
+    {
+        let textures_delta = std::mem::take(&mut textures.pending);
+        let mut painter = painter.borrow_mut();
+        upload_textures(egui_ctx, &mut painter, &textures_delta, out_of_order);
+        painter.paint_primitives(screen_size_in_pixels, pixels_per_point, &clipped_primitives);
+        check_font_texture(egui_ctx, &painter, viewport_id);
+        for id in &textures_delta.free {
+            painter.free_texture(*id);
+        }
+    }
 
     // MuJoCo Lab: screenshots of immediate viewports (upstream only serves them for deferred/root ones)
     let mut keep = Vec::new();
@@ -1683,4 +1782,54 @@ fn save_screenshot_and_exit(
 
     #[expect(clippy::exit)]
     std::process::exit(0);
+}
+
+/// KinetusLab patch, a test hook: with `MUJOCO_LAB_FONT_CHECK=<file>`, compare the font texture on
+/// the GPU with egui's font atlas after every frame, and write a line for each frame painted while
+/// they differ (missing or wrong letters), and one per 100 frames checked.
+fn check_font_texture(egui_ctx: &egui::Context, painter: &egui_glow::Painter, id: ViewportId) {
+    use glow::HasContext as _;
+    use std::io::Write as _;
+    static FRAMES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    let Some(path) = std::env::var_os("MUJOCO_LAB_FONT_CHECK") else {
+        return;
+    };
+    let atlas = egui_ctx.fonts(|fonts| fonts.image());
+    let gl = painter.gl();
+    let mut size = [0_i32; 2];
+    let mut wrong = atlas.pixels.len();
+    #[expect(unsafe_code)]
+    unsafe {
+        gl.bind_texture(
+            glow::TEXTURE_2D,
+            painter.texture(egui::TextureId::default()),
+        );
+        size[0] = gl.get_tex_level_parameter_i32(glow::TEXTURE_2D, 0, glow::TEXTURE_WIDTH);
+        size[1] = gl.get_tex_level_parameter_i32(glow::TEXTURE_2D, 0, glow::TEXTURE_HEIGHT);
+        if size.map(|n| n as usize) == atlas.size {
+            let mut rgba = vec![0_u8; atlas.pixels.len() * 4];
+            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+            gl.get_tex_image(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut rgba)),
+            );
+            wrong = std::iter::zip(&atlas.pixels, rgba.chunks_exact(4))
+                .filter(|(a, b)| a.a().abs_diff(b[3]) > 3)
+                .count();
+        }
+    }
+    let n = 1 + FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if (wrong > 0 || n % 100 == 0)
+        && let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path)
+    {
+        let _ = if wrong > 0 {
+            writeln!(file, "frame {n} {id:?}: {wrong} atlas pixels WRONG on the GPU ({size:?}, atlas {:?})", atlas.size)
+        } else {
+            writeln!(file, "{n} frames checked")
+        };
+    }
 }
