@@ -110,6 +110,18 @@ impl Model {
         m
     }
 
+    /// The same model with contacts and friction solved as exactly as MuJoCo can (the free-body diagram
+    /// adds the forces up; the runs keep the model's own tolerance).
+    pub fn accurate_copy(&self) -> Arc<Model> {
+        unsafe {
+            let raw = ffi::mj_copyModel(std::ptr::null_mut(), self.raw);
+            assert!(!raw.is_null(), "mj_copyModel failed");
+            (*raw).opt.tolerance = 1e-15;
+            (*raw).opt.iterations = (*raw).opt.iterations.max(300);
+            Arc::new(Model { raw })
+        }
+    }
+
     /// Number of equality constraints.
     pub fn neq(&self) -> usize { self.raw().neq as usize }
 
@@ -503,6 +515,78 @@ unsafe fn draw_springs(m: &Model, scn: &mut ffi::mjvScene) {
     }
 }
 
+/// How many turns a second a propeller is drawn with: slow enough to see which way it turns (a real
+/// one makes about 100, a blur).
+const PROPELLER_TURNS: f64 = 3.0;
+
+impl Model {
+    /// The way a geom turns when it is drawn as a propeller: a flat cylinder whose name (or its
+    /// body's) contains *propeller*, clockwise from above (−1) with *cw* in the name, else +1.
+    pub fn propeller(&self, geom: usize) -> Option<f64> {
+        let size = unsafe { std::slice::from_raw_parts(self.raw().geom_size.add(3 * geom), 2) };
+        let flat = unsafe { *self.raw().geom_type.add(geom) } == ffi::mjtGeom_::mjGEOM_CYLINDER as i32 && size[1] < 0.2 * size[0];
+        let name = self.name(ffi::mjtObj_::mjOBJ_GEOM, geom)
+            .or_else(|| self.name(ffi::mjtObj_::mjOBJ_BODY, self.geom_bodyid()[geom] as usize))?.to_lowercase();
+        (flat && name.contains("propeller")).then(|| if name.contains("cw") && !name.contains("ccw") { -1.0 } else { 1.0 })
+    }
+}
+
+/// Draw each propeller ([`Model::propeller`]) as a hub with two blades, `t` seconds into a run; while
+/// it turns, a faint disc shows the blur. The model keeps its disc: only the picture turns.
+unsafe fn draw_propellers(m: &Model, scn: &mut ffi::mjvScene, t: f64) {
+    unsafe {
+        for gi in 0..scn.ngeom as usize {
+            let g = *scn.geoms.add(gi);
+            if g.objtype != ffi::mjtObj_::mjOBJ_GEOM || g.r#type != ffi::mjtGeom_::mjGEOM_CYLINDER as i32 {
+                continue;
+            }
+            let Some(way) = m.propeller(g.objid as usize) else { continue };
+            // a cylinder's scene size is (radius, radius, half height)
+            let (r, h) = (g.size[0], g.size[2]);
+            let column = |k: usize| [g.mat[k], g.mat[3 + k], g.mat[6 + k]];
+            let (x, y, z) = (column(0), column(1), column(2));
+            let mix = |a: f32, u: [f32; 3], b: f32, v: [f32; 3]| -> [f32; 3] { std::array::from_fn(|k| a * u[k] + b * v[k]) };
+            let mut put = |slot: Option<usize>, kind, size: [f32; 3], pos: [f32; 3], ax: [[f32; 3]; 3], rgba: [f32; 4]| {
+                let i = slot.unwrap_or(scn.ngeom as usize);
+                if i >= scn.maxgeom as usize {
+                    return;
+                }
+                let mut n = g;
+                n.r#type = kind;
+                (n.size, n.pos, n.rgba) = (size, pos, rgba);
+                n.mat = std::array::from_fn(|k| ax[k % 3][k / 3]);
+                if rgba[3] < 1.0 {
+                    n.transparent = 1;
+                    n.reflectance = 0.0;
+                }
+                *scn.geoms.add(i) = n;
+                if slot.is_none() {
+                    scn.ngeom += 1;
+                }
+            };
+            let hub = 0.09 * r;
+            put(Some(gi), ffi::mjtGeom_::mjGEOM_CYLINDER as i32, [hub, hub, h.max(0.035 * r)], g.pos, [x, y, z], [0.12, 0.12, 0.13, g.rgba[3]]);
+            let turn = way * std::f64::consts::TAU * PROPELLER_TURNS * t;
+            for k in 0..2 {
+                let (sn, cs) = ((turn + std::f64::consts::PI * k as f64).sin() as f32, (turn + std::f64::consts::PI * k as f64).cos() as f32);
+                let out = mix(cs, x, sn, y);
+                let side = mix(-sn * way as f32, x, cs * way as f32, y); // the way the blade moves
+                // the leading edge is the higher one, so the blade pushes air down
+                let (st, ct) = 14f32.to_radians().sin_cos();
+                let (chord, face) = (mix(ct, side, st, z), mix(-st, side, ct, z));
+                // (out, chord, face) stays right-handed for either way of turning
+                let ax = if way > 0.0 { [out, chord, face] } else { [out, face, chord] };
+                let (c, th) = (0.11 * r, 0.018 * r);
+                let size = if way > 0.0 { [0.48 * r, c, th] } else { [0.48 * r, th, c] };
+                put(None, ffi::mjtGeom_::mjGEOM_ELLIPSOID as i32, size, mix(1.0, g.pos, 0.52 * r, out), ax, g.rgba);
+            }
+            if t > 0.0 {
+                put(None, ffi::mjtGeom_::mjGEOM_CYLINDER as i32, [r, r, 0.004 * r], g.pos, [x, y, z], [g.rgba[0], g.rgba[1], g.rgba[2], 0.16 * g.rgba[3]]);
+            }
+        }
+    }
+}
+
 /// MuJoCo visualisation state. All `mjr_*` calls must happen while the host GL
 /// context is current, i.e. inside an egui_glow paint callback.
 pub struct GlScene {
@@ -517,8 +601,49 @@ pub struct GlScene {
     pending_model: Option<Arc<Model>>,
     keep_gl: bool,
     pub error: Option<String>,
+    /// draw this part only (a free-body diagram)
+    pub only: Option<OnlyPart>,
+    /// the time into the run that is shown [s] (it turns the propellers; 0: they stand still)
+    pub time: f64,
 }
 unsafe impl Send for GlScene {}
+
+/// One part of the mechanism drawn alone: a body with all that is fixed to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OnlyPart {
+    /// the part's first body
+    pub body: i32,
+    /// how much of the other moving parts still shows (0: nothing)
+    pub others: f32,
+}
+
+/// Leave out of the scene all but one part; no sky, floor or springs either.
+unsafe fn draw_only(m: &Model, scn: &mut ffi::mjvScene, part: OnlyPart) {
+    unsafe {
+        let mut n = 0;
+        for i in 0..scn.ngeom as usize {
+            let mut g = *scn.geoms.add(i);
+            if g.objtype != ffi::mjtObj_::mjOBJ_GEOM {
+                continue;
+            }
+            let w = m.body_weldid()[m.geom_bodyid()[g.objid as usize] as usize];
+            if w != part.body {
+                if part.others <= 0.0 || w == 0 {
+                    continue;
+                }
+                g.rgba[3] *= part.others;
+                g.transparent = 1;
+                g.reflectance = 0.0;
+            }
+            *scn.geoms.add(n) = g;
+            n += 1;
+        }
+        scn.ngeom = n as i32;
+        for f in [ffi::mjtRndFlag_::mjRND_SKYBOX, ffi::mjtRndFlag_::mjRND_HAZE, ffi::mjtRndFlag_::mjRND_FOG, ffi::mjtRndFlag_::mjRND_SHADOW] {
+            scn.flags[f as usize] = 0;
+        }
+    }
+}
 
 impl GlScene {
     pub fn new(model: &Arc<Model>) -> GlScene {
@@ -537,7 +662,7 @@ impl GlScene {
             let mut data = Data::new(model);
             data.forward();
             GlScene { model: model.clone(), data, scn, con, opt, pert, cam, gl_ready: false,
-                      pending_model: None, keep_gl: false, error: None }
+                      pending_model: None, keep_gl: false, error: None, only: None, time: 0.0 }
         }
     }
 
@@ -553,6 +678,7 @@ impl GlScene {
         self.pending_model = Some(model.clone());
         self.data = Data::new(model);
         self.data.forward();
+        self.time = 0.0;
     }
 
     /// Render into the current framebuffer. `rect` = (left, bottom, width, height) in pixels.
@@ -578,6 +704,10 @@ impl GlScene {
             ffi::mjv_updateScene(self.model.ptr(), self.data.ptr(), &*self.opt, &*self.pert, &mut self.cam,
                                  ffi::mjtCatBit_::mjCAT_ALL, &mut *self.scn);
             draw_springs(&self.model, &mut self.scn);
+            draw_propellers(&self.model, &mut self.scn, self.time);
+            if let Some(part) = self.only {
+                draw_only(&self.model, &mut self.scn, part);
+            }
             ffi::mjr_setBuffer(ffi::mjtFramebuffer_::mjFB_WINDOW, &mut *self.con);
             let vp = ffi::mjrRect { left: rect.0, bottom: rect.1, width: rect.2, height: rect.3 };
             ffi::mjr_render(vp, &mut *self.scn, &*self.con);

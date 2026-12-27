@@ -153,6 +153,63 @@ fn every_rig_look_is_look_only() {
     assert!(looks >= 14, "{looks}");
 }
 
+/// The drones look like real ones and fly as the plain ones did: the same mass and inertia as the
+/// boxes and discs they had, no degree of freedom more, nothing of the look below the ground, and
+/// each propeller turns against the drag torque it puts on the body.
+#[test]
+fn the_look_of_the_drones_does_not_change_the_flight() {
+    use kinetuslab::mj::Model;
+    fn strip(d: &mut Diagram) {
+        let ids: Vec<u32> = d.blocks.iter().filter(|b| b.name == "RigLook").map(|b| b.id).collect();
+        ids.iter().for_each(|id| d.remove(*id));
+        d.blocks.iter_mut().for_each(|b| if let BKind::Subsystem { inner, .. } = &mut b.kind { strip(inner) });
+    }
+    // the solids as they were drawn before
+    fn plain(d: &mut Diagram) {
+        for b in &mut d.blocks {
+            match &mut b.kind {
+                BKind::Subsystem { inner, .. } => plain(inner),
+                BKind::Solid { size, inertia, mass, .. } if b.name == "Body" => {
+                    *size = if *mass == 0.8 { [0.3, 0.08, 0.04] } else { [0.14, 0.14, 0.05] };
+                    *inertia = scape::Inertia::FromShape;
+                }
+                BKind::Solid { size, inertia, .. } if b.name.starts_with("Propeller") && matches!(inertia, scape::Inertia::Custom(_)) => {
+                    (*size, *inertia) = ([0.06, 0.01, 0.0], scape::Inertia::FromShape);
+                }
+                _ => {}
+            }
+        }
+    }
+    for (name, d, props, want) in [("planar", scape::planar_drone(), 2, 1.0), ("quadrotor", scape::quadrotor(), 4, 1.032)] {
+        let (mut bare, mut old) = (d.clone(), d.clone());
+        strip(&mut bare);
+        strip(&mut old);
+        plain(&mut old);
+        let runs: Vec<_> = std::thread::scope(|s| [&d, &bare, &old].map(|d| s.spawn(|| run(d))).map(|h| h.join().unwrap()).into());
+        let gap = |k: usize| runs[0].qpos.iter().zip(&runs[k].qpos).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
+        eprintln!("{name}: without the look {:.1e}, with the old solids {:.1e}", gap(1), gap(2));
+        assert!(runs.iter().all(|r| r.qpos.len() == runs[0].qpos.len() && !r.qpos.is_empty()));
+        assert_eq!(gap(1), 0.0, "{name}: the look changes the motion");
+        assert!(gap(2) < 1e-5, "{name}: it flies differently by {}", gap(2));
+        let floor = |x: &str| x.lines().find(|l| l.contains("name=\"floor\"")).unwrap().to_string();
+        assert_eq!(floor(&runs[0].xml), floor(&runs[2].xml), "{name}: the ground");
+        let (m, m0) = (Model::from_xml(&runs[0].xml, None).unwrap(), Model::from_xml(&runs[2].xml, None).unwrap());
+        assert!(m.nv() == m0.nv() && m.ngeom() > m0.ngeom() + 25, "{name}: {} parts", m.ngeom());
+        let total: f64 = (0..m.nbody()).map(|b| unsafe { *m.raw().body_mass.add(b) }).sum();
+        assert!((total - want).abs() < 1e-5, "{name}: {total} kg");
+        let ways: Vec<f64> = (0..m.ngeom()).filter_map(|g| m.propeller(g)).collect();
+        assert_eq!((ways.len(), ways.iter().sum::<f64>()), (props, 0.0), "{name}: {ways:?}");
+    }
+    // the drag torque on the body, k_m·T, is up (+) under a propeller that turns clockwise
+    let d = scape::quadrotor();
+    let Some(BKind::Subsystem { inner: f, .. }) = d.blocks.iter().find(|b| b.name == "Quadrotor").map(|b| &b.kind) else { panic!("no Quadrotor") };
+    for (n, short) in [("front_left", "FL"), ("back_left", "BL"), ("back_right", "BR"), ("front_right", "FR")] {
+        let k = f.blocks.iter().find(|b| b.name == format!("Drag_coef_{n}")).map(|b| match b.kind { BKind::Gain { k } => k, _ => 0.0 }).unwrap();
+        let p = f.blocks.iter().find(|b| b.name.starts_with("Propeller") && b.name.ends_with(&format!("_{short}"))).unwrap();
+        assert_eq!(k > 0.0, p.name.contains("_cw_"), "{}", p.name);
+    }
+}
+
 /// The coil drawn for a spring starts and ends at the spring's ends and keeps its radius, whichever
 /// way the spring points.
 #[test]

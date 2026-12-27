@@ -1,0 +1,321 @@
+//! The equations of motion and the free-body forces of `mechanics` against theory and MuJoCo.
+
+use kinetuslab::core::Plant;
+use kinetuslab::ffi;
+use kinetuslab::gui::tex;
+use kinetuslab::mechanics::{self as me, Equations, LoadKind, Mechanics, Moment, Term};
+use kinetuslab::mj::Data;
+use kinetuslab::models::{self, Params};
+use kinetuslab::scape;
+
+fn builtin(key: &str) -> Plant {
+    Plant::from_system(models::system(key).unwrap(), &Params::new()).unwrap()
+}
+
+/// Every built-in system and every model of the New model window that has a mechanism.
+fn all() -> Vec<Plant> {
+    let mut v: Vec<Plant> = models::systems().iter().map(|s| builtin(s.key)).collect();
+    for (name, d) in scape::templates().into_iter().chain(scape::labs()).chain(scape::examples()) {
+        let Ok(ph) = d.physics(name) else { continue };
+        if let Ok(p) = Plant::new(&ph.xml, name, None, None, None) {
+            if p.nx > 0 {
+                v.push(p);
+            }
+        }
+    }
+    assert!(v.len() > 25, "{}", v.len());
+    v
+}
+
+struct Rand(u64);
+impl Rand {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+    }
+}
+
+/// The coefficient of a term given by its powers, its angles and sin or cos.
+fn c(e: &[Term], pow: &[u8], k: &[i8], sin: bool) -> f64 {
+    e.iter().find(|t| t.pow == pow && t.k == k && t.sin == sin).map_or(0.0, |t| t.c)
+}
+
+#[test]
+fn cart_pole_equations_are_the_textbook_ones() {
+    let p = builtin("cartpole");
+    let v = |k: &str| p.params.iter().find(|x| x.0 == k).unwrap().1;
+    let (mc, m, l) = (v("M"), v("m"), v("l"));
+    let e = Equations::new(&p).unwrap();
+    // (M + m) ẍ + m l cos θ θ̈ − m l sin θ θ̇² + b ẋ = F;  m l cos θ ẍ + (m l² + J) θ̈ − m g l sin θ = 0
+    assert!((c(&e.m[0][0], &[0, 0], &[0, 0], false) - (mc + m)).abs() < 1e-12);
+    assert_eq!(e.m[0][0].len(), 1);
+    assert!((c(&e.m[0][1], &[0, 0], &[0, 1], false) - m * l).abs() < 1e-12);
+    assert_eq!(e.m[0][1].len(), 1);
+    assert!((c(&e.m[1][1], &[0, 0], &[0, 0], false) - m * l * l).abs() < 1e-5);
+    assert!((c(&e.g[1], &[0, 0], &[0, 1], true) + m * 9.81 * l).abs() < 1e-9);
+    assert!(e.g[0].is_empty());
+    assert_eq!(e.h[0].len(), 1);
+    assert!((c(&e.h[0][&(1, 1)], &[0, 0], &[0, 1], true) + m * l).abs() < 1e-12);
+    assert!(e.h[1].is_empty());
+    assert!((c(&e.b[0][0], &[0, 0], &[0, 0], false) - 1.0).abs() < 1e-12);
+    assert!(e.b[1][0].is_empty());
+    assert!(e.forces_ok && e.error < 1e-12);
+}
+
+#[test]
+fn furuta_equations_are_the_textbook_ones() {
+    let p = builtin("furuta");
+    let v = |k: &str| p.params.iter().find(|x| x.0 == k).unwrap().1;
+    let (m, r, l, g) = (v("m"), v("r"), v("l"), 9.81);
+    let e = Equations::new(&p).unwrap();
+    // M[φ,φ] = J + m r² + m l² sin²θ, M[φ,θ] = ± m r l cos θ, h_φ = m l² sin 2θ φ̇ θ̇ ∓ m r l sin θ θ̇²
+    assert!((c(&e.m[0][0], &[0, 0], &[0, 2], false) + m * l * l / 2.0).abs() < 1e-7);
+    assert!((c(&e.m[0][1], &[0, 0], &[0, 1], false).abs() - m * r * l).abs() < 1e-9);
+    assert!((c(&e.h[0][&(0, 1)], &[0, 0], &[0, 2], true) - m * l * l).abs() < 1e-7);
+    assert!((c(&e.h[1][&(0, 0)], &[0, 0], &[0, 2], true) + m * l * l / 2.0).abs() < 1e-7);
+    assert!((c(&e.g[1], &[0, 0], &[0, 1], true) + m * g * l).abs() < 1e-9);
+    // written with sin²θ, as in the books
+    let t = me::expr_tex(&e.m[0][0], &e.names(false));
+    assert!(t.contains("\\sin^{2} \\theta"), "{t}");
+}
+
+/// q̈ from the formulas is MuJoCo's q̈, for every model that has them, at random moving states.
+#[test]
+fn accelerations_are_mujocos() {
+    let (mut full, mut part) = (0, 0);
+    for p in all() {
+        let e = match Equations::new(&p) {
+            Ok(e) => e,
+            Err(s) => { println!("{:45} no equations: {s}", p.name); continue }
+        };
+        println!("{:45} n = {} terms {:4} error {:.1e} forces {} closed {} touch {}", p.name, e.joints.len(), e.terms(), e.error, e.forces_ok, e.closed, e.touch);
+        assert!(e.error < 1e-9, "{}: {}", p.name, e.error);
+        if !e.forces_ok || e.closed {
+            part += 1;
+            continue;
+        }
+        full += 1;
+        let m = p.model.linearization_copy();
+        unsafe { (*(m.ptr() as *mut ffi::mjModel)).opt.disableflags |= ffi::mjtDisableBit_::mjDSBL_CONTACT };
+        let mut d = Data::new(&m);
+        let q0 = d.qpos().to_vec();
+        let range = p.model.ctrl_range();
+        let mut r = Rand(11);
+        for _ in 0..40 {
+            let q: Vec<f64> = e.hinge.iter().map(|h| r.next() * if *h { 3.0 } else { 0.05 }).collect();
+            let v: Vec<f64> = q.iter().map(|_| r.next()).collect();
+            let u: Vec<f64> = range.iter().map(|(lo, hi)| (0.5 * r.next()).clamp(*lo, *hi)).collect();
+            d.qpos().copy_from_slice(&q0);
+            for (i, j) in p.joints.iter().enumerate() {
+                d.qpos()[j.qposadr] += q[i];
+                d.qvel()[j.dofadr] = v[i];
+            }
+            for i in 0..u.len() {
+                let (a, n) = (m.actuator_actadr()[i], m.actuator_actnum()[i]);
+                if a >= 0 && n > 0 { d.act()[(a + n - 1) as usize] = u[i] } else { d.ctrl()[i] = u[i] }
+            }
+            d.forward();
+            let want = d.qacc().to_vec();
+            let got = e.acceleration(&q, &v, &u);
+            let s = want.iter().fold(1.0f64, |a, b| a.max(b.abs()));
+            for (a, b) in got.iter().zip(&want) {
+                assert!((a - b).abs() < 1e-6 * s, "{}: {got:?} {want:?}", p.name);
+            }
+        }
+    }
+    println!("{full} complete, {part} in part");
+    assert!(full > 20);
+}
+
+/// The texts are LaTeX that the app can draw, short and long names.
+#[test]
+fn the_equations_can_be_drawn() {
+    for p in all() {
+        let Ok(e) = Equations::new(&p) else { continue };
+        for short in [false, true] {
+            for s in e.equations_tex(short).iter().chain(e.matrices_tex(short).iter().map(|x| &x.1)).chain([&e.form_tex()]) {
+                tex::check(s).unwrap_or_else(|x| panic!("{}: {x}: {s}", p.name));
+            }
+        }
+    }
+}
+
+/// The forces and moments listed on every part add up to m a and to the change of the angular momentum.
+#[test]
+fn the_loads_add_up_for_every_part() {
+    let mut kinds = std::collections::BTreeMap::new();
+    for p in all() {
+        let mut r = Rand(5);
+        let q: Vec<f64> = p.joints.iter().map(|j| r.next() * if j.hinge { 0.6 } else { 0.02 }).collect();
+        let v: Vec<f64> = p.joints.iter().map(|_| 0.5 * r.next()).collect();
+        let n = (1.0 / p.dt) as usize;
+        let u: Vec<f64> = p.model.ctrl_range().iter().map(|(lo, hi)| 0.3f64.clamp(*lo, *hi)).collect();
+        let run = me::run(&p, &u.repeat(n), n, &p.make_state(&q, &v));
+        let mut m = Mechanics::new(&p);
+        let mut worst = (0.0f64, 0.0f64);
+        for x in run.moments.iter().step_by((run.moments.len() / 25).max(1)) {
+            m.set(x);
+            for (b, _) in me::parts(&p.model) {
+                let f = m.free_body(b);
+                let (ef, em) = f.errors();
+                worst = (worst.0.max(ef / f.max_force().max(1e-6)), worst.1.max(em / f.max_moment().max(f.max_force()).max(1e-6)));
+                for l in &f.loads {
+                    if me::norm(l.force) + me::norm(l.moment) > 0.0 {
+                        assert!(!l.what.contains("gear or coupling"), "{}: {l:?}", p.name);
+                        *kinds.entry(if l.kind == LoadKind::Other { format!("{} · {}", l.what, p.name) } else { format!("{:?}", l.kind) }).or_insert(0) += 1;
+                        assert!(l.kind != LoadKind::Other || !l.what.contains("other constraint"), "{}: {f:#?}", p.name);
+                    }
+                    for s in [&l.f_sym, &l.m_sym] {
+                        tex::check(s).unwrap_or_else(|x| panic!("{}: {x}: {s}", p.name));
+                    }
+                }
+            }
+        }
+        println!("{:45} dF {:.1e} dM {:.1e}", p.name, worst.0, worst.1);
+        assert!(worst.0 < 1e-6 && worst.1 < 1e-6, "{}: {worst:?}", p.name);
+    }
+    println!("{kinds:?}");
+    for k in ["Weight", "Reaction", "Input", "Spring", "Damper"] {
+        assert!(kinds.contains_key(k), "{k} never seen: {kinds:?}");
+    }
+}
+
+/// A swinging pendulum: the pin carries m g cos θ + m L θ̇² along the rod, and m g sin θ − m L θ̈ … across it.
+#[test]
+fn pendulum_pin_force_is_the_textbook_one() {
+    let (m, l, g) = (0.7, 0.4, 9.81);
+    let xml = format!(r#"<mujoco><option gravity="0 0 -{g}"/><worldbody><body name="bob" pos="0 0 1"><joint name="theta" type="hinge" axis="0 -1 0" damping="0.02"/>
+        <inertial pos="0 0 -{l}" mass="{m}" diaginertia="1e-3 1e-3 1e-3"/></body></worldbody><actuator><motor name="tau" joint="theta"/></actuator></mujoco>"#);
+    let p = Plant::new(&xml, "pendulum", None, None, None).unwrap();
+    let (q, w, u) = (0.8f64, 2.5f64, 0.3);
+    let mut mm = Mechanics::new(&p);
+    mm.set(&Moment { t: 0.0, q: vec![q], v: vec![w], act: vec![], u: vec![u] });
+    let f = mm.free_body(1);
+    // G is at (L sin θ, −L cos θ) from the pin
+    let a = (u - 0.02 * w - m * g * l * q.sin()) / (m * l * l + 1e-3);
+    let (er, et) = ([q.sin(), 0.0, -q.cos()], [q.cos(), 0.0, q.sin()]);
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let r = f.loads.iter().find(|l| l.kind == LoadKind::Reaction).unwrap();
+    assert!((dot(r.force, er) + m * g * q.cos() + m * l * w * w).abs() < 1e-9, "{r:?}");
+    assert!((dot(r.force, et) - m * g * q.sin() - m * l * a).abs() < 1e-9, "{r:?}");
+    assert!(me::norm(r.moment) < 1e-9, "a hinge carries no moment about its own axis: {r:?}");
+    assert!((f.ma()[0] - m * l * (a * q.cos() - w * w * q.sin())).abs() < 1e-9);
+    // the motor's moment and the damping are listed on their own
+    let get = |k: LoadKind| f.loads.iter().find(|l| l.kind == k).unwrap().moment[1];
+    assert!((get(LoadKind::Input) + u).abs() < 1e-12 && (get(LoadKind::Damper) - 0.02 * w).abs() < 1e-12);
+    // I α about G
+    assert!((f.dh[1] + 1e-3 * a).abs() < 1e-9);
+}
+
+/// A block on a spring: the spring's force is k x at its end, and the floor's guide carries the weight.
+#[test]
+fn spring_and_guide_forces_of_the_mass() {
+    let p = builtin("msd");
+    let v = |k: &str| p.params.iter().find(|x| x.0 == k).unwrap().1;
+    let mut m = Mechanics::new(&p);
+    m.set(&Moment { t: 0.0, q: vec![0.05], v: vec![0.3], act: vec![], u: vec![2.0] });
+    let f = m.free_body(me::parts(&p.model)[0].0);
+    let sum = |k: LoadKind| f.loads.iter().filter(|l| l.kind == k).fold([0.0; 3], |a, l| [a[0] + l.force[0], a[1] + l.force[1], a[2] + l.force[2]]);
+    assert!((sum(LoadKind::Spring)[0] + v("k") * 0.05).abs() < 1e-9, "{:?}", f.loads);
+    assert!((sum(LoadKind::Damper)[0] + v("c") * 0.3).abs() < 1e-9);
+    assert!((sum(LoadKind::Input)[0] - 2.0).abs() < 1e-12);
+    let r = sum(LoadKind::Reaction);
+    assert!(r[0].abs() < 1e-9 && (r[2] + v("m") * p.model.raw().opt.gravity[2]).abs() < 1e-6, "{r:?}");
+}
+
+/// A pin that closes a loop, a weld, a contact and a rotor: each is listed, and nothing is left over.
+#[test]
+fn pins_contacts_and_rotors_are_listed() {
+    let xml = r#"<mujoco><option cone="elliptic"/><worldbody><geom name="floor" type="plane" size="2 2 .1"/>
+      <body name="crank" pos="0 0 1"><joint name="a" axis="0 1 0" armature="0.01" damping="0.01"/><geom type="capsule" fromto="0 0 0 .2 0 0" size=".02" contype="0" conaffinity="0"/>
+        <body name="rod" pos=".2 0 0"><joint name="b" axis="0 1 0"/><geom type="capsule" fromto="0 0 0 .5 0 0" size=".02" contype="0" conaffinity="0"/></body></body>
+      <body name="slider" pos=".7 0 1"><joint name="s" type="slide" axis="1 0 0" frictionloss="0.1"/><geom type="box" size=".05 .05 .05" contype="0" conaffinity="0"/></body>
+      <body name="box" pos="0 1 .099"><freejoint/><geom type="box" size=".1 .1 .1"/><body name="lid" pos="0 0 .12"><geom type="box" size=".05 .05 .02" contype="0" conaffinity="0"/></body></body>
+    </worldbody><equality><connect name="pin" body1="rod" body2="slider" anchor=".5 0 0"/></equality>
+    <actuator><motor name="tau" joint="a" gear="2"/></actuator></mujoco>"#;
+    let p = Plant::new(xml, "loop", None, None, None).unwrap();
+    assert!(Equations::new(&p).is_err_and(|e| e.contains("free")));
+    let n = 400;
+    let run = me::run(&p, &vec![0.5; n], n, &p.zero_state());
+    let mut m = Mechanics::new(&p);
+    for x in run.moments.iter().step_by(20).skip(1) {
+        m.set(x);
+        for (b, name) in me::parts(&p.model) {
+            let f = m.free_body(b);
+            let (ef, em) = f.errors();
+            assert!(ef < 1e-6 * f.max_force() && em < 1e-6 * f.max_force(), "{name}: {ef:e} {em:e} {f:#?}");
+            assert!(f.loads.iter().all(|l| l.what != "cable or other constraint"), "{name}: {f:#?}");
+            let has = |k: LoadKind| f.loads.iter().any(|l| l.kind == k);
+            match name.as_str() {
+                "crank" => assert!(has(LoadKind::Input) && f.loads.iter().any(|l| l.what.contains("rotor"))),
+                "rod" => assert!(has(LoadKind::Pin)),
+                "slider" => assert!(has(LoadKind::Pin) && has(LoadKind::Friction)),
+                "box" => assert!(has(LoadKind::Contact) && !has(LoadKind::Reaction), "{f:#?}"),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(me::parts(&p.model).len(), 4, "the lid belongs to the box");
+}
+
+/// All that acts at points: a spring, a damper, a friction cable and a motor cable between two parts, motors at a
+/// point (free and in the world's axes) and gravity compensation.
+#[test]
+fn forces_at_points_are_listed_once() {
+    let xml = r#"<mujoco><worldbody><site name="w" pos="0 0 0"/>
+      <body name="one" pos="-.2 0 1"><joint name="a" axis="0 1 0"/><geom size=".05" pos="0 0 -.6" contype="0" conaffinity="0"/><site name="a" pos=".02 0 -.5"/></body>
+      <body name="two" pos=".2 0 1" gravcomp=".5"><joint name="b" axis="0 1 0" stiffness=".3"/><geom size=".05" pos="0 0 -.6" contype="0" conaffinity="0"/><site name="b" pos="0 .01 -.6" euler="10 20 30"/></body>
+    </worldbody><tendon><spatial name="s" stiffness="5" damping=".4" frictionloss=".2" springlength=".1"><site site="a"/><site site="b"/></spatial></tendon>
+    <actuator><motor name="pull" tendon="s" gear="2"/><motor name="jet" site="b" gear="1 2 3 .1 .2 .3"/><motor name="push" site="a" refsite="w" gear="0 0 1 0 0 0"/></actuator></mujoco>"#;
+    let p = Plant::new(xml, "points", None, None, None).unwrap();
+    assert!(!Equations::new(&p).unwrap().forces_ok, "a spring between turning parts has no simple formula");
+    let mut m = Mechanics::new(&p);
+    m.set(&Moment { t: 0.0, q: vec![0.4, -0.3], v: vec![1.0, 0.5], act: vec![], u: vec![0.7, 0.2, 0.4] });
+    for (b, name) in me::parts(&p.model) {
+        let f = m.free_body(b);
+        let (ef, em) = f.errors();
+        assert!(ef < 1e-9 && em < 1e-9, "{name}: {ef:e} {em:e} {f:#?}");
+        assert!(f.loads.iter().all(|l| !l.what.contains("constraint") && !l.what.contains("coupling")), "{name}: {f:#?}");
+        for k in [LoadKind::Spring, LoadKind::Damper, LoadKind::Friction, LoadKind::Input] {
+            assert!(f.loads.iter().any(|l| l.kind == k), "{name}: {k:?}");
+        }
+    }
+}
+
+/// The copied Julia functions give MuJoCo's accelerations (skipped without Julia).
+#[test]
+fn julia_text_gives_the_same_accelerations() {
+    let cfg = kinetuslab::julia::JuliaConfig::detect();
+    if cfg.project.is_empty() {
+        eprintln!("skipped: Julia or KinetusLab.jl not found");
+        return;
+    }
+    let mut file = String::from("bad = 0\n");
+    let mut n = 0;
+    for p in all() {
+        let Ok(e) = Equations::new(&p) else { continue };
+        let mut r = Rand(21);
+        let q: Vec<f64> = e.joints.iter().map(|_| r.next()).collect();
+        let v: Vec<f64> = q.iter().map(|_| r.next()).collect();
+        let u: Vec<f64> = e.inputs.iter().map(|_| r.next()).collect();
+        // (the text has Coulomb friction, `acceleration` has not)
+        let free = e.friction.iter().all(|f| *f == 0.0);
+        if !free {
+            continue;
+        }
+        let want = e.acceleration(&q, &v, &u);
+        n += 1;
+        let args = if u.is_empty() { format!("{q:?}, {v:?}") } else { format!("{q:?}, {v:?}, {u:?}") };
+        file += &format!("module M{n}\n{}\nend\nlet a = M{n}.qdd({args}), w = {want:?}\n  if !(maximum(abs.(vec(a) .- w)) < 1e-8*max(1, maximum(abs.(w)))); global bad += 1; println(\"{}: \", a, w); end\nend\n",
+                         e.julia(&p.name), p.name);
+    }
+    assert!(n > 25);
+    file += "println(\"checked \", bad)\nexit(bad == 0 ? 0 : 1)\n";
+    let path = std::env::temp_dir().join(format!("kinetus_mech_{}.jl", std::process::id()));
+    std::fs::write(&path, file).unwrap();
+    let out = std::process::Command::new(&cfg.julia).args(["--startup-file=no", "-O0"]).arg(&path).output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{}: {text}", path.display());
+    let _ = std::fs::remove_file(&path);
+    println!("{n} models: {text}");
+}

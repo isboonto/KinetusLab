@@ -18,6 +18,7 @@ mod tab_freq;
 pub mod tab_julia;
 pub mod taskbar;
 mod tab_linear;
+mod tab_mechanics;
 mod tab_time;
 pub mod response;
 pub mod linear_model;
@@ -68,13 +69,16 @@ enum Graph {
     Freq,
     Linear,
     Control,
+    Mechanics,
 }
 
-const GRAPHS: [(Graph, &str); 4] = [
+const GRAPHS: [(Graph, &str); 5] = [
     (Graph::Time, "⏱ Response"),
     (Graph::Freq, "〰 Frequency response"),
     (Graph::Linear, "∂ Linearisation"),
     (Graph::Control, "⨍ Control (Julia)"),
+    // the last one, so Ctrl+4 stays the Control page
+    (Graph::Mechanics, "⚖ Mechanics"),
 ];
 
 /// Who computes the control on the Control tab: a Julia Editor script (the PID page was removed,
@@ -93,7 +97,7 @@ enum Shot {
     Scopes,
 }
 
-const SHOTS: [Shot; 7] = [
+const SHOTS: [Shot; 8] = [
     Shot::Page(Graph::Time, CtrlMode::Julia),
     Shot::Page(Graph::Freq, CtrlMode::Julia),
     Shot::Page(Graph::Linear, CtrlMode::Julia),
@@ -101,6 +105,7 @@ const SHOTS: [Shot; 7] = [
     Shot::Builder,
     Shot::Editor,
     Shot::Scopes,
+    Shot::Page(Graph::Mechanics, CtrlMode::Julia),
 ];
 
 fn scopes_vp() -> egui::ViewportId {
@@ -126,6 +131,7 @@ struct App {
     time: tab_time::TimeTab,
     freq: tab_freq::FreqTab,
     linear: tab_linear::LinearTab,
+    mechanics: tab_mechanics::MechanicsTab,
     builder: tab_scape::ScapeTab,
     editor: tab_editor::EditorTab,
     julia: tab_julia::JuliaTab,
@@ -242,6 +248,7 @@ impl App {
             time: tab_time::TimeTab::new(),
             freq: tab_freq::FreqTab::new(),
             linear: tab_linear::LinearTab::new(),
+            mechanics: tab_mechanics::MechanicsTab::new(),
             builder: tab_scape::ScapeTab::new(),
             editor: tab_editor::EditorTab::new(),
             julia: tab_julia::JuliaTab::new(),
@@ -464,11 +471,12 @@ impl App {
         if std::env::var("MUJOCO_LAB_BLOCK").as_deref() == Ok("reference") {
             self.shared.loop_spec.sel = loop_diagram::Block::Reference;
         }
-        // MUJOCO_LAB_PAGE=freq|linear|pid|julia opens that page (testing)
+        // MUJOCO_LAB_PAGE=freq|linear|mechanics|pid|julia opens that page (testing)
         match std::env::var("MUJOCO_LAB_PAGE").as_deref() {
             Ok("freq") => self.graph = Graph::Freq,
             Ok("linear") => self.graph = Graph::Linear,
             Ok("time") => self.graph = Graph::Time,
+            Ok("mechanics") => self.graph = Graph::Mechanics,
             Ok("pid" | "julia") => (self.graph, self.ctrl) = (Graph::Control, CtrlMode::Julia),
             // as if Controller ▸ Julia Editor script were clicked: the page runs its script (test hook)
             Ok("julia_pick") => {
@@ -529,6 +537,7 @@ impl App {
             (Graph::Time, _) => &mut self.time.sys,
             (Graph::Freq, _) => &mut self.freq.sys,
             (Graph::Linear, _) => &mut self.linear.sys,
+            (Graph::Mechanics, _) => &mut self.mechanics.sys,
             (Graph::Control, CtrlMode::Julia) => &mut self.julia.sys,
         };
         // the page's system card may not have seen the shared model yet: take it over first
@@ -780,17 +789,18 @@ impl App {
             "analysis" => self.open_analysis(),
             "editor" => self.open_editor(),
             "scopes" => self.open_scopes(),
-            "time" | "freq" | "linear" | "pid" | "julia" => {
+            "time" | "freq" | "linear" | "mechanics" | "pid" | "julia" => {
                 let (g, c) = match what {
                     "time" => (Graph::Time, self.ctrl),
                     "freq" => (Graph::Freq, self.ctrl),
                     "linear" => (Graph::Linear, self.ctrl),
+                    "mechanics" => (Graph::Mechanics, self.ctrl),
                     _ => (Graph::Control, CtrlMode::Julia),
                 };
                 self.switch_page(g, c);
                 self.open_analysis();
             }
-            w => return Err(format!("SHOW: no window '{w}' (main, analysis, editor, scopes, time, freq, linear, pid, julia)")),
+            w => return Err(format!("SHOW: no window '{w}' (main, analysis, editor, scopes, time, freq, linear, mechanics, pid, julia)")),
         }
         Ok(String::new())
     }
@@ -893,6 +903,7 @@ impl App {
             (Graph::Time, _) => self.time.csv(),
             (Graph::Freq, _) => self.freq.csv(),
             (Graph::Linear, _) => self.linear.csv(),
+            (Graph::Mechanics, _) => self.mechanics.csv(),
             (Graph::Control, CtrlMode::Julia) => self.julia.csv(),
         };
         // the header: model, its SHA-1, h, Ts (on the Control pages), integrator, how often samples were kept
@@ -909,6 +920,7 @@ impl App {
                 (Graph::Time, _) => "Open loop",
                 (Graph::Freq, _) => "Frequency response",
                 (Graph::Linear, _) => "Linearisation",
+                (Graph::Mechanics, _) => "Mechanics",
                 (Graph::Control, CtrlMode::Julia) => "Control: Julia",
             };
             crate::export::RunMeta {
@@ -951,6 +963,7 @@ impl App {
             (Graph::Time, _) => self.time.view_mut(),
             (Graph::Freq, _) => self.freq.view_mut(),
             (Graph::Linear, _) => self.linear.view_mut(),
+            (Graph::Mechanics, _) => self.mechanics.view_mut(),
             (Graph::Control, CtrlMode::Julia) => self.julia.view_mut(),
         }
     }
@@ -1050,8 +1063,8 @@ impl App {
     fn workspace(&mut self, ui: &mut Ui) {
         let (g0, c0) = (self.graph, self.ctrl);
         let mut want = (g0, c0);
-        // Ctrl+1 … Ctrl+4 open the four page tabs (F108)
-        let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4];
+        // Ctrl+1 … Ctrl+5 open the page tabs (F108)
+        let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5];
         if let Some(n) = ui.input_mut(|i| keys.iter().position(|k| i.consume_key(egui::Modifiers::COMMAND, *k))) {
             want.0 = GRAPHS[n].0;
         }
@@ -1074,6 +1087,7 @@ impl App {
                         .on_hover_text(match g {
                             Graph::Time => format!("Step and Bode response from a chosen input to the outputs: the whole \
                                 diagram (any loops closed as drawn) or the plant alone (Ctrl+{})", k + 1),
+                            Graph::Mechanics => format!("The free-body diagram of each part, and the equations of motion (Ctrl+{})", k + 1),
                             _ => format!("Ctrl+{}", k + 1),
                         }).clicked() {
                         want.0 = g;
@@ -1089,6 +1103,7 @@ impl App {
             (Graph::Time, _) => self.time.ui(ui, &mut self.shared, &mut deco),
             (Graph::Freq, _) => self.freq.ui(ui, &mut self.shared, &mut deco),
             (Graph::Linear, _) => self.linear.ui(ui, &mut self.shared, &mut deco),
+            (Graph::Mechanics, _) => self.mechanics.ui(ui, &mut self.shared, &mut deco),
             (Graph::Control, CtrlMode::Julia) => self.julia.ui(ui, &mut self.shared, &mut deco),
         }
         // the page shown this frame takes over the previous page's camera (when it shows the same model)
@@ -1119,6 +1134,7 @@ impl App {
             (Graph::Time, _) => &mut self.time.sys,
             (Graph::Freq, _) => &mut self.freq.sys,
             (Graph::Linear, _) => &mut self.linear.sys,
+            (Graph::Mechanics, _) => &mut self.mechanics.sys,
             (Graph::Control, CtrlMode::Julia) => &mut self.julia.sys,
         };
         sys.sync(reg, &mut self.shared.model);
@@ -1821,7 +1837,7 @@ const GUIDE: &[(&str, &str)] = &[
     ("KinetusLab and its windows",
      "KinetusLab opens on the model's block diagram (Simscape and Simulink style): the MuJoCo library (physical blocks) and the Control library (signals).\nThe strip at the top of every window opens the others: KinetusLab, Analysis (the analysis pages), Model Editor (MJCF), Scopes and Julia Editor; the window you are in is the filled one. Closing KinetusLab quits the app; closing another window only closes it.\nEvery window opens full screen."),
     ("The Analysis window",
-     "One frame for every page. At the top: the menus, then the page tabs: Response, Frequency response, Linearisation and Control (Julia).\nLeft column: the SYSTEM card first (the model every page runs: the KinetusLab diagram, a saved model or a built-in system; click its header to fold its parameters), then the settings of the page.\nTop right: the 3-D view, the Results box and the page header. Below: the plots.\nThe equations of the model are folded under ∑ Mathematical model (click to open).\nThe 3-D view keeps its camera when you switch pages."),
+     "One frame for every page. At the top: the menus, then the page tabs: Response, Frequency response, Linearisation, Control (Julia) and Mechanics.\nLeft column: the SYSTEM card first (the model every page runs: the KinetusLab diagram, a saved model or a built-in system; click its header to fold its parameters), then the settings of the page.\nTop right: the 3-D view, the Results box and the page header. Below: the plots.\nThe equations of the model are folded under ∑ Mathematical model (click to open).\nThe 3-D view keeps its camera when you switch pages."),
     ("1 · Response",
      "No controller: an input signal u(t) drives the plant. The block diagram is u(t) → (+ d_in) → G → (+ d_out) → y.\nClick u(t) for the input: step, impulse, ramp, sine, square or free response. Click d_in or d_out for a disturbance.\nClick the plant block to pick its input and output. Set the simulation time above the diagram.\nThe MuJoCo run (solid) is compared with the analytical or linearised model (dashed).\nRead rise time, overshoot and settling time. Use Free response with an initial condition to find the damping.\nKeep previous runs overlays results, so the effect of one parameter can be seen."),
     ("1 · Response: the whole diagram",
@@ -1834,6 +1850,10 @@ const GUIDE: &[(&str, &str)] = &[
      "Every input to every output at once: the transfer matrix G(s) entry by entry, the steady-state gain G(0), the poles and which modes the inputs can move and the outputs can see (PBH test).\nWith as many inputs as outputs: the transmission zeros (where G(s) loses rank) and the relative gain array (RGA) at ω = 0, for pairing inputs with outputs.\nFor the KinetusLab diagram, Whole diagram linearises the closed loop: the source blocks are the inputs, the Scope signals the outputs.\nDiscrete model: pick Ts and ZOH or Tustin (as MATLAB c2d) for G(z), the poles in z with the unit circle, the Bode plot up to π/Ts and the sampled step.\nThe Julia commands box gives the same results with ControlSystemsBase (ss, tf, dcgain, tzeros, c2d)."),
     ("4 · Control (Julia)",
      "The ⨍ Control (Julia) tab runs controllers written in Julia (PID, LQR, swing-up …); a PID is a block in KinetusLab or Julia code here (KinetusLab.jl's PID differentiates the measurement: no spike at a set-point step). Julia Editor is its own program: editor, command window and Pluto notebooks.\nIn Julia, lab = connect_lab() connects to this app, and m = lab_model(lab) loads the model every page runs.\nanimate!(lab, Plant(m), controller) simulates while this page shows it, paced to real time. Julia prints the factor achieved.\nshow!(lab, result) sends a finished run, lab_plot!(lab, t, v) any signal, status!(lab, text) the status bar.\nThe left column shows the connection, the simulation time and Ts (animate! uses them), and the page's Julia script.\n▶ Run in Julia runs the script in Julia Editor. ■ Stop ends a running animate! early."),
+    ("5 · Mechanics: the free-body diagram",
+     "The page runs the mechanism from the start position with constant inputs. The controller blocks do not act here.\nPick a part on the left. It is cut free from the rest, with an arrow for every force and a curved arrow for every moment on it: weight, joint reactions, motors, springs, dampers, friction and contacts. A dashed arrow shows m·a.\nMove the replay slider: the arrows and the tables follow. The arrows keep one scale during a run.\nThe part it carries pushes back with the opposite force (action and reaction): choose the other part to see it.\nThe tables check ΣF = m·a and ΣM = Iα + ω × Iω about the centre of mass G.\nA part is a body with all that is fixed to it. Drag to turn the picture, use the wheel to zoom, double-click for the first view."),
+    ("5 · Mechanics: the equations of motion",
+     "The nonlinear equations of the model, read from MuJoCo without a small-angle approximation: one for each joint, then the matrices M(q), h(q, q̇), D, s(q), g(q) and B.\nThe coefficients are numbers for the present parameters: change a mass or a length and they change. A built-in system also has its hand derivation with letters below: put the numbers in and compare.\n📋 LaTeX copies them for a report. 📋 Julia copies functions that give the accelerations qdd(q, v, u).\n∂ Linearise opens the Linearisation page: the same model for small motions about a point.\nA free or ball joint has no equations of this form; its free-body diagram works."),
     ("KinetusLab ▸ Blocks",
      "KinetusLab's diagram is Simscape and Simulink style. Drag blocks from the Library onto the canvas, or click them.\nThe MuJoCo library (physical blocks, as Simscape Multibody): World Frame, Rigid Transform, Solid, the joints, Spring-Damper, External Force and Transform Sensor.\nThe Control library (signals, as Simulink): sources (Signal Generator: sine, square, sawtooth or triangle), Sum, Gain, Integrator, Transfer Fcn and Saturation.\nSinks: Scope, Display (the value on the block), To File (a CSV file after each run) and To Workspace (simout.time and simout.data in Julia Editor after each run).\nControllers: PID, Lead-Lag, State Feedback (with ⚙ Design K (LQR)…), MPC Controller and Relay.\nThe Electrical library (circuits, as Simscape Electrical): Resistor, Capacitor, Inductor, Electrical Reference, voltage and current sources (from an input signal or a constant), voltage and current sensors and the Electromechanical Converter (a DC motor's coupling to a joint). Terminals join into nodes without a direction; click a circuit block for the circuit's equations.\nThe Arduino library (a real board, as Simulink's Arduino Connected IO): Analog Input, Digital Input, Encoder, Digital Output and PWM read and write the board's pins every sample time Ts while ▶ Run runs the model in real time.\n⚡ Build & run in the toolbar checks the board, uploads the sketch if it is missing, then runs. Model settings shows whether the board is connected and ready, what to do next, its port and Ts. Every output switches off when the run ends. Four examples to start from are in New ▸ Arduino (Connected IO).\nEvery block has a help page (as Simulink's block reference): ? Help in its panel, F1, right-click ▸ Help (also on a Library block) or Help ▸ Block reference. It gives the equation, the ports and parameters, the MuJoCo element, the matching Simulink or Simscape block and models that use it.\nA Solid with mass 0 is look-only. A model of signal blocks only needs no World Frame.\nNumber fields take expressions such as 2*pi or 9.81*0.3^2.\nModel parameters (click the background ▸ Model settings) are names such as b = 150 that every field can use, e.g. b/2.237."),
     ("KinetusLab ▸ Two models at once",
@@ -1857,7 +1877,7 @@ const GUIDE: &[(&str, &str)] = &[
      "Drag the dividers between the panels to resize them; double-click a divider to reset it.\n\
       View ▸ Theme: Light, Dark, High contrast (for projectors), Sepia (low glare), Midnight blue and Colour-blind safe.\n\
       View ▸ Zoom (Ctrl + / Ctrl − / Ctrl 0) zooms every window. Every window opens full screen.\n\
-      Help ▸ Keyboard shortcuts lists every key. F5 runs the page shown; Ctrl+1 … Ctrl+4 open the page tabs."),
+      Help ▸ Keyboard shortcuts lists every key. F5 runs the page shown; Ctrl+1 … Ctrl+5 open the page tabs."),
     ("Mouse in the 3-D view",
      "Left-drag rotates, right-drag pans, the wheel zooms, double-click resets the camera."),
 ];

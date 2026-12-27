@@ -4,6 +4,7 @@
 //! * [`models`]  built-in parameterised systems and their analytical models
 //! * [`builder`] systems assembled from parts (system builder): MJCF, equations, theory
 //! * [`core`]    simulation, linearisation, metrics, frequency response, PID
+//! * [`mechanics`] equations of motion as formulas and free-body forces, read from MuJoCo
 //! * [`linalg`]  eigenvalues, polynomials, matrix log/exp, transfer functions
 //! * [`julia`]   bridge to a Julia process running a KinetusLab.jl controller
 //! * [`gui`]     the egui desktop application
@@ -49,6 +50,7 @@ pub mod gui;
 pub mod julia;
 pub mod linalg;
 pub mod lti;
+pub mod mechanics;
 pub mod link;
 pub mod mj;
 pub mod plotfig;

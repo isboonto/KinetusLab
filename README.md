@@ -217,10 +217,10 @@ values are already in its numbers).
 and a dot marks where they split; drag the dot sideways to move the branch point, double-click it to route its
 wires automatically again.
 
-**Layout.** The Analysis window is one workspace. Under the menu bar a strip of four page tabs, **⏱ Response |
-Frequency response | Linearisation | ⨍ Control (Julia)** (Ctrl+1 … Ctrl+4; the Control page runs a controller written
+**Layout.** The Analysis window is one workspace. Under the menu bar a strip of five page tabs, **⏱ Response |
+Frequency response | Linearisation | ⨍ Control (Julia) | ⚖ Mechanics** (Ctrl+1 … Ctrl+5; the Control page runs a controller written
 in Julia Editor); then controls on the left, the MuJoCo 3-D view and the equations at the top, and the graphs below.
-The left panel shows the settings of the selected page. All four run the same model: the KinetusLab diagram, followed
+The left panel shows the settings of the selected page. All five run the same model: the KinetusLab diagram, followed
 on every edit, or a built-in system picked in the SYSTEM card (a parameter changed on one page changes it on all).
 Next to the 3-D view, a framed **Results** box at the top shows the page's key numbers without scrolling: step
 metrics (overshoot, settling, rise, final value), the poles with ζ, ωn or τ and the verdict *Stable* / *Marginally
@@ -417,6 +417,33 @@ block, the same A); x is MuJoCo's q, q̇ (and actuator states) and then the sign
 model section lives on this page (and in the Control (Julia) page's model column); Response and Frequency response show a link to it under their Results. Checked: G(0), RGA, σ, poles in z, G(z) and
 the step against ControlSystemsBase on the same A, B, C, D (to 1e-12 on hand cases); the arm's transmission zeros
 −8.053, −5.083, −1.230, −1.129 match `tzeros` (test `whole_diagram_linear_model_arm`).
+
+### Mechanics: free-body diagrams and equations of motion
+
+`src/mechanics.rs`, `src/gui/tab_mechanics.rs`; tests in `tests/mechanics.rs`.
+
+**Free-body diagram.** The page runs the mechanism (start position and speed, constant inputs) and cuts one part free:
+a body with all that is fixed to it. The picture shows the part alone with an arrow for each force and a curved arrow
+for each moment: the weight, the reaction in each joint, motors, springs, dampers, Coulomb friction, end stops,
+contacts and the pins of closed loops. The parts it carries push back with the opposite forces. The arrows keep one
+scale during a run and follow the replay slider. The tables list the same loads along the world's x, y, z and check
+ΣF = m·a and ΣM = Iα + ω × Iω about the centre of mass G. The joint reactions come from MuJoCo
+(`mj_rnePostConstraint`), less what springs and motors at points give the parts directly. On a copy of the model the
+contacts are solved to a tolerance of 1e-15, so the sums also close with contacts. *File ▸ Export CSV* writes every
+load over the run.
+
+**Equations of motion.** M(q)q̈ + h(q, q̇) + Dq̇ + s(q) + g(q) = Bu, one equation for each joint and as matrices, for
+hinges and slides. Every entry of M and g is a sum of terms c·qᵖ·cos(k·q) or sin(k·q) with |k| ≤ 2 and p ≤ 2, so
+MuJoCo's values on a grid (5 angles for each hinge, 3 positions for each slide) give the coefficients without a
+small-angle approximation; h follows from M (Christoffel symbols). The result is compared with MuJoCo at 60 random
+states and the page shows the largest difference (about 1e-15). *📋 LaTeX* and *📋 Julia* copy the equations; the
+Julia text defines M(q), h(q, v), g(q), s(q), D(q), B(q) and qdd(q, v, u). A built-in system also has its hand
+derivation with letters below.
+
+Limits: the coefficients are numbers, not letters. A free or ball joint has no such equations (the free-body diagram
+works). Springs between two points of turning parts have no simple formula and stay as Qᵢ. A closed loop adds Jᵀλ.
+The equations hold while nothing touches. Mechanisms with more than five hinges show only the matrices at the moment
+shown. The page runs the mechanism alone: controller blocks do not act here.
 
 ### Control (the PID page was removed)
 
@@ -746,13 +773,16 @@ them together again. The windows stay where you put them while a run is going an
 *turns with the body* ticked, so the thrust tilts with the drone. Height PID plus the hover thrust m·g gives the total
 thrust; the position PID gives the pitch angle to lean at (±0.35 rad), the pitch PID the torque; a mixer shares
 them (T/2 ± τ/2L) and each rotor is limited to 0 … 15 N. It climbs 1 m (about 5 % overshoot), then flies 1 m
-sideways leaning at most 0.37 rad; tested in `planar_drone_flies`. **External Force** has the option *turns with the
+sideways leaning at most 0.37 rad; tested in `planar_drone_flies`. It is drawn with a carbon tube, motors, turning
+propellers, battery, camera and landing gear. **External Force** has the option *turns with the
 body*: the force acts along the connected frame's own axis (MuJoCo: a site `<motor>` without `refsite`), off by
 default and not written to the file when off, so older models load unchanged.
 
 **Quadrotor in 3-D** (*📚 Examples ▸ Mechanisms ▸ Quadrotor in 3-D (4 rotors, orientation sensor)*, `scape::quadrotor`),
 built like a real 450-size drone: an X frame (arms 0.225 m), 1.03 kg with motors, 0.1 m propellers (red at the front),
-battery and landing skids, on a 6-DOF joint and resting on the floor at the start. Each rotor: command limited to 0 … 6.5 N,
+battery and landing skids, on a 6-DOF joint and resting on the floor at the start. Carbon plates, motors, speed controllers,
+arm covers (red at the front), GPS, camera and lights are look only (*RigLook* under the mask), so the flight is the same without
+them (`the_look_of_the_drones_does_not_change_the_flight`). Each rotor: command limited to 0 … 6.5 N,
 motor lag 1/(0.03 s + 1), thrust along the body's z axis and the propeller's drag torque 0.016 m × thrust (diagonal pairs
 spin opposite). The rig is one masked subsystem (Ctrl+U looks inside) with a Transform Sensor (*Orientation*) as its IMU.
 Cascaded PID: height + m·g → total thrust; x → pitch to lean at → pitch torque; y → roll → roll torque; yaw → yaw torque
@@ -782,7 +812,8 @@ position servo (PID → ±12 V → Kt/(Ls+R) with back-EMF → flywheel), plus t
 These and the templates look like real rigs too (a crane on legs, a car body on guide posts, an arm with motors and a
 gripper, pendulums on stands, a spring bench): the added parts have mass 0 and sit in one block, *RigLook*; delete it
 and the motion stays the same. In the 3-D view a Spring-Damper is drawn as a coil spring (or, with a damping only, as a
-damper).
+damper), and a flat cylinder with *Propeller* in its name as a propeller whose two blades turn during a run (clockwise from
+above with *cw* in the name; slowed down to 3 turns a second so that the direction can be seen).
 
 **Virtual controls lab** (in 📚 Examples; the exercises of the MathWorks Teaching Resources *Virtual Controls
 Laboratory*, rebuilt as MuJoCo models).
@@ -1174,8 +1205,8 @@ reset it, or use *View ▸ Reset pane sizes*). *View ▸ Zoom* (Ctrl + / Ctrl �
 The left column and the right pane show solid scroll bars whenever there is more to see.
 
 **Keyboard.** *Help ▸ Keyboard shortcuts* lists them all (also *⌨ Keys* in KinetusLab and *Help* in Julia
-Lab). Main window: **F5** runs the page shown (▶ Run, ∂ Linearise or ▶ Run in Julia), **Ctrl+1 … Ctrl+4** open the
-four page tabs. KinetusLab: F5 or Ctrl+T run, Esc stops, Ctrl+A selects every block, **Space** fits the diagram
+Lab). Main window: **F5** runs the page shown (▶ Run, ∂ Linearise or ▶ Run in Julia), **Ctrl+1 … Ctrl+5** open the
+five page tabs. KinetusLab: F5 or Ctrl+T run, Esc stops, Ctrl+A selects every block, **Space** fits the diagram
 (Space+F the selection; not while a text field is being typed in), Ctrl + / Ctrl − zoom and Ctrl+0 is 100 %, Ctrl+O / Ctrl+S open and save, Ctrl+Z / Ctrl+Y undo and redo,
 Ctrl+G groups, Ctrl+M masks.
 
@@ -1407,8 +1438,8 @@ If Julia or KinetusLab.jl is not found, it passes with a note that it was skippe
 `tests/link.rs` parses every link command and checks a full TCP round trip (commands, answers, errors).
 
 For a visual check, `MUJOCO_LAB_SCREENSHOT=<folder>` makes the app save one PNG per page and window and exit:
-`tab0`–`tab3` the Analysis window's four pages (Response, Frequency response, Linearisation, Control (Julia)), `tab4`
-the KinetusLab window, `tab5` the Model Editor window, `tab6` the Scopes window. `MUJOCO_LAB_SHOT_FROM=<n>` starts at
+`tab0`–`tab3` the Analysis window's first four pages (Response, Frequency response, Linearisation, Control (Julia)), `tab4`
+the KinetusLab window, `tab5` the Model Editor window, `tab6` the Scopes window, `tab7` the Mechanics page. `MUJOCO_LAB_SHOT_FROM=<n>` starts at
 `tab<n>` and `MUJOCO_LAB_SHOT_WAIT=<frames>` waits longer before each shot (for a live Julia run). (The vendored
 eframe was patched so screenshots also work for the extra windows.)
 `MUJOCO_LAB_SYSTEM=<key>` (for example `cartpole`, or `custom:<name>`) preselects a system, and
@@ -1426,7 +1457,7 @@ Keep previous runs, runs the model, sets that field (e.g. `Kd.k=0.05`) and runs 
 expression into a field (e.g. `Kd|Gain k|1/20`), `MUJOCO_LAB_RESPONSE_VIEW=bode` opens the whole-diagram Bode view
 and runs its sweep, `MUJOCO_LAB_RESPONSE_INPUTS=all` ticks every source and Scope signal on the whole-diagram pages,
 `MUJOCO_LAB_JULIA_BOX=1` opens the Julia commands box, `MUJOCO_LAB_LINEAR_TS=<Ts>` turns on the Linearisation
-page's discrete model, `MUJOCO_LAB_CANVAS_WINDOW=<subsystem name or model>` opens a canvas window (`MUJOCO_LAB_WIN_SHOT=<file.png>` saves its screenshot), `MUJOCO_LAB_SCOPES_SPLIT=1` gives each Scope its own window (`MUJOCO_LAB_SCOPE_WIN_SHOT=<folder>` saves a screenshot of each), `MUJOCO_LAB_GALLERY_SCROLL=<px>` scrolls the Examples cards, `MUJOCO_LAB_BLOCK_HELP=<block name>` opens that block's help page (`=list`: the block
+page's discrete model, `MUJOCO_LAB_MECH_PART=<n>` cuts part n free on the Mechanics page, `MUJOCO_LAB_CANVAS_WINDOW=<subsystem name or model>` opens a canvas window (`MUJOCO_LAB_WIN_SHOT=<file.png>` saves its screenshot), `MUJOCO_LAB_SCOPES_SPLIT=1` gives each Scope its own window (`MUJOCO_LAB_SCOPE_WIN_SHOT=<folder>` saves a screenshot of each), `MUJOCO_LAB_GALLERY_SCROLL=<px>` scrolls the Examples cards, `MUJOCO_LAB_BLOCK_HELP=<block name>` opens that block's help page (`=list`: the block
 reference; `MUJOCO_LAB_BLOCK_HELP_LIST=1` adds the list), `MUJOCO_LAB_LIB_ONLY=<k>` shows one library (after the built-in ones: Toolboxes), `MUJOCO_LAB_TOOL_ADD=<name,…>` adds toolbox blocks, `MUJOCO_LAB_TOOL_EXAMPLE=<name>` opens a toolbox example, `MUJOCO_LAB_TOOL_SAVE=1` (with `MUJOCO_LAB_SCAPE_SELECT`) opens *Save to Library*, `MUJOCO_LAB_ASK_SAVE=1` shows the *Save changes?* question, `MUJOCO_LAB_SHOW_RECOVER=1` lets a screenshot show the *Recover your work?* question, `MUJOCO_LAB_SCAPE_FILTER=<text>` types that into KinetusLab's library search,
 `MUJOCO_LAB_EDITOR_XML=<file>` loads an MJCF file into the Model Editor, `MUJOCO_LAB_SCAPE_SELECT=<block>` selects
 a block (its dialog opens; with `MUJOCO_LAB_SCAPE_LQR="q1 … qn; R"` a State Feedback block's LQR panel opens and

@@ -8657,6 +8657,9 @@ const SILVER: [f32; 3] = [0.72, 0.73, 0.76];
 
 const BLACK: [f32; 3] = [0.07, 0.07, 0.08];
 const BRASS: [f32; 3] = [0.8, 0.62, 0.28];
+const COPPER: [f32; 3] = [0.72, 0.4, 0.2];
+const YELLOW: [f32; 3] = [0.95, 0.78, 0.15];
+const RED: [f32; 3] = [0.85, 0.15, 0.12];
 const WHITE: [f32; 3] = [0.95, 0.95, 0.95];
 const NAVY: [f32; 3] = [0.13, 0.22, 0.48];
 const GLASS: [f32; 3] = [0.5, 0.62, 0.74];
@@ -9177,6 +9180,61 @@ pub fn cart_pole_pid() -> Diagram {
     d
 }
 
+/// The moments of inertia of a solid box about its centre [kg·m²].
+fn box_inertia(m: f64, [a, b, c]: [f64; 3]) -> Inertia {
+    Inertia::Custom([m * (b * b + c * c) / 12.0, m * (a * a + c * c) / 12.0, m * (a * a + b * b) / 12.0])
+}
+
+/// What both drones carry, look only, on the frame `on`: two carbon plates of radius `r` on pillars
+/// round the body, a strap over the battery (its box `bat` at height `zb`), the leads and plug behind
+/// it, a camera at the front (+x) and a landing gear whose skids run along x, `skid` = (half the
+/// width, height, length).
+fn drone_look(d: &mut Diagram, at: &mut Places, on: u32, r: f64, bat: [f64; 3], zb: f64, skid: [f64; 3]) {
+    let (x, y, z) = (Axis::X, Axis::Y, Axis::Z);
+    let rod = |r: f64, l: f64, c: [f32; 3]| look(Shape::Capsule, [r, l, 0.0], c);
+    let gap = zb - bat[2] / 2.0 - 0.003; // the battery lies on the upper plate
+    for (n, h) in [("PlateTop", gap + 0.0015), ("PlateBottom", -0.0165)] {
+        part(d, at, on, n, [0.0, 0.0, h], z, 0.0, look_cyl(r, 0.003, BLACK));
+    }
+    let k = 0.62 * r;
+    for (i, (a, b)) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].into_iter().enumerate() {
+        part(d, at, on, &format!("Pillar{}", i + 1), [a * 1.2 * k, b * k * 0.95, (gap - 0.015) / 2.0], z, 0.0, look_cyl(0.003, gap + 0.015, BRASS));
+    }
+    part(d, at, on, "Strap", [0.0, 0.0, zb], z, 0.0, look_box(0.018, bat[1] + 0.003, bat[2] + 0.003, BLACK));
+    part(d, at, on, "Label", [0.28 * bat[0], 0.0, zb], z, 0.0, look_box(0.2 * bat[0], bat[1] + 0.001, bat[2] + 0.001, YELLOW));
+    for (n, s, c) in [("LeadPlus", 1.0, RED), ("LeadMinus", -1.0, BLACK)] {
+        part(d, at, on, n, [-bat[0] / 2.0 - 0.008, s * 0.006, zb - 0.004], y, 60.0, rod(0.0022, 0.02, c));
+    }
+    part(d, at, on, "Plug", [-bat[0] / 2.0 - 0.018, 0.0, zb - 0.011], z, 0.0, look_box(0.012, 0.018, 0.008, YELLOW));
+    part(d, at, on, "Camera", [r + 0.004, 0.0, -0.004], z, 0.0, look_box(0.022, 0.028, 0.024, DARK));
+    part(d, at, on, "Lens", [r + 0.018, 0.0, -0.004], y, 90.0, look_cyl(0.009, 0.01, BLACK));
+    part(d, at, on, "LensGlass", [r + 0.0235, 0.0, -0.004], y, 90.0, look_cyl(0.0065, 0.002, GLASS));
+    // the landing gear: slanted legs, skids, foam on their ends
+    let [half, down, long] = skid;
+    let (top, foot) = ([0.55 * r, -0.018], [half, -down]);
+    let (dy, dz) = (foot[0] - top[0], top[1] - foot[1]);
+    let tilt = (dy / dz).atan().to_degrees();
+    for (n, s) in [("Left", 1.0), ("Right", -1.0)] {
+        for (m, a) in [("Front", 1.0), ("Back", -1.0)] {
+            part(d, at, on, &format!("Leg{n}{m}"), [a * 0.27 * long, s * (top[0] + foot[0]) / 2.0, (top[1] + foot[1]) / 2.0], x, s * tilt,
+                 rod(0.004, dy.hypot(dz) - 0.006, BLACK));
+            part(d, at, on, &format!("Foam{n}{m}"), [a * 0.42 * long, s * half, 0.003 - down], y, 90.0, look_cyl(0.009, 0.14 * long, GREY));
+        }
+    }
+}
+
+/// The motor under a propeller, look only: the mount on the arm, the turning bell with its slots, and
+/// the nut on the propeller. `t` is where the arm ends, `low` … `high` the motor above it, `prop` the
+/// propeller's height.
+fn motor_look(d: &mut Diagram, at: &mut Places, on: u32, n: &str, t: [f64; 3], r: f64, low: f64, high: f64, prop: f64) {
+    let up = |h: f64| [t[0], t[1], t[2] + h];
+    part(d, at, on, &format!("Mount{n}"), up(low - 0.003), Axis::Z, 0.0, look_cyl(r + 0.005, 0.006, BLACK));
+    part(d, at, on, &format!("Coils{n}"), up(low + 0.22 * (high - low)), Axis::Z, 0.0, look_cyl(r + 0.0006, 0.16 * (high - low), COPPER));
+    part(d, at, on, &format!("Bell{n}"), up(low + 0.7 * (high - low)), Axis::Z, 0.0, look_cyl(r + 0.0012, 0.5 * (high - low), SILVER));
+    part(d, at, on, &format!("Shaft{n}"), up((high + prop) / 2.0 + 0.004), Axis::Z, 0.0, look_cyl(0.003, prop - high + 0.014, SILVER));
+    part(d, at, on, &format!("Nut{n}"), up(prop + 0.009), Axis::Z, 0.0, look_cyl(0.0055, 0.008, BRASS));
+}
+
 /// A drone in a vertical plane (x, z and pitch), two rotors whose thrust turns with the body
 /// (External Force, turns with the body). Cascaded PID: height → total thrust (plus the hover
 /// thrust m·g); position x → the pitch angle to lean at → the pitch torque; a mixer shares thrust
@@ -9190,18 +9248,19 @@ pub fn planar_drone() -> Diagram {
     let xj = d.add_named("X", BKind::Prismatic(JointSpec { sense_q: true, ..JointSpec::new(Axis::X) }), [320.0, 60.0]);
     let zj = d.add_named("Z", BKind::Prismatic(JointSpec { sense_q: true, ..JointSpec::new(Axis::Z) }), [470.0, 60.0]);
     let pj = d.add_named("Pitch", BKind::Revolute(JointSpec { sense_q: true, ..JointSpec::new(Axis::Y) }), [620.0, 60.0]);
-    let body = d.add_named("Body", solid(Shape::Box, [0.3, 0.08, 0.04], 0.8, Inertia::FromShape, NAVY), [800.0, 0.0]);
-    let rotor = |d: &mut Diagram, n: &str, x: f64, y: f32| {
+    let body = d.add_named("Body", solid(Shape::Box, [0.09, 0.06, 0.024], 0.8, box_inertia(0.8, [0.3, 0.08, 0.04]), NAVY), [800.0, 0.0]);
+    let rotor = |d: &mut Diagram, n: &str, way: &str, x: f64, y: f32| {
         let arm = d.add_named(&format!("Arm{n}"), tr([x, 0.0, 0.03]), [800.0, y]);
-        let r = d.add_named(&format!("Rotor{n}"), solid(Shape::Cylinder, [0.06, 0.01, 0.0], 0.1, Inertia::FromShape, ORANGE), [1250.0, y - 40.0]);
+        // the "Propeller" in the name draws it with two blades that turn in a run
+        let r = d.add_named(&format!("Propeller{n}_{way}"), solid(Shape::Cylinder, [0.1, 0.006, 0.0], 0.1, Inertia::Custom([9.1e-5, 9.1e-5, 1.8e-4]), ORANGE), [1250.0, y - 40.0]);
         let f = d.add_named(&format!("Thrust{n}"), BKind::Force { dir: Axis::Z, body: true, torque: false }, [1250.0, y + 40.0]);
         d.wire(pj, "F", arm, "B");
         d.wire(arm, "F", r, "R");
         d.wire(arm, "F", f, "F");
         f
     };
-    let fa = rotor(&mut d, "A", -L, 100.0);
-    let fb = rotor(&mut d, "B", L, 280.0);
+    let fa = rotor(&mut d, "A", "ccw", -L, 100.0);
+    let fb = rotor(&mut d, "B", "cw", L, 280.0);
     d.wire(w, "F", st, "B");
     d.wire(st, "F", xj, "B");
     d.wire(xj, "F", zj, "B");
@@ -9276,6 +9335,25 @@ pub fn planar_drone() -> Diagram {
                    most about 0.37 rad (21°), a little past the 0.35 rad asked for (the pitch loop overshoots). While it \
                    leans the vertical part of the thrust, T·cos θ, is smaller, so the height moves a few cm. Hover: about \
                    4.9 N per rotor (m·g/2).");
+    // --- its look: a carbon tube with a motor at each end, plates, battery, camera, landing gear
+    let first = d.next_id;
+    let at = &mut Places { pos: [800.0, -110.0], k: 0 };
+    let bat = [0.085, 0.036, 0.026];
+    part(&mut d, at, pj, "Tube", [0.0, 0.0, 0.0], Axis::Y, 90.0, look_cyl(0.009, 2.0 * L + 0.03, DARK));
+    part(&mut d, at, pj, "Battery", [0.0, 0.0, 0.032], Axis::Z, 0.0, look_box(bat[0], bat[1], bat[2], BLUE));
+    drone_look(&mut d, at, pj, 0.06, bat, 0.032, [0.07, 0.075, 0.18]);
+    for (n, y) in [("SkidLeft", 0.07), ("SkidRight", -0.07)] {
+        part(&mut d, at, pj, n, [0.0, y, -0.075], Axis::Y, 90.0, look(Shape::Capsule, [0.006, 0.18, 0.0], DARK));
+    }
+    for (n, s, c) in [("A", -1.0, GREEN), ("B", 1.0, RED)] {
+        part(&mut d, at, pj, &format!("Clamp{n}"), [s * L, 0.0, 0.0], Axis::Z, 0.0, look_box(0.034, 0.026, 0.024, BLACK));
+        part(&mut d, at, pj, &format!("Can{n}"), [s * L, 0.0, 0.0205], Axis::Z, 0.0, look_cyl(0.014, 0.017, DARK));
+        motor_look(&mut d, at, pj, n, [s * L, 0.0, 0.0], 0.014, 0.012, 0.026, 0.03);
+        part(&mut d, at, pj, &format!("Spinner{n}"), [s * L, 0.0, 0.03], Axis::Z, 0.0, look(Shape::Sphere, [0.0135, 0.0, 0.0], DARK));
+        part(&mut d, at, pj, &format!("Light{n}"), [s * (L + 0.018), 0.0, -0.004], Axis::Z, 0.0, look(Shape::Sphere, [0.005, 0.0, 0.0], c));
+    }
+    look_block(&mut d, first, [800.0, -110.0], &[(pj, "Drone")],
+               "What the drone looks like: carbon tube and plates, motors, battery, camera and landing gear.");
     d
 }
 
@@ -9298,9 +9376,9 @@ pub fn quadrotor() -> Diagram {
     // on the ground: the skids (0.076 m below the centre) just touch the floor
     let st = d.add_named("Start", tr([0.0, 0.0, 0.08]), [170.0, 60.0]);
     let fj = d.add_named("Flight", BKind::Free, [320.0, 60.0]);
-    let body = d.add_named("Body", solid(Shape::Box, [0.14, 0.14, 0.05], 0.55, Inertia::FromShape, NAVY), [700.0, 0.0]);
+    let body = d.add_named("Body", solid(Shape::Box, [0.08, 0.06, 0.026], 0.55, box_inertia(0.55, [0.14, 0.14, 0.05]), NAVY), [700.0, 0.0]);
     let bat_at = d.add_named("Battery_at", tr([0.0, 0.0, 0.045]), [510.0, 80.0]);
-    let bat = d.add_named("Battery", solid(Shape::Box, [0.12, 0.05, 0.035], 0.15, Inertia::FromShape, ORANGE), [700.0, 80.0]);
+    let bat = d.add_named("Battery", solid(Shape::Box, [0.12, 0.05, 0.035], 0.15, Inertia::FromShape, BLUE), [700.0, 80.0]);
     let imu = d.add_named("IMU", BKind::Sensor { rotation: true }, [1080.0, 100.0]);
     d.wire(w, "F", st, "B");
     d.wire(st, "F", fj, "B");
@@ -9324,12 +9402,16 @@ pub fn quadrotor() -> Diagram {
         let y0 = 360.0 + 250.0 * k as f32;
         let dir = d.add_named(&format!("Heading_{n}"), BKind::Transform { t: [0.0; 3], axis: Axis::Z, angle: *ang }, [320.0, y0]);
         let mid = d.add_named(&format!("Arm_at_{n}"), BKind::Transform { t: [ARM / 2.0, 0.0, 0.0], axis: Axis::Y, angle: 90.0 }, [510.0, y0]);
-        let tube = d.add_named(&format!("Arm_{n}"), solid(Shape::Capsule, [0.01, ARM, 0.0], 0.02, Inertia::FromShape, GREY), [700.0, y0]);
+        let tube = d.add_named(&format!("Arm_{n}"), solid(Shape::Capsule, [0.01, ARM, 0.0], 0.02, Inertia::FromShape, DARK), [700.0, y0]);
         let mount = d.add_named(&format!("Motor_at_{n}"), tr([ARM, 0.0, 0.02]), [510.0, y0 + 80.0]);
         let motor = d.add_named(&format!("Motor_{n}"), solid(Shape::Cylinder, [0.018, 0.03, 0.0], 0.05, Inertia::FromShape, DARK), [700.0, y0 + 80.0]);
+        // the "Propeller_cw" in the name draws it with two blades that turn clockwise in a run (the
+        // drag torque on the body is then the other way: s = +1)
         let prop_at = d.add_named(&format!("Prop_at_{n}"), tr([0.0, 0.0, 0.02]), [890.0, y0]);
-        let col = if n.starts_with("front") { [0.85, 0.15, 0.12] } else { SILVER };
-        let prop = d.add_named(&format!("Prop_{n}"), solid(Shape::Cylinder, [0.1, 0.004, 0.0], 0.008, Inertia::FromShape, col), [1080.0, y0]);
+        let col = if n.starts_with("front") { RED } else { SILVER };
+        // (a name of more than 24 characters is replaced when the subsystem is opened up)
+        let short: String = n.split('_').filter_map(|w| w.chars().next()).collect::<String>().to_uppercase();
+        let prop = d.add_named(&format!("Propeller_{}_{short}", if *s > 0.0 { "cw" } else { "ccw" }), solid(Shape::Cylinder, [0.1, 0.004, 0.0], 0.008, Inertia::FromShape, col), [1080.0, y0]);
         let thrust = d.add_named(&format!("Thrust_{n}"), BKind::Force { dir: Axis::Z, body: true, torque: false }, [1080.0, y0 + 80.0]);
         let drag = d.add_named(&format!("Drag_{n}"), BKind::Force { dir: Axis::Z, body: true, torque: true }, [1080.0, y0 + 160.0]);
         let lim = d.add_named(&format!("Limit_{n}"), BKind::Saturation { lo: 0.0, hi: 6.5 }, [320.0, y0 + 160.0]);
@@ -9352,6 +9434,28 @@ pub fn quadrotor() -> Diagram {
         mass += 0.02 + 0.05 + 0.008;
     }
     let hover_n = (mass * 9.81 * 100.0).round() / 100.0;
+    // the look of a 450-size kit: plates, motors, speed controllers, battery strap, GPS, camera, legs
+    let first = d.next_id;
+    let at = &mut Places { pos: [1300.0, 0.0], k: 0 };
+    drone_look(&mut d, at, fj, 0.075, [0.12, 0.05, 0.035], 0.045, [0.07, 0.07, 0.22]);
+    for (n, ang, _) in &rotors {
+        let (sn, cs) = ang.to_radians().sin_cos();
+        let (out, c) = (|r: f64, h: f64| [r * cs, r * sn, h], if n.starts_with("front") { RED } else { WHITE });
+        motor_look(&mut d, at, fj, &format!("_{n}"), out(ARM, 0.0), 0.018, 0.011, 0.034, 0.04);
+        // coloured arm covers show which way is forward
+        part(&mut d, at, fj, &format!("Cover_{n}"), out(0.145, 0.0), Axis::Z, *ang, look_box(0.1, 0.024, 0.016, c));
+        part(&mut d, at, fj, &format!("Speed_controller_{n}"), out(0.14, -0.0125), Axis::Z, *ang, look_box(0.045, 0.022, 0.009, BLACK));
+        part(&mut d, at, fj, &format!("Light_{n}"), out(ARM + 0.01, -0.01), Axis::Z, 0.0,
+             look(Shape::Sphere, [0.006, 0.0, 0.0], if n.starts_with("front") { RED } else { GREEN }));
+    }
+    part(&mut d, at, fj, "GPS_mast", [-0.05, 0.036, 0.055], Axis::Z, 0.0, look_cyl(0.0028, 0.06, BLACK));
+    part(&mut d, at, fj, "GPS", [-0.05, 0.036, 0.09], Axis::Z, 0.0, look_cyl(0.022, 0.011, WHITE));
+    part(&mut d, at, fj, "GPS_top", [-0.05, 0.036, 0.0965], Axis::Z, 0.0, look_cyl(0.017, 0.002, BLACK));
+    for (n, y, a) in [("Left", 0.02, 35.0), ("Right", -0.02, -35.0)] {
+        part(&mut d, at, fj, &format!("Antenna{n}"), [-0.07, y * 2.0, 0.03], Axis::X, -a, look(Shape::Capsule, [0.0018, 0.08, 0.0], BLACK));
+    }
+    look_block(&mut d, first, [700.0, -80.0], &[(fj, "Drone")],
+               "What the drone looks like: plates, motors, speed controllers, arm covers (red at the front), GPS, camera, landing gear.");
     // --- height: total thrust T = m·g + PID(z_ref − z), a quarter per rotor
     let zr = d.add_named("Height_ref", BKind::Step { t0: 1.0, y0: 0.08, y1: 1.5 }, [0.0, 0.0]);
     unit(&mut d, zr, "m");

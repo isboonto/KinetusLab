@@ -14,20 +14,19 @@ use crate::mj::{GlScene, mjtGeom_};
 const BACKGROUND: [f32; 3] = [0.87, 0.89, 0.95];
 
 /// The GL objects of [`fill_background`], made at the first use.
-type Backdrop = Option<(glow::Program, glow::VertexArray)>;
+type Backdrop = Option<(glow::Program, glow::VertexArray, Option<glow::UniformLocation>)>;
 
 /// MuJoCo leaves what it does not draw transparent, which shows as black or white by chance: put
-/// [`BACKGROUND`] behind its drawing in the view `[left, bottom, width, height]` (only where the alpha
+/// `color` ([`BACKGROUND`]) behind its drawing in the view `[left, bottom, width, height]` (only where the alpha
 /// is below 1; the rest of the window stays as it is).
-unsafe fn fill_background(gl: &glow::Context, made: &mut Backdrop, v: [i32; 4]) {
+unsafe fn fill_background(gl: &glow::Context, made: &mut Backdrop, v: [i32; 4], color: [f32; 3]) {
     unsafe {
         if made.is_none() {
-            let [r, g, b] = BACKGROUND;
             let vertex = "#version 130\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }";
-            let fragment = format!("#version 130\nvoid main() {{ gl_FragColor = vec4({r:.3}, {g:.3}, {b:.3}, 1.0); }}");
-            let link = || -> Result<(glow::Program, glow::VertexArray), String> {
+            let fragment = "#version 130\nuniform vec3 c;\nvoid main() { gl_FragColor = vec4(c, 1.0); }";
+            let link = || -> Result<_, String> {
                 let p = gl.create_program()?;
-                for (kind, source) in [(glow::VERTEX_SHADER, vertex), (glow::FRAGMENT_SHADER, fragment.as_str())] {
+                for (kind, source) in [(glow::VERTEX_SHADER, vertex), (glow::FRAGMENT_SHADER, fragment)] {
                     let s = gl.create_shader(kind)?;
                     gl.shader_source(s, source);
                     gl.compile_shader(s);
@@ -38,14 +37,14 @@ unsafe fn fill_background(gl: &glow::Context, made: &mut Backdrop, v: [i32; 4]) 
                 if !gl.get_program_link_status(p) {
                     return Err(gl.get_program_info_log(p));
                 }
-                Ok((p, gl.create_vertex_array()?))
+                Ok((p, gl.create_vertex_array()?, gl.get_uniform_location(p, "c")))
             };
             match link() {
                 Ok(x) => *made = Some(x),
                 Err(e) => return super::log_line(&format!("3-D background: {e}")),
             }
         }
-        let Some((program, vao)) = *made else { return };
+        let Some((program, vao, place)) = made.as_ref() else { return };
         let depth = gl.is_enabled(glow::DEPTH_TEST);
         let cull = gl.is_enabled(glow::CULL_FACE);
         gl.disable(glow::DEPTH_TEST);
@@ -56,8 +55,9 @@ unsafe fn fill_background(gl: &glow::Context, made: &mut Backdrop, v: [i32; 4]) 
         gl.enable(glow::BLEND);
         gl.blend_equation(glow::FUNC_ADD);
         gl.blend_func(glow::ONE_MINUS_DST_ALPHA, glow::ONE);
-        gl.use_program(Some(program));
-        gl.bind_vertex_array(Some(vao));
+        gl.use_program(Some(*program));
+        gl.uniform_3_f32(place.as_ref(), color[0], color[1], color[2]);
+        gl.bind_vertex_array(Some(*vao));
         gl.draw_arrays(glow::TRIANGLES, 0, 3);
         gl.bind_vertex_array(None);
         gl.use_program(None);
@@ -68,6 +68,39 @@ unsafe fn fill_background(gl: &glow::Context, made: &mut Backdrop, v: [i32; 4]) 
         if cull {
             gl.enable(glow::CULL_FACE);
         }
+    }
+}
+
+/// MuJoCo's free camera as a formula, to draw over its picture.
+#[derive(Clone, Copy)]
+pub struct Projection {
+    pos: [f64; 3],
+    pub forward: [f64; 3],
+    pub right: [f64; 3],
+    pub up: [f64; 3],
+    /// tan of half the vertical field of view
+    half: f64,
+    pub distance: f64,
+    rect: egui::Rect,
+}
+
+impl Projection {
+    /// Where the world's point `p` is on the screen (None: behind the camera).
+    pub fn at(&self, p: [f64; 3]) -> Option<egui::Pos2> {
+        let d: [f64; 3] = std::array::from_fn(|k| p[k] - self.pos[k]);
+        let dot = |a: &[f64; 3]| (0..3).map(|k| a[k] * d[k]).sum::<f64>();
+        let z = dot(&self.forward);
+        if z < 1e-3 * self.distance {
+            return None;
+        }
+        let k = self.rect.height() as f64 / 2.0 / (z * self.half);
+        let c = self.rect.center();
+        Some(egui::pos2(c.x + (dot(&self.right) * k) as f32, c.y - (dot(&self.up) * k) as f32))
+    }
+
+    /// The height of the picture in the world, where the camera looks [m].
+    pub fn height(&self) -> f64 {
+        2.0 * self.distance * self.half
     }
 }
 
@@ -89,13 +122,19 @@ pub struct View3D {
     follow: bool,
     /// (qpos index, body) of every slide joint and free-joint position: what can travel far
     slides: Vec<(usize, i32)>,
+    /// where the picture was drawn in the last frame
+    rect: egui::Rect,
+    /// a double click asks for the starting view (a view of one part has its own, see `take_reset`)
+    reset: bool,
+    /// the replay was moved to the time now in this frame already (see `advance_now`)
+    advanced: bool,
 }
 
 impl View3D {
     pub fn new(id: &'static str) -> Self {
         View3D { id, scene: None, backdrop: Default::default(), name: String::new(), traj_t: vec![], traj_q: vec![], nq: 0, idx: 0,
                  playing: false, play_wall: Instant::now(), play_sim: 0.0, speed: 1.0, looping: true,
-                 follow: false, slides: vec![] }
+                 follow: false, slides: vec![], rect: egui::Rect::NOTHING, reset: false, advanced: false }
     }
 
     pub fn set_plant(&mut self, plant: &Plant) {
@@ -234,6 +273,57 @@ impl View3D {
         s.cam.distance = s.cam.distance.max(d);
     }
 
+    /// Draw one part alone on the plain background of the block diagram (None: the whole model).
+    pub fn set_only(&mut self, part: Option<crate::mj::OnlyPart>) {
+        if let Some(s) = &self.scene {
+            s.lock().unwrap().only = part;
+        }
+    }
+
+    /// Look at `p` from `distance`, `azimuth` and `elevation` [deg] (None: as it is).
+    pub fn look_at(&mut self, p: [f64; 3], from: Option<(f64, f64, f64)>) {
+        let Some(s) = &self.scene else { return };
+        let mut s = s.lock().unwrap();
+        s.cam.r#type = crate::ffi::mjtCamera_::mjCAMERA_FREE;
+        s.cam.lookat = p;
+        if let Some((d, az, el)) = from {
+            (s.cam.distance, s.cam.azimuth, s.cam.elevation) = (d, az, el);
+        }
+    }
+
+    /// The point the camera looks at.
+    pub fn target(&self) -> Option<[f64; 3]> {
+        self.scene.as_ref().map(|s| s.lock().unwrap().cam.lookat)
+    }
+
+    /// Was the picture double-clicked since the last call?
+    pub fn take_reset(&mut self) -> bool {
+        std::mem::take(&mut self.reset)
+    }
+
+    /// The index of the moment shown in the trajectory.
+    pub fn index(&self) -> usize {
+        self.idx
+    }
+
+    /// Where the picture is on the screen.
+    pub fn rect(&self) -> egui::Rect {
+        self.rect
+    }
+
+    /// The camera as it draws the picture: points of the world → points of the screen.
+    pub fn projection(&self) -> Option<Projection> {
+        let s = self.scene.as_ref()?.lock().unwrap();
+        let (az, el) = (s.cam.azimuth.to_radians(), s.cam.elevation.to_radians());
+        let forward = [el.cos() * az.cos(), el.cos() * az.sin(), el.sin()];
+        let right = [az.sin(), -az.cos(), 0.0];
+        let up = [right[1] * forward[2] - right[2] * forward[1], right[2] * forward[0] - right[0] * forward[2],
+                  right[0] * forward[1] - right[1] * forward[0]];
+        let half = (s.model().raw().vis.global.fovy as f64 / 2.0).to_radians().tan();
+        Some(Projection { pos: std::array::from_fn(|k| s.cam.lookat[k] - s.cam.distance * forward[k]), forward, right, up, half,
+                          distance: s.cam.distance, rect: self.rect })
+    }
+
     /// The body that travels furthest in the trajectory, if it leaves the 3-D view: more than 0.8 of the
     /// camera's distance (the picture is about 1.3 of it wide), or 2.5 m.
     fn far_body(&self) -> Option<i32> {
@@ -271,6 +361,13 @@ impl View3D {
         }
     }
 
+    /// How far into the run the picture is [s] (its propellers turn with it).
+    pub fn show_time(&mut self, t: f64) {
+        if let Some(s) = &self.scene {
+            s.lock().unwrap().time = t;
+        }
+    }
+
     fn show_index(&mut self, i: usize) {
         if self.traj_t.is_empty() {
             return;
@@ -283,6 +380,7 @@ impl View3D {
         }
         let q = self.traj_q[i * self.nq..(i + 1) * self.nq].to_vec();
         self.show_qpos(&q);
+        self.show_time(self.traj_t[i] - self.traj_t[0]);
     }
 
     pub fn play(&mut self) {
@@ -353,15 +451,26 @@ impl View3D {
         true
     }
 
+    /// [`advance`](Self::advance) before the view is drawn, so what a page writes beside it is for the
+    /// moment it shows.
+    pub fn advance_now(&mut self) {
+        self.advance();
+        self.advanced = true;
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, height: f32, playback: bool) {
         // advance playback
-        if self.advance() {
+        if !std::mem::take(&mut self.advanced) {
+            self.advance();
+        }
+        if self.playing {
             ui.ctx().request_repaint();
         }
 
         let bar_h = if playback { 26.0 } else { 0.0 };
         let size = vec2(ui.available_width(), (height - bar_h).max(120.0));
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        self.rect = rect;
         if let Some(s) = self.scene.clone() {
             {
                 let mut s = s.lock().unwrap();
@@ -389,8 +498,10 @@ impl View3D {
             }
             if resp.double_clicked() {
                 self.reset_camera();
+                self.reset = true;
             }
             let sc = s.clone();
+            let canvas = super::theme::pal().canvas;
             let backdrop = self.backdrop.clone();
             let cb = egui_glow::CallbackFn::new(move |info, painter| {
                 let gl = painter.gl();
@@ -412,9 +523,10 @@ impl View3D {
                 let vp = info.viewport_in_pixels();
                 if let Ok(mut s) = sc.lock() {
                     unsafe { s.paint((vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px)) };
-                    if !s.model().has_skybox() {
+                    if s.only.is_some() || !s.model().has_skybox() {
+                        let color = if s.only.is_some() { [canvas.r(), canvas.g(), canvas.b()].map(|c| c as f32 / 255.0) } else { BACKGROUND };
                         if let Ok(mut b) = backdrop.lock() {
-                            unsafe { fill_background(gl, &mut b, [vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px]) };
+                            unsafe { fill_background(gl, &mut b, [vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px], color) };
                         }
                     }
                 }

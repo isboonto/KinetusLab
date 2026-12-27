@@ -617,7 +617,7 @@ impl Plant {
 
     /// [`run_ex`](Self::run_ex) that also stops when `ended(positions before the step, data after
     /// it)` says so (it then returns None, as a run that went to its end does).
-    fn run_until<F, G, E>(&self, x0: &[f64], n: usize, mut set_ctrl: F, mut record: G, mut ended: E) -> Option<(f64, bool)>
+    pub(crate) fn run_until<F, G, E>(&self, x0: &[f64], n: usize, mut set_ctrl: F, mut record: G, mut ended: E) -> Option<(f64, bool)>
     where
         F: FnMut(usize, f64, &mut [f64]),
         G: FnMut(usize, f64, &mut Data),

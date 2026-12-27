@@ -2131,7 +2131,7 @@ pub fn take_run_key(ui: &Ui) -> bool {
 pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     ("Analysis window", &[
         ("F5", "Run the page shown (▶ Run, ∂ Linearise or ▶ Run in Julia)"),
-        ("Ctrl+1 … Ctrl+4", "Response, Frequency response, Linearisation, Control (Julia)"),
+        ("Ctrl+1 … Ctrl+5", "Response, Frequency response, Linearisation, Control (Julia), Mechanics"),
         ("Ctrl+O", "Open a model (MJCF XML)"),
         ("Ctrl + / Ctrl − / Ctrl 0", "Zoom in, zoom out, actual size (View ▸ Zoom)"),
     ]),
