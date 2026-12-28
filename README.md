@@ -261,6 +261,16 @@ L(s) = C(s)G(s) with `marginplot(L)`, `nyquistplot(L)` and `rlocusplot(L)` (Cont
 - **Plant only**: the mechanism alone, from one actuator to one measured output. A built-in system or a saved model is
   always this; the other half of the switch is then grey and says why.
 
+**From the diagram.** In KinetusLab, **📈 Analyse ▾** beside ■ Stop (also a menu) opens the Analysis window on the page
+for the question: *Step response*, *Bode plot*, *Linear model*, or *Forces and equations*. Its first line says what is
+analysed now, for example `Ref → Cart.x, whole diagram`. Right-click a source block ▸ *Use as analysis input*;
+right-click a signal's connection or a block ▸ *Use as analysis output* (a block with several outputs lists them, a
+Scope gives all its signals except references). Any signal will do, also inside a subsystem and without a Scope: the
+analysis measures it on its own copy, and the diagram does not change (`lab_linearize` in Julia reads the saved
+model, so there the signal still needs a Scope; the Julia commands say so). With *Plant only* chosen, a measurement of
+the plant becomes the plant's output; any other signal switches to *Whole diagram*. These choices are not saved with
+the model.
+
 The choice is kept by name while the diagram is edited, and a signal that both sides have (a sensor that is also on a
 Scope) stays chosen when you switch. *Mechanics* always leaves the controller out, and *Control (Julia)* always runs
 your Julia controller on the plant alone: on these two pages the strip says so instead of offering a choice.
@@ -1230,8 +1240,8 @@ Ctrl+G groups, Ctrl+M masks.
 **KinetusLab menu bar.** As in Simulink, the Builder window has *File* (New, Examples and labs, Open…, Open in new window…, New model in new window, Save…, Add
 to system list, Show in Analysis, the MJCF in the Model Editor), *Edit* (Undo, Redo, Cut, Copy, Paste, Duplicate,
 Delete, Select all, Flip), *View* (Fit to view, Arrange, Scopes, Keyboard shortcuts), *Diagram* (Create subsystem,
-Ungroup, Create/Edit mask, Look under mask, Block parameters…, Model settings…) and *Simulation* (Run, Stop, stop time
-and solver), each with its shortcut; commands that need a selection are greyed without one.
+Ungroup, Create/Edit mask, Look under mask, Block parameters…, Model settings…), *Simulation* (Run, Stop, stop time
+and solver) and *Analyse* (the pages of the Analysis window), each with its shortcut; commands that need a selection are greyed without one.
 
 3-D view: left-drag rotates, right-drag pans, the wheel zooms, double-click resets the camera.
 
@@ -1479,7 +1489,9 @@ reference; `MUJOCO_LAB_BLOCK_HELP_LIST=1` adds the list), `MUJOCO_LAB_LIB_ONLY=<
 `MUJOCO_LAB_EDITOR_XML=<file>` loads an MJCF file into the Model Editor, `MUJOCO_LAB_SCAPE_SELECT=<block>` selects
 a block (its dialog opens; with `MUJOCO_LAB_SCAPE_LQR="q1 … qn; R"` a State Feedback block's LQR panel opens and
 designs, with `MUJOCO_LAB_SCAPE_MPC=1` an MPC block takes its model from linearisation),
-`MUJOCO_LAB_SCAPE_MASK_UI=dialog:<block>` (or `editor:<block>`, `under:<block>`) opens a masked subsystem's
+`MUJOCO_LAB_SCAPE_MENU="<block>|<item>"` (or `wire:<block>.<port>|<item>`, `background|<item>`) chooses that item of the
+right-click menu, and shows the menu when the item is empty, `MUJOCO_LAB_BUILDER_MENU=<menu>` keeps a menu open
+(`Analyse`, `📈 Analyse ▾`), `MUJOCO_LAB_SCAPE_MASK_UI=dialog:<block>` (or `editor:<block>`, `under:<block>`) opens a masked subsystem's
 parameter dialog, its Mask Editor or looks under its mask; add `MUJOCO_LAB_SYSTEM=builder` to make
 the Analysis window follow it. `MUJOCO_LAB_THEME=light|dark|contrast|sepia|midnight|colourblind` picks a theme and
 `MUJOCO_LAB_SIZE=1100x700` the initial window size. Use `MUJOCO_LAB_MODELS=<temp folder>` in tests so they do not touch your models and settings (the settings

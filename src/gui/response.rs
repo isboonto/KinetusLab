@@ -66,6 +66,9 @@ struct Res {
     t: Vec<f64>,
     /// (name shown, unit, samples) of every Scope signal
     traces: Vec<(String, String, Vec<f64>)>,
+    /// each signal's value just before the step (one that depends on the input directly, as an error or a
+    /// controller's output, jumps with the step)
+    before: Vec<f64>,
     unstable_at: Option<f64>,
     /// the run ended early, and why: (t, "Cart: it reached the end of its track (±0.59 m)")
     stopped: Option<(f64, String)>,
@@ -187,9 +190,9 @@ impl DiagramResponse {
 
     /// Keep up with the KinetusLab diagram and with the inputs and outputs chosen.
     pub fn follow(&mut self, pick: &Pick) {
-        let new = pick.seen != self.seen;
+        let new = pick.version != self.seen;
         if new {
-            self.seen = pick.seen;
+            self.seen = pick.version;
             // the measured points (and a sweep still running) belong to the diagram before
             if let Some(j) = self.bode.job.take() {
                 j.cancel.store(true, Ordering::Relaxed);
@@ -401,7 +404,19 @@ impl DiagramResponse {
                                         traces.push((shown, unit.clone(), v.clone()));
                                     }
                                 }
-                                (Res { input: i.name.clone(), amp: i.amp, t0: i.t0, v0, t: out.t.clone(), traces, unstable_at: out.unstable_at, stopped: out.stopped_at.zip(out.stopped_by.clone()),
+                                // a step at t = 0 has no sample before it: the same start without the step
+                                let k0 = out.t.iter().position(|&t| t >= i.t0 - 1e-12).unwrap_or(0);
+                                let rest = if k0 > 0 { None } else {
+                                    let mut d = s.flat.with_test_step(i.id, 0.0, 0.0);
+                                    d.stop_time = 3.0 * d.timestep;
+                                    d.simulate_with(name, c2, &AtomicU32::new(0)).ok()
+                                };
+                                let before = traces.iter().map(|(n, _, y)| {
+                                    let flat = s.outputs.iter().find(|o| o.0 == *n).map_or(n, |o| &o.1);
+                                    rest.as_ref().and_then(|r| r.scopes.iter().flat_map(|sc| &sc.traces).find(|t| t.0 == *flat)).and_then(|t| t.2.first())
+                                        .or(y.get(k0.saturating_sub(1))).copied().unwrap_or(0.0)
+                                }).collect();
+                                (Res { before, input: i.name.clone(), amp: i.amp, t0: i.t0, v0, t: out.t.clone(), traces, unstable_at: out.unstable_at, stopped: out.stopped_at.zip(out.stopped_by.clone()),
                                        qpos: out.qpos.clone(), limited },
                                  out.xml)
                             });
@@ -488,21 +503,21 @@ impl DiagramResponse {
         let mut returns = vec![];
         for r in &self.res {
             for o in &self.outputs {
-                let Some((_, unit, y)) = r.traces.iter().find(|t| t.0 == *o) else { continue };
+                let Some(((_, unit, y), &y0)) = r.traces.iter().zip(&r.before).find(|t| t.0.0 == *o) else { continue };
                 let n = y.len().min(r.t.len());
                 if n < 3 {
                     continue;
                 }
                 let i0 = r.t[..n].iter().position(|&x| x >= r.t0 - 1e-12).unwrap_or(0);
-                let m = core::step_metrics(&r.t[..n], &y[..n], Some(y[i0]), None, r.t0);
+                let m = core::step_metrics(&r.t[..n], &y[..n], Some(y0), None, r.t0);
                 let pair = if many { format!("{} → {o}", r.input) } else { o.clone() };
                 let u = if unit.is_empty() { String::new() } else { format!(" {unit}") };
                 // a response that comes back to its start (a coupling, a disturbance rejected): the
                 // step numbers mean nothing; its largest deviation does
-                let (ip, dev) = (i0..n).map(|i| (i, y[i] - y[i0])).fold((i0, 0.0f64), |b, (i, d)| if d.abs() > b.1.abs() { (i, d) } else { b });
-                if (y[n - 1] - y[i0]).abs() < 0.1 * dev.abs() || dev.abs() < 1e-12 {
+                let (ip, dev) = (i0..n).map(|i| (i, y[i] - y0)).fold((i0, 0.0f64), |b, (i, d)| if d.abs() > b.1.abs() { (i, d) } else { b });
+                if (y[n - 1] - y0).abs() < 0.1 * dev.abs() || dev.abs() < 1e-12 {
                     returns.push(format!("{pair}: {}{u} at t = {} s", fmt(dev), fmt(r.t[ip])));
-                    rows.push(vec![Cell::from(pair), Cell::from(format!("{}{u}", fmt(y[i0]))), Cell::from(format!("{}{u}", fmt(y[n - 1]))),
+                    rows.push(vec![Cell::from(pair), Cell::from(format!("{}{u}", fmt(y0))), Cell::from(format!("{}{u}", fmt(y[n - 1]))),
                                    Cell::from("returns".to_string()), Cell::from("—".to_string()), Cell::from("—".to_string())]);
                     continue;
                 }
@@ -731,6 +746,11 @@ impl DiagramResponse {
         j += &format!("steps = [{}]   # (input, controller file, step time)\n",
                       self.res.iter().zip(&ctrls).map(|(r, f)| format!("({}, {}, {:?})", jstr(&r.input), jstr(f), r.t0)).collect::<Vec<_>>().join(", "));
         j += &format!("names = [{}]   # the Scope signals\n", self.outputs.iter().map(|o| jstr(&flat(o))).collect::<Vec<_>>().join(", "));
+        // (a signal that depends on the input directly jumps with the step)
+        let start = |r: &Res| self.outputs.iter().map(|o| r.traces.iter().zip(&r.before).find(|t| t.0.0 == *o).map_or("NaN".into(), |t| format!("{:?}", t.1)))
+            .collect::<Vec<_>>().join(", ");
+        j += &format!("before = [{}]   # their values just before the step, for each input\n",
+                      self.res.iter().map(|r| format!("[{}]", start(r))).collect::<Vec<_>>().join(", "));
         j += "\n# one run per input: the controller runs every physics step, as in KinetusLab\n";
         j += "makes = [include(joinpath(dir, f)) for (_, f, _) in steps]   # (loaded here, before the functions that call them)\n";
         j += "function run(make)\n";
@@ -740,12 +760,12 @@ impl DiagramResponse {
         j += "    S = permutedims(reduce(hcat, rec))\n";
         j += "    (t = r.t[1:length(rec)], sig = n -> S[:, findfirst(==(n), ctrl.probe_names)])\n";
         j += "end\n\n";
-        j += "# the page's step numbers (as MATLAB's stepinfo: from the value at the step to the last sample)\n";
-        j += "function stepnumbers(t, y, t0)\n";
+        j += "# the page's step numbers (as MATLAB's stepinfo: from y0, the value just before the step, to the last sample)\n";
+        j += "function stepnumbers(t, y, t0, y0)\n";
         j += "    k = findfirst(>=(t0 - 1e-12), t); ts, ys = t[k:end] .- t0, y[k:end]\n";
-        j += "    d = ys .- ys[1]; kd = argmax(abs.(d))   # comes back to its start (a coupling)? then its largest deviation\n";
-        j += "    abs(ys[end] - ys[1]) < 0.1 * abs(d[kd]) && return (returns = true, deviation = d[kd], at = ts[kd] + t0)\n";
-        j += "    y0, yf = ys[1], ys[end]; yn = (ys .- y0) ./ (yf - y0)\n";
+        j += "    d = ys .- y0; kd = argmax(abs.(d))   # comes back to its start (a coupling)? then its largest deviation\n";
+        j += "    abs(ys[end] - y0) < 0.1 * abs(d[kd]) && return (returns = true, deviation = d[kd], at = ts[kd] + t0)\n";
+        j += "    yf = ys[end]; yn = (ys .- y0) ./ (yf - y0)\n";
         j += "    i10, i90 = findfirst(>=(0.1), yn), findfirst(>=(0.9), yn)\n";
         j += "    out = findlast(v -> abs(v - 1) > 0.02, yn)\n";
         j += "    k90 = findfirst(>=(0.9 * ts[end]), ts)   # still moving over the last 10 % of the run?\n";
@@ -754,8 +774,8 @@ impl DiagramResponse {
         j += "     settling = out === nothing ? 0.0 : out < length(ts) ? ts[out + 1] : NaN)\n";
         j += "end\n";
         j += "R = [run(make) for make in makes]\n";
-        j += "for ((inp, _, t0), r) in zip(steps, R), n in names\n";
-        j += "    println(inp, \" → \", n, \": \", stepnumbers(r.t, r.sig(n), t0))\n";
+        j += "for ((inp, _, t0), r, b) in zip(steps, R, before), (n, y0) in zip(names, b)\n";
+        j += "    println(inp, \" → \", n, \": \", stepnumbers(r.t, r.sig(n), t0, y0))\n";
         j += "end\n";
         j += "\nusing GLMakie\nset_theme!(theme_latexfonts())\nfig = Figure()\n";
         j += "for (c, ((inp, _, t0), r)) in enumerate(zip(steps, R)), (i, n) in enumerate(names)   # rows: outputs, columns: inputs\n";
@@ -1668,6 +1688,35 @@ mod tests {
         assert!(c[0].1.len() == 3 && c[1].0.starts_with("gain_dB_measured"));
         let (w, g, p) = at(&c);
         assert!((w - 5.0).abs() < 1e-9 && (g - want(w).0).abs() < 0.05 && (p - want(w).1).abs() < 1.0, "{w}: {g} dB, {p} deg");
+    }
+
+    /// A signal that depends on the input directly jumps with the step: the value before the step is the one
+    /// before the jump, also for a step at t = 0. (0.4s + 1)/(0.2s + 1) from 0: y jumps to 2 and goes to 1.
+    #[test]
+    fn the_value_before_a_step_that_jumps() {
+        let mut d = model(1);
+        let g = d.by_name("Lag0").unwrap().id;
+        d.block_mut(g).unwrap().kind = BKind::TransferFcn { num: vec![0.4, 1.0], den: vec![0.2, 1.0] };
+        d.stop_time = 3.0;
+        let (mut reg, mut m, mut pick) = (Registry::new(std::env::temp_dir()), SharedModel::new(), Pick::default());
+        let mut r = DiagramResponse::new();
+        show(&mut r, &mut pick, &mut reg, &mut m, &d);
+        for t0 in [0.0, 0.5] {
+            r.ins[0].amp = 1.0;
+            r.ins[0].t0 = t0;
+            r.start();
+            r.res = r.job.take().unwrap().rx.recv().unwrap().into_iter().map(|x| x.unwrap().0).collect();
+            let k = r.res[0].traces.iter().position(|t| t.0 == r.outputs[0]).unwrap();
+            let y = &r.res[0].traces[k].2;
+            let i0 = r.res[0].t.iter().position(|&t| t >= t0 - 1e-12).unwrap();
+            assert!((y[i0] - 2.0).abs() < 0.02, "it jumps at once: {}", y[i0]);
+            assert!(r.res[0].before[k].abs() < 1e-12, "t0 = {t0}: {}", r.res[0].before[k]);
+            let me = core::step_metrics(&r.res[0].t, y, Some(r.res[0].before[k]), None, t0);
+            assert!((me.overshoot_pct.unwrap() - 100.0).abs() < 2.0 && me.rise_time == Some(0.0));
+            // 2 % of the change: e^(-t/0.2) = 0.02
+            assert!((me.settling_time.unwrap() - 0.2 * 50f64.ln()).abs() < 0.01, "{:?}", me.settling_time);
+            assert!(!r.summary_items().is_empty());
+        }
     }
 
     /// Gains only: no states, a flat response (A2).

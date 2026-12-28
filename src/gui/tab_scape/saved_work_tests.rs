@@ -960,3 +960,60 @@ fn a_toolbox_is_saved_to_where_it_is() {
     r.t.save_block_now(&s).unwrap();
     assert!(r.t.tools.user.join("Other/blocks/Second.kinetus").is_file());
 }
+
+/// 📈 Analyse ▾ opens the Analysis window on the page chosen, for this diagram; the canvas menu's *Use as
+/// analysis input / output* choose the signals, without a change of the model.
+#[test]
+fn analyse_from_the_diagram() {
+    let mut r = Rig::new();
+    let mut d = logged(1.0, "Scope", 0.1);
+    let src = d.by_name("Src").unwrap().id;
+    let g = d.add_named("G", BKind::Gain { k: 3.0 }, [200.0, 200.0]);
+    d.wires.push(scape::Wire::new(PortRef::new(src, "y"), PortRef::new(g, "u")));
+    r.t.load(d);
+    r.n(3);
+    // the button: a menu with a line per analysis
+    let run = r.texts.iter().find(|t| t.1 == "▶ Run").map(|t| t.0.center()).unwrap(); // the first one: the toolbar's
+    let b = r.find("📈 Analyse ▾", run.x).expect("the button is beside ▶ Run");
+    assert!((b.y - run.y).abs() < 15.0, "on the same row at 1366 px: {b:?} {run:?}");
+    r.click(b);
+    for (_, text, _) in ANALYSES {
+        assert!(r.find(text, 0.0).is_some(), "{text}");
+    }
+    r.s.app_req.clear();
+    let p = r.find("〰 Bode plot", 0.0).unwrap();
+    r.click(p);
+    assert_eq!(r.s.app_req, ["freq"]);
+    assert!(r.s.follow_builder, "the window analyses this diagram");
+    // the window follows
+    (r.s.model.sel, r.s.analysis_empty) = (SysSel::Builder, false);
+    let before = r.t.diagram.clone();
+    // a source is an input, not an output; a gain the other way round
+    r.t.hook_menu("Src|Use as analysis input").unwrap();
+    assert!(r.t.hook_menu("Src|Use as analysis output").is_err());
+    r.n(1);
+    assert!(r.s.pick.ins == ["Src"] && r.s.status.contains("Src → "), "{}", r.s.status);
+    assert!(r.t.hook_menu("G|Use as analysis input").is_err());
+    r.t.hook_menu("G|Use as analysis output").unwrap();
+    r.n(1);
+    assert!(r.s.pick.outs == ["G"] && r.s.status.contains("Src → G, whole diagram"), "{}", r.s.status);
+    r.t.hook_menu("wire:Src.y|Use as analysis input").unwrap();
+    // a Scope: its signals (here only the reference)
+    r.t.hook_menu("Scope|Use as analysis output").unwrap();
+    r.n(1);
+    assert_eq!(r.s.pick.outs, ["Src"]);
+    assert_eq!(r.t.diagram, before, "the model is as it was");
+    // the menu says it
+    let b = r.find("📈 Analyse ▾", run.x).unwrap();
+    r.click(b);
+    assert!(r.find("Src → Src, whole diagram", 0.0).is_some());
+    // a read-only example is analysed the same way; a joint lists its signals
+    let mut t = ScapeTab::new();
+    t.load_lab(6);
+    t.rebuild();
+    let joint = t.diagram.blocks.iter().find(|b| b.kind.ports().iter().filter(|p| p.kind == PortKind::Out).count() > 1).unwrap().clone();
+    t.sel = Some(Sel::Block(joint.id));
+    let n = joint.kind.ports().iter().filter(|p| p.kind == PortKind::Out).count();
+    let items = t.menu_items().1;
+    assert_eq!(items.iter().filter(|i| matches!(i.act, MenuAct::AnalysisOut(_)) && i.enabled).count(), n);
+}

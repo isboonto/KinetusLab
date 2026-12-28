@@ -510,6 +510,8 @@ pub struct DiagramLinear {
     ins: Vec<(u32, String, bool)>,
     /// (name shown, name in the flat diagram, unit, ticked)
     outs: Vec<(String, String, String, bool)>,
+    /// the outputs on no Scope (chosen on the canvas)
+    unscoped: Vec<String>,
     lins: Vec<(String, Result<crate::scape::LoopLinear, String>)>,
     /// where the diagram settles with the sources held (WP55): the operating point
     settle: Option<crate::scape::Settle>,
@@ -528,15 +530,15 @@ pub struct DiagramLinear {
 
 impl DiagramLinear {
     pub fn new() -> Self {
-        DiagramLinear { seen: u64::MAX, name: String::new(), flat: None, ins: vec![], outs: vec![], lins: vec![], settle: None, search: None,
+        DiagramLinear { seen: u64::MAX, name: String::new(), flat: None, ins: vec![], outs: vec![], unscoped: vec![], lins: vec![], settle: None, search: None,
                         lti: None, names: LtiNames::default(), view: LtiView::new(), summary: vec![], items: vec![], julia: String::new(),
                         julia_file: None, dirty: true, view_gen: u64::MAX }
     }
 
     /// Keep up with the KinetusLab diagram and with the inputs and outputs chosen.
     pub fn follow(&mut self, pick: &Pick) {
-        if pick.seen != self.seen {
-            self.seen = pick.seen;
+        if pick.version != self.seen {
+            self.seen = pick.version;
             self.flat = None;
             self.lins.clear();
             self.settle = None;
@@ -545,6 +547,7 @@ impl DiagramLinear {
             if let Some(d) = &pick.diagram {
                 self.ins = d.inputs.iter().map(|(id, n)| (*id, n.clone(), false)).collect();
                 self.outs = d.outputs.iter().map(|o| (o.0.clone(), o.1.clone(), o.2.clone(), false)).collect();
+                self.unscoped = d.unscoped.clone();
                 self.name = d.name.clone();
                 self.flat = Some(d.flat.clone());
             }
@@ -687,7 +690,10 @@ impl DiagramLinear {
         let q = |v: Vec<&String>| format!("[{}]", v.iter().map(|s| format!("{s:?}")).collect::<Vec<_>>().join(", "));
         let ins = q(self.ins.iter().filter(|i| i.2).map(|i| &i.1).collect());
         let outs = q(self.outs.iter().filter(|o| o.3).map(|o| &o.0).collect());
-        self.julia = format!("# Computed again by KinetusLab.jl from the saved model (KinetusLab ▸ Add to system list), also after a change:\n\
+        // lab_linearize reads the saved model, and knows its Scope signals only
+        let off: Vec<&str> = self.outs.iter().filter(|o| o.3 && self.unscoped.contains(&o.0)).map(|o| o.0.as_str()).collect();
+        let note = if off.is_empty() { String::new() } else { format!("#   (first connect {} to a Scope: lab_linearize knows the Scope signals)\n", off.join(", ")) };
+        self.julia = format!("# Computed again by KinetusLab.jl from the saved model (KinetusLab ▸ Add to system list), also after a change:\n{note}\
                               #   using KinetusLab, ControlSystemsBase\n\
                               #   lin = lab_linearize({:?}; inputs = {ins}, outputs = {outs})\n\
                               #   sys = ss(lin)     # the same A, B, C, D as below\n\n{}", self.name, self.julia);

@@ -1927,6 +1927,33 @@ impl Diagram {
         Some(d)
     }
 
+    /// A copy with a hidden Scope on each of these signals (the path of the diagram the output is in, the
+    /// output), so an analysis of the copy reports them; the copy is only analysed, never shown.
+    pub fn with_probes(&self, signals: &[(Vec<u32>, PortRef)]) -> Diagram {
+        let mut d = self.clone();
+        for (k, (path, r)) in signals.iter().enumerate() {
+            let Some(at) = d.at_path_mut(path) else { continue };
+            let s = at.add_named(&format!("klprobe{k}"), BKind::Scope { n: 1 }, [0.0, 0.0]);
+            at.wires.push(Wire::new(r.clone(), PortRef::new(s, "in1")));
+        }
+        d
+    }
+
+    /// The analyses' names of the output `r` in the diagram at `path`: (its name on the canvas, whether it is on
+    /// a Scope of the model). None when nothing drives it (a subsystem's port without a wire inside).
+    pub fn analysis_signal(&self, path: &[u32], r: &PortRef) -> Option<(String, bool)> {
+        let mut full = path.to_vec();
+        full.push(self.at_path(path)?.next_id);
+        let d = self.with_probes(&[(path.to_vec(), r.clone())]);
+        let (flat, names) = d.flat_names();
+        let id = *d.flatten().1.iter().find(|(_, p)| **p == full)?.0;
+        let src = flat.source_of(&PortRef::new(id, "in1"))?;
+        let n = flat.signal_name(src);
+        let on_scope = flat.wires.iter().any(|w| w.a == *src && w.b.block != id
+            && flat.block(w.b.block).is_some_and(|b| b.kind.btype() == BType::Scope));
+        Some((names.get(&n).cloned().unwrap_or(n), on_scope))
+    }
+
     pub fn at_path_mut(&mut self, path: &[u32]) -> Option<&mut Diagram> {
         let mut d = self;
         for id in path {
@@ -7273,6 +7300,15 @@ impl Diagram {
     /// test-step runs work on it.
     pub fn flat(&self) -> Diagram {
         if self.needs_flatten() { self.flatten().0 } else { self.clone() }
+    }
+
+    /// The name the analyses give the source block `id` of the diagram at `path` (None: not a source).
+    pub fn analysis_input(&self, path: &[u32], id: u32) -> Option<String> {
+        let (flat, origin) = self.flatten();
+        let mut full = path.to_vec();
+        full.push(id);
+        let k = *origin.iter().find(|(_, p)| **p == full)?.0;
+        flat.test_inputs().into_iter().find(|i| i.0 == k).map(|i| i.1)
     }
 
     /// WP2 (2026-12-14): the inputs the Analysis window's Response page can step: the source blocks

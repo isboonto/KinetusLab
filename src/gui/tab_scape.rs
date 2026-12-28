@@ -384,6 +384,10 @@ pub struct ScapeTab {
     /// where the canvas menu shows (right-click: the pointer; Shift+F10: the selection's centre),
     /// and that point in diagram coordinates (the menu's 📋 Paste puts the blocks there, F261)
     menu_pos: Option<(Pos2, Vec2)>,
+    /// the canvas menu stays open (hook MUJOCO_LAB_SCAPE_MENU without an item)
+    menu_show: bool,
+    /// chosen in the canvas menu for the Analysis window
+    analysis_ask: Option<AnalysisAsk>,
     /// scroll the side panel to the selection's parameters or the model settings (menu, F261)
     scroll_props: bool,
     /// Scopes: keep earlier runs to compare (at most 8)
@@ -514,16 +518,41 @@ pub enum MenuAct {
     Help,
     /// keep the selected subsystem in a toolbox
     ToLibrary,
+    /// the selected source block is the Analysis window's input
+    AnalysisIn,
+    /// the k-th signal of [`ScapeTab::analysis_signals`] is its output
+    AnalysisOut(usize),
 }
+
+/// The canvas menu's *Use as analysis input / output*: done by the frame, which has the window's choice.
+#[derive(Clone, PartialEq, Debug)]
+enum AnalysisAsk {
+    /// (path of the diagram, the source block)
+    Input(Vec<u32>, u32),
+    /// (path of the diagram, the block outputs)
+    Outputs(Vec<u32>, Vec<PortRef>),
+}
+
+/// The entries of 📈 Analyse ▾: the Analysis page, the text, what it shows.
+const ANALYSES: [(&str, &str, &str); 4] = [
+    ("time", "⏱ Step response", "Overshoot, rise and settling time from the input to the output (the page Response)"),
+    ("freq", "〰 Bode plot", "Gain and phase over the frequency (the page Frequency response)"),
+    ("linear", "∂ Linear model", "Poles, G(s) and the matrices A, B, C, D (the page Linearisation)"),
+    ("mechanics", "⚖ Forces and equations", "Free-body diagrams and the equations of motion of the mechanism, without the controller (the page Mechanics)"),
+];
 
 /// A menu of the Builder's menu bar. The test hook MUJOCO_LAB_BUILDER_MENU=<its name> keeps it open
 /// (screenshots).
 fn bar_menu(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
     let r = ui.menu_button(name, add);
+    keep_open(name, &r.response);
+}
+
+fn keep_open(name: &str, r: &egui::Response) {
     if std::env::var("MUJOCO_LAB_BUILDER_MENU").ok().as_deref() == Some(name) {
-        let id = egui::Popup::default_response_id(&r.response);
-        if !egui::Popup::is_id_open(ui.ctx(), id) {
-            egui::Popup::open_id(ui.ctx(), id);
+        let id = egui::Popup::default_response_id(r);
+        if !egui::Popup::is_id_open(&r.ctx, id) {
+            egui::Popup::open_id(&r.ctx, id);
         }
     }
 }
@@ -705,6 +734,8 @@ impl ScapeTab {
             canvas_rect: None,
             pastes: 0,
             menu_pos: None,
+            menu_show: false,
+            analysis_ask: None,
             scroll_props: false,
             keep_runs: std::env::var_os("MUJOCO_LAB_SCAPE_OVERLAY").is_some(),
             prev_runs: vec![],
@@ -1248,6 +1279,8 @@ impl ScapeTab {
     pub fn hook_menu(&mut self, spec: &str) -> Result<String, String> {
         let (target, item) = spec.rsplit_once('|').ok_or_else(|| "SCAPE_MENU: <target>|<item>".to_string())?;
         let (target, item) = (target.trim(), item.trim());
+        // no item: the menu is shown (screenshots)
+        self.menu_show = item.is_empty();
         if target == "background" {
             self.sel = None;
             self.multi.clear();
@@ -1264,6 +1297,9 @@ impl ScapeTab {
                 self.multi.clear();
             }
             self.sel = Some(Sel::Block(id));
+        }
+        if self.menu_show {
+            return Ok(String::new());
         }
         let (_, items) = self.menu_items();
         let norm = |s: &str| s.trim().trim_end_matches('…').trim().to_lowercase();
@@ -1581,6 +1617,52 @@ impl ScapeTab {
             .collect::<Vec<_>>().join(" ▸ ")
     }
 
+    /// What the selection offers the Analysis window: the source block that can be its input, and the signals
+    /// that can be its output, as (text, block outputs). A Scope offers the signals on it.
+    fn analysis_signals(&self) -> (Option<u32>, Vec<(String, Vec<PortRef>)>) {
+        let cur = self.cur();
+        let source = |id: u32| cur.block(id).is_some_and(|b| scape::source_value(&b.kind).is_some());
+        let signal = |r: &PortRef| cur.port(r).is_some_and(|p| p.kind == PortKind::Out);
+        match self.sel {
+            Some(Sel::Wire(i)) => {
+                let Some(a) = cur.wires.get(i).map(|w| &w.a).filter(|a| signal(a)) else { return (None, vec![]) };
+                if source(a.block) { (Some(a.block), vec![]) } else { (None, vec![(cur.signal_name(a), vec![a.clone()])]) }
+            }
+            Some(Sel::Block(id)) if self.selected_ids().len() == 1 => {
+                let Some(b) = cur.block(id) else { return (None, vec![]) };
+                if source(id) {
+                    return (Some(id), vec![]);
+                }
+                let ports = b.kind.ports();
+                if b.kind.btype() == BType::Scope {
+                    let all: Vec<PortRef> = ports.iter().filter_map(|p| cur.source_of(&PortRef::new(id, &p.name)).cloned()).collect();
+                    let y: Vec<PortRef> = all.iter().filter(|r| !cur.is_reference(r)).cloned().collect();
+                    let v = if y.is_empty() { all } else { y };
+                    return (None, if v.is_empty() { vec![] } else { vec![(b.name.clone(), v)] });
+                }
+                (None, ports.iter().filter(|p| p.kind == PortKind::Out).map(|p| {
+                    let u = if p.unit.is_empty() { String::new() } else { format!(" [{}]", p.unit) };
+                    (format!("{}{u}", p.name), vec![PortRef::new(id, &p.name)])
+                }).collect())
+            }
+            _ => (None, vec![]),
+        }
+    }
+
+    /// The canvas menu's lines for them.
+    fn analysis_items(&self) -> Vec<MenuItem> {
+        let on = self.xml.is_some();
+        let (input, outs) = self.analysis_signals();
+        let line = |label: String, act: MenuAct, sep: bool| MenuItem { icon: "📈", label, key: "", enabled: on, act, sep };
+        let mut v: Vec<MenuItem> = input.iter().map(|_| line("Use as analysis input".into(), MenuAct::AnalysisIn, true)).collect();
+        if let [(_, r)] = &outs[..] {
+            v.push(line(if r.len() > 1 { format!("Use its {} signals as analysis outputs", r.len()) } else { "Use as analysis output".into() }, MenuAct::AnalysisOut(0), true));
+        } else {
+            v.extend(outs.iter().enumerate().map(|(k, o)| line(format!("Use {} as analysis output", o.0), MenuAct::AnalysisOut(k), k == 0)));
+        }
+        v
+    }
+
     /// The canvas menu (F261) for the selected blocks, a wire, or the background: its heading and items.
     fn menu_items(&self) -> (Option<String>, Vec<MenuItem>) {
         let (head, mut v) = self.menu_items_all();
@@ -1602,10 +1684,15 @@ impl ScapeTab {
             MenuItem { icon, label: label.to_string(), key, enabled, act, sep }
         };
         if let Some(Sel::Wire(_)) = self.sel {
-            return (Some("Connection".into()), vec![
-                it("↺", "Reset route", "Double-click", true, MenuAct::ResetRoute, false),
-                it("🗑", "Delete connection", "Delete", true, MenuAct::Delete, true),
-            ]);
+            let mut v = vec![it("↺", "Reset route", "Double-click", true, MenuAct::ResetRoute, false)];
+            v.extend(self.analysis_items());
+            v.push(it("🗑", "Delete connection", "Delete", true, MenuAct::Delete, true));
+            // a signal's connection is named by its signal
+            let head = match self.analysis_signals() {
+                (Some(id), _) => self.cur().block(id).map(|b| b.name.clone()),
+                (_, o) => o.first().map(|o| o.0.clone()),
+            };
+            return (Some(head.map_or("Connection".into(), |h| format!("Connection · {h}"))), v);
         }
         let ids = self.selected_ids();
         let clip = self.can_paste();
@@ -1627,8 +1714,9 @@ impl ScapeTab {
         let mut v = vec![
             it("✎", "Block parameters…", "", true, MenuAct::Params, false),
             it("?", "Help", "F1", n == 1, MenuAct::Help, false),
-            it("⧉", "Create subsystem from selection", "Ctrl+G", true, MenuAct::Group, true),
         ];
+        v.extend(self.analysis_items());
+        v.push(it("⧉", "Create subsystem from selection", "Ctrl+G", true, MenuAct::Group, true));
         match self.selected_sub().filter(|_| n == 1) {
             Some((_, masked)) => {
                 v.push(if masked { it("↘", "Look under mask", "Ctrl+U", true, MenuAct::LookUnder, false) }
@@ -1658,9 +1746,25 @@ impl ScapeTab {
         }
         let h = ui.text_style_height(&egui::TextStyle::Button);
         let mut act = None;
+        // a block with several outputs: one line that opens their list
+        let outs = self.analysis_signals().1;
         for i in &items {
             if i.sep {
                 ui.separator();
+            }
+            if let (MenuAct::AnalysisOut(k), true) = (i.act, outs.len() > 1) {
+                if k == 0 {
+                    let b = egui::Button::new((RichText::new(i.icon).atom_size(vec2(22.0, h)), "Use as analysis output")).right_text("⏵");
+                    ui.add_enabled_ui(i.enabled, |ui| egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
+                        for (k, o) in outs.iter().enumerate() {
+                            if ui.button(&o.0).clicked() {
+                                act = Some(MenuAct::AnalysisOut(k));
+                                ui.close();
+                            }
+                        }
+                    }));
+                }
+                continue;
             }
             let b = egui::Button::new((RichText::new(i.icon).atom_size(vec2(22.0, h)), i.label.as_str()))
                 .shortcut_text(RichText::new(i.key).weak());
@@ -1691,6 +1795,10 @@ impl ScapeTab {
                 if let Some(t) = self.selected_ids().first().and_then(|&id| self.cur().block(id)).map(|b| b.kind.btype()) {
                     self.help.show(t);
                 }
+            }
+            MenuAct::AnalysisIn => self.analysis_ask = self.analysis_signals().0.map(|id| AnalysisAsk::Input(self.path.clone(), id)),
+            MenuAct::AnalysisOut(k) => {
+                self.analysis_ask = self.analysis_signals().1.into_iter().nth(k).map(|o| AnalysisAsk::Outputs(self.path.clone(), o.1));
             }
             MenuAct::Group => self.group_selected(),
             MenuAct::Open => {
@@ -4291,8 +4399,11 @@ impl ScapeTab {
             // larger text and 30 px targets, so the row matches the program row above (user note 2026-12-14:
             // "the second row is too small")
             super::common::toolbar_style(ui);
+            // a narrow window: the file buttons are icons (the words are in the tooltips and the File menu), so
+            // the toolbar stays one row (1100 px)
+            let narrow = ui.available_width() < 1300.0;
             // grouped drop-downs keep the toolbar short (user note 2026-12-13)
-            ui.menu_button(RichText::new("📄 New ▾").strong(), |ui| {
+            ui.menu_button(RichText::new(if narrow { "📄 ▾" } else { "📄 New ▾" }).strong(), |ui| {
                 if ui.button("📄 New model…  (blank or template, Ctrl+N)").clicked() {
                     self.show_gallery(0);
                     ui.close();
@@ -4308,17 +4419,19 @@ impl ScapeTab {
                     ui.close();
                 }
             }).response.on_hover_text("A new model: blank, from a template, or one of the ready examples (Ctrl+N)");
-            if ui.button("📂 Open…").on_hover_text("Open a model (.kinetus, or .scape.json from earlier versions)").clicked() {
+            if ui.button(if narrow { "📂" } else { "📂 Open…" }).on_hover_text("Open a model (.kinetus, or .scape.json from earlier versions)").clicked() {
                 self.open_file(shared);
             }
-            if ui.button(if self.modified() { "💾 Save •" } else { "💾 Save" })
+            if ui.button(match (narrow, self.modified()) { (false, true) => "💾 Save •", (false, false) => "💾 Save", (true, true) => "💾 •", _ => "💾" })
                 .on_hover_text("Save the model to its .kinetus file (a new model or an example: choose where)  ·  Ctrl+S\n\
                                 Save as…: File menu, Ctrl+Shift+S").clicked() {
                 self.save_in_place(shared);
             }
             // the model's name on the toolbar (audit 2026-12-11 #6: no Name row); as wide as its text (F206)
             ui.horizontal(|ui| {
-                ui.label("Name");
+                if !narrow {
+                    ui.label("Name");
+                }
                 let w = name_width(&self.name).min(240.0);
                 ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(w))
                     .on_hover_text("The model's name: the saved files and the System list use it");
@@ -4348,6 +4461,9 @@ impl ScapeTab {
                 .on_disabled_hover_text("Nothing is running").clicked() {
                 self.stop();
             }
+            let r = ui.menu_button("📈 Analyse ▾", |ui| self.analyse_menu(ui, shared)).response
+                .on_hover_text("Step response, Bode plot, linear model, or the forces and equations of this diagram: opens the Analysis window on that page");
+            keep_open("📈 Analyse ▾", &r);
             if self.diagram.has_arduino() {
                 self.board_button(ui);
             }
@@ -4399,6 +4515,38 @@ impl ScapeTab {
                 }
             }).response.on_hover_text("Group the selected blocks into a subsystem, ungroup it, or mask it (as in Simulink)");
         });
+    }
+
+    /// 📈 Analyse ▾ (user, 2026-12-28: the link between KinetusLab and the Analysis window): what the pages
+    /// analyse now, and one line per analysis, which opens the Analysis window on its page.
+    fn analyse_menu(&mut self, ui: &mut Ui, shared: &mut Shared) {
+        ui.set_min_width(290.0);
+        let ok = self.xml.is_some() && builder::valid_name(&self.name);
+        if shared.model.sel == SysSel::Builder && !shared.analysis_empty {
+            shared.pick.follow(&shared.registry, &shared.model);
+            if let Some(t) = shared.pick.now() {
+                ui.label(RichText::new(super::common::clip_chars(&t, 56)).small().color(pal().muted)).on_hover_text(t);
+                ui.separator();
+            }
+        }
+        for (page, text, tip) in ANALYSES {
+            if ui.add_enabled(ok, egui::Button::new(text)).on_hover_text(tip)
+                .on_disabled_hover_text("Needs a model that builds: see the problems on the right").clicked() {
+                self.analyse(shared, page);
+                ui.close();
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("Another input or output: right-click a source\nblock or a signal ▸ Use as analysis input / output").small().color(pal().muted));
+    }
+
+    /// Show the Analysis window on `page`, for this diagram.
+    fn analyse(&mut self, shared: &mut Shared, page: &'static str) {
+        // a built-in system is shown there: back to the diagram
+        if shared.model.sel != SysSel::Builder || shared.analysis_empty {
+            shared.follow_builder = true;
+        }
+        shared.app_req.push(page);
     }
 
     /// One chip for "which model does the Analysis window use?" (audit 2026-12-11 #5), in place of the
@@ -4615,7 +4763,7 @@ impl ScapeTab {
         self.gallery = Some(i); // the window keeps it within its sections
     }
 
-    /// The Builder window's menu bar (File, Edit, View, Diagram, Simulation), as in Simulink: every
+    /// The Builder window's menu bar (File, Edit, View, Diagram, Simulation, Analyse), as in Simulink: every
     /// command of the toolbar, the canvas menu and the keyboard, with its shortcut.
     fn menu_bar(&mut self, ui: &mut Ui, shared: &mut Shared) {
         fn mi(ui: &mut Ui, enabled: bool, label: &str, key: &str) -> bool {
@@ -4757,6 +4905,7 @@ impl ScapeTab {
                 ui.separator();
                 if mi(ui, true, "Stop time, time step and solver…", "") { act = Some(MenuAct::ModelSettings); }
             });
+            bar_menu(ui, "Analyse", |ui| self.analyse_menu(ui, shared));
             // N8: KinetusLab is the main window: it opens the other windows and programs
             super::app_menus(ui, shared);
         });
@@ -7774,7 +7923,8 @@ impl ScapeTab {
             }
         }
         // Shift+F10 (F261): the menu at the selection's centre (the canvas's with nothing selected)
-        let kb_menu = !ui.memory(|m| m.focused().is_some()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+        let kb_menu = !ui.memory(|m| m.focused().is_some()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10))
+            || self.menu_show;
         if kb_menu {
             let cur = self.cur();
             let c = self.selected_ids().iter().filter_map(|id| cur.block(*id)).map(|b| self.block_rect(rect, b))
@@ -8267,6 +8417,14 @@ impl ScapeTab {
         // window is still empty, and after a built-in system was picked there)
         if self.publish(&mut shared.registry) && (shared.model.sel != SysSel::Builder || shared.analysis_empty) {
             shared.follow_builder = true;
+        }
+        if let Some(a) = self.analysis_ask.take() {
+            shared.status = match a {
+                AnalysisAsk::Input(path, id) => shared.pick.use_input(&shared.registry, &path, id),
+                AnalysisAsk::Outputs(path, ports) => shared.pick.use_outputs(&shared.registry, &path, &ports),
+            };
+            // while the Analysis window shows a built-in system: back to the diagram
+            shared.follow_builder |= shared.model.sel != SysSel::Builder;
         }
         if std::mem::take(&mut self.run_requested) {
             self.run(ui.ctx());

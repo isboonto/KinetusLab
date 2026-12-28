@@ -6,7 +6,8 @@
 //! * Whole diagram: source blocks → signals on the Scopes, several of each (MIMO).
 //! * Plant only: one actuator → one output of the mechanism.
 //!
-//! The choices are kept by name while the diagram is edited.
+//! The choices are kept by name while the diagram is edited. KinetusLab's canvas menu chooses them too
+//! (*Use as analysis input / output*), also a signal that is not on a Scope ([`Pick::use_outputs`]).
 
 use std::sync::Arc;
 
@@ -14,7 +15,7 @@ use eframe::egui::{self, RichText, Ui};
 
 use super::common::{clip_chars, IoSelect, Registry, SharedModel, SysSel};
 use super::theme::pal;
-use crate::scape::Diagram;
+use crate::scape::{Diagram, PortRef};
 
 /// What the pages analyse.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,14 +45,28 @@ pub struct DiagramIo {
     pub inputs: Vec<(u32, String)>,
     /// (name shown, name in the flat diagram, unit, a reference signal) of each Scope signal
     pub outputs: Vec<(String, String, String, bool)>,
+    /// the outputs (names shown) that are on no Scope of the model: chosen on the canvas
+    pub unscoped: Vec<String>,
     pub stop_time: f64,
+}
+
+/// A signal chosen on the canvas that is on no Scope: where it is, its block's name and the model's.
+struct Probe {
+    path: Vec<u32>,
+    port: PortRef,
+    block: String,
+    model: String,
 }
 
 pub struct Pick {
     /// the user's choice; [`Pick::whole`] says what holds for the system shown
     pub scope: Scope,
     /// the version of the KinetusLab diagram `diagram` comes from
-    pub seen: u64,
+    seen: u64,
+    /// counts the changes of `diagram`: the pages set up again when it is another one
+    pub version: u64,
+    /// signals on no Scope that were chosen on the canvas
+    probes: Vec<Probe>,
     pub diagram: Option<Arc<DiagramIo>>,
     /// the source blocks chosen (names)
     pub ins: Vec<String>,
@@ -71,7 +86,7 @@ impl Default for Pick {
     fn default() -> Self {
         // MUJOCO_LAB_ANALYSE=plant starts with Plant only (screenshots)
         let scope = if std::env::var("MUJOCO_LAB_ANALYSE").is_ok_and(|v| v == "plant") { Scope::Plant } else { Scope::Diagram };
-        Pick { scope, seen: u64::MAX, diagram: None, ins: vec![], outs: vec![], plant: IoSelect::default(), builder: false }
+        Pick { scope, seen: u64::MAX, version: 0, probes: vec![], diagram: None, ins: vec![], outs: vec![], plant: IoSelect::default(), builder: false }
     }
 }
 
@@ -82,18 +97,39 @@ impl Pick {
         if let Some(p) = &model.plant {
             self.plant.sync(p);
         }
-        if !self.builder || reg.live_diagram_version == self.seen {
-            return;
+        if self.builder && reg.live_diagram_version != self.seen {
+            self.load(reg);
         }
+    }
+
+    /// Take over the KinetusLab diagram.
+    fn load(&mut self, reg: &Registry) {
         self.seen = reg.live_diagram_version;
+        self.version += 1;
         self.diagram = reg.live_diagram.as_ref().zip(reg.live.as_ref()).map(|(d, (name, _))| {
+            // a chosen signal stays while its block is there (another model may have a block with its number)
+            let mut unscoped = vec![];
+            self.probes.retain(|p| {
+                let at = d.at_path(&p.path).filter(|a| a.port(&p.port).is_some());
+                let same = at.and_then(|a| a.block(p.port.block)).is_some_and(|b| b.name == p.block || p.model == *name);
+                match d.analysis_signal(&p.path, &p.port).filter(|_| same) {
+                    Some((n, on_scope)) => {
+                        if !on_scope {
+                            unscoped.push(n);
+                        }
+                        true
+                    }
+                    None => false,
+                }
+            });
+            let d = &d.with_probes(&self.probes.iter().map(|p| (p.path.clone(), p.port.clone())).collect::<Vec<_>>());
             let flat = d.flat();
             let (_, names) = d.flat_names();
             let outputs = flat.scope_signals().into_iter().map(|(n, r)| {
                 let unit = flat.port(&r).map(|p| p.unit).unwrap_or("").to_string();
                 (names.get(&n).cloned().unwrap_or_else(|| n.clone()), n, unit, flat.is_reference(&r))
             }).collect();
-            Arc::new(DiagramIo { name: name.clone(), inputs: flat.test_inputs(), outputs, stop_time: d.stop_time, flat })
+            Arc::new(DiagramIo { name: name.clone(), inputs: flat.test_inputs(), outputs, unscoped, stop_time: d.stop_time, flat })
         });
         let Some(d) = &self.diagram else { return };
         self.ins.retain(|i| d.inputs.iter().any(|x| x.1 == *i));
@@ -108,6 +144,72 @@ impl Pick {
         if self.outs.is_empty() {
             // the first signal that is not a reference (a reference to itself is 1)
             self.outs.extend(d.outputs.iter().find(|o| !o.3).or(d.outputs.first()).map(|o| o.0.clone()));
+        }
+    }
+
+    /// The canvas menu's *Use as analysis input*: the source block `id` of the diagram at `path`. Returns the
+    /// status line.
+    pub fn use_input(&mut self, reg: &Registry, path: &[u32], id: u32) -> String {
+        let name = reg.live_diagram.as_ref().and_then(|d| d.analysis_input(path, id));
+        if reg.live_diagram_version != self.seen {
+            self.load(reg);
+        }
+        let Some(n) = name.filter(|n| self.diagram.as_ref().is_some_and(|d| d.inputs.iter().any(|i| i.1 == *n))) else {
+            return "Not used as the analysis input: only a source block (Constant, Step, Sine …) can be one".into();
+        };
+        self.ins = vec![n];
+        // only the whole diagram has source blocks as inputs
+        self.scope = Scope::Diagram;
+        self.chosen_text()
+    }
+
+    /// The canvas menu's *Use as analysis output*: these outputs of the diagram at `path`; one that is on no
+    /// Scope is measured all the same. Returns the status line.
+    pub fn use_outputs(&mut self, reg: &Registry, path: &[u32], ports: &[PortRef]) -> String {
+        let (Some(d), Some((model, _))) = (&reg.live_diagram, &reg.live) else { return "No model yet".into() };
+        let (mut names, mut new) = (vec![], false);
+        for r in ports {
+            let Some((n, on_scope)) = d.analysis_signal(path, r) else { continue };
+            if !on_scope && !self.probes.iter().any(|p| p.path == path && p.port == *r) {
+                let block = d.at_path(path).and_then(|a| a.block(r.block)).map(|b| b.name.clone()).unwrap_or_default();
+                self.probes.push(Probe { path: path.to_vec(), port: r.clone(), block, model: model.clone() });
+                new = true;
+            }
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        if names.is_empty() {
+            return "Not used as the analysis output: nothing drives this signal".into();
+        }
+        // the plant alone measures it too: keep to the plant
+        if self.builder && self.scope == Scope::Plant {
+            if let Some(k) = self.plant.find_out(&names[0]) {
+                self.plant.choose(self.plant.i_in, k);
+                return self.chosen_text();
+            }
+        }
+        self.scope = Scope::Diagram;
+        self.outs = names;
+        if new || reg.live_diagram_version != self.seen {
+            self.load(reg);
+        }
+        self.chosen_text()
+    }
+
+    /// "Ref → Cart.x, whole diagram": what the pages analyse now (None: nothing to analyse).
+    pub fn now(&self) -> Option<String> {
+        if self.scope == Scope::Diagram && self.diagram.as_ref().is_some_and(|d| !d.inputs.is_empty() && !d.outputs.is_empty()) {
+            return Some(format!("{} → {}, whole diagram", self.ins.join(", "), self.outs.join(", ")));
+        }
+        let (i, o) = self.plant.names();
+        Some(format!("{} → {}, plant only", i.get(self.plant.i_in)?, o.get(self.plant.i_out)?))
+    }
+
+    fn chosen_text(&self) -> String {
+        match self.now() {
+            Some(t) => format!("Analysis: {t}  ·  📈 Analyse ▾ beside ▶ Run shows it"),
+            None => "Analysis: the diagram needs a source block as the input and a signal as the output".into(),
         }
     }
 
@@ -128,7 +230,8 @@ impl Pick {
             "This system is a plant without a controller. For a whole diagram, build or open one in KinetusLab."
         } else {
             "The diagram needs a source block (Step, Constant, Sine…) as the input, and a signal on a \
-             Scope as the output. Add them in KinetusLab."
+             Scope as the output. Add them in KinetusLab, or right-click a signal there and choose \
+             Use as analysis output."
         }
     }
 
@@ -246,9 +349,11 @@ impl Pick {
         ui.label("→  Output");
         let list: Vec<(String, String, &str)> = d.outputs.iter().map(|o| {
             (o.0.clone(), if o.2.is_empty() { o.0.clone() } else { format!("{} [{}]", o.0, o.2) },
-             if o.3 { "A reference signal (a source block's output)" } else { "" })
+             if o.3 { "A reference signal (a source block's output)" }
+             else if d.unscoped.contains(&o.0) { "Chosen on the diagram in KinetusLab; it is not on a Scope" } else { "" })
         }).collect();
-        ticks(ui, "pick_out", w, &list, &mut self.outs, "The Scope signal that is looked at (all pages).\nTick several for a system with several outputs.");
+        ticks(ui, "pick_out", w, &list, &mut self.outs, "The signal that is looked at (all pages): one on a Scope, or one chosen in KinetusLab \
+             (right-click it ▸ Use as analysis output).\nTick several for a system with several outputs.");
     }
 }
 
@@ -362,6 +467,54 @@ mod tests {
         assert_eq!(lin.gains_now(), [1.0, 0.0], "Ref -> Ref and Ref -> Lag1");
     }
 
+    /// Use as analysis input / output on the canvas: any signal, also inside a subsystem and on no Scope; the
+    /// diagram itself does not change, and the choice stays while the diagram is edited.
+    #[test]
+    fn a_signal_chosen_on_the_canvas() {
+        let (mut reg, mut m, mut p) = (Registry::new(std::env::temp_dir()), SharedModel::new(), Pick::default());
+        // Lag1 (gain 1) → Twice (gain 2), on no Scope
+        let mut d = model(2);
+        let lag = d.by_name("Lag1").unwrap().id;
+        let g = d.add_named("Twice", BKind::Gain { k: 2.0 }, [300.0, 100.0]);
+        d.wires.push(Wire::new(PortRef::new(lag, "y"), PortRef::new(g, "u")));
+        show(&mut p, &mut reg, &mut m, Some(d.clone()));
+        let (v, n) = (p.version, p.diagram.as_ref().unwrap().outputs.len());
+        // a signal that is on a Scope: only the choice changes, no page starts again
+        let t = p.use_outputs(&reg, &[], &[PortRef::new(lag, "y")]);
+        assert!(p.version == v && p.outs == ["Lag1"], "{t}");
+        let load = d.by_name("Load").unwrap().id;
+        let t = p.use_input(&reg, &[], load);
+        assert!(p.ins == ["Load"] && t.contains("Load → Lag1, whole diagram"), "{t}");
+        assert!(p.use_input(&reg, &[], g).starts_with("Not used") && p.ins == ["Load"], "a Gain is no source");
+        // one that is not
+        p.use_outputs(&reg, &[], &[PortRef::new(g, "y")]);
+        let io = p.diagram.clone().unwrap();
+        assert!(p.version > v && p.outs == ["Twice"] && io.outputs.len() == n + 1 && io.unscoped == ["Twice"]);
+        assert_eq!(reg.live_diagram.as_ref(), Some(&d), "the model has no new Scope");
+        let mut lin = super::super::linear_model::DiagramLinear::new();
+        lin.follow(&p);
+        assert_eq!(lin.gains_now(), [2.0], "Load → Lag1 → Twice");
+        // an edit keeps it, also with a new name
+        d.block_mut(g).unwrap().name = "Double".into();
+        show(&mut p, &mut reg, &mut m, Some(d.clone()));
+        assert!(p.diagram.as_ref().unwrap().unscoped == ["Double"] && p.ins == ["Load"]);
+        p.use_outputs(&reg, &[], &[PortRef::new(g, "y")]);
+        // grouped: the block is elsewhere, so the choice is made again, inside the subsystem
+        let sub = d.group(&[lag, g]).unwrap();
+        show(&mut p, &mut reg, &mut m, Some(d.clone()));
+        assert!(!p.outs.is_empty() && p.diagram.as_ref().unwrap().unscoped.is_empty(), "{:?}", p.outs);
+        let inner = d.at_path(&[sub]).unwrap().by_name("Double").unwrap().id;
+        p.use_outputs(&reg, &[sub], &[PortRef::new(inner, "y")]);
+        assert!(p.outs.len() == 1 && p.outs[0].ends_with("Double"), "{:?}", p.outs);
+        p.ins = vec!["Load".into()];
+        let mut lin = super::super::linear_model::DiagramLinear::new();
+        lin.follow(&p);
+        assert_eq!(lin.gains_now(), [2.0]);
+        // another model with other blocks: gone
+        show(&mut p, &mut reg, &mut m, Some(model(1)));
+        assert!(p.diagram.as_ref().unwrap().unscoped.is_empty() && p.outs == ["Lag0"], "{:?}", p.outs);
+    }
+
     /// The plant's input and output: one choice, kept by name when the user made it; switching between the
     /// whole diagram and the plant keeps a signal that both have.
     #[test]
@@ -402,7 +555,7 @@ mod tests {
         p.outs = vec!["Other".into(), b.clone()];
         p.set_scope(Scope::Plant);
         assert_eq!(p.plant.out_name(), Some(b.as_str()));
-        p.diagram = Some(Arc::new(DiagramIo { name: "m".into(), flat: Diagram::default(), inputs: vec![], stop_time: 1.0,
+        p.diagram = Some(Arc::new(DiagramIo { name: "m".into(), flat: Diagram::default(), inputs: vec![], unscoped: vec![], stop_time: 1.0,
             outputs: vec![(a.clone(), a.clone(), String::new(), false), (b.clone(), b.clone(), String::new(), false)] }));
         p.set_scope(Scope::Diagram);
         assert_eq!(p.outs, ["Other".to_string(), b], "already chosen: the others stay");
