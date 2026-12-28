@@ -1274,6 +1274,20 @@ impl Mechanics {
         out
     }
 
+    /// Where joint `j` acts on its part now. A hinge or a ball: its pin. A slide: the pin that comes after it on the
+    /// same part, as the guide holds that pin, or else the joint's point on the part. (MuJoCo's `xanchor` is taken
+    /// before the joint moves: for a slide it stays where the part started.)
+    fn joint_point(&mut self, j: usize) -> V3 {
+        let m = self.d.model.clone();
+        let b = m.jnt_bodyid()[j] as usize;
+        let pin = (j..m.njnt()).take_while(|&i| m.jnt_bodyid()[i] as usize == b).find(|&i| m.jnt_type()[i] != ffi::mjtJoint_::mjJNT_SLIDE);
+        if let Some(i) = pin {
+            return self.v3(|d| d.xanchor, i);
+        }
+        let (x, p, c) = (self.m9(|d| d.xmat, b), self.v3(|d| d.xpos, b), &raw_f(m.raw().jnt_pos, 3 * m.njnt())[3 * j..3 * j + 3]);
+        std::array::from_fn(|i| p[i] + (0..3).map(|k| x[3 * i + k] * c[k]).sum::<f64>())
+    }
+
     /// The loads that part `w` gets from its parent: what its joints carry, and the motors, springs,
     /// dampers and friction in them. `extra`: the forces of [`extras`](Self::extras).
     fn joint_loads(&mut self, w: usize, extra: &[Extra]) -> Vec<Load> {
@@ -1296,7 +1310,9 @@ impl Mechanics {
         let joints: Vec<usize> = (0..m.njnt()).filter(|&j| m.jnt_bodyid()[j] as usize == w).collect();
         let hs = |j: usize| m.jnt_type()[j] == ffi::mjtJoint_::mjJNT_HINGE || m.jnt_type()[j] == ffi::mjtJoint_::mjJNT_SLIDE;
         let jname = |j: usize| m.name(ffi::mjtObj_::mjOBJ_JOINT, j).unwrap_or_else(|| format!("joint{j}"));
-        let at = match joints.first() { Some(&j) => self.v3(|d| d.xanchor, j), None => self.v3(|d| d.xpos, w) };
+        // the reaction acts at the pin, if the part can turn: a pin carries no moment about its axis
+        let slide = |j: usize| m.jnt_type()[j] == ffi::mjtJoint_::mjJNT_SLIDE;
+        let at = match joints.iter().find(|&&j| !slide(j)).or(joints.first()) { Some(&j) => self.joint_point(j), None => self.v3(|d| d.xpos, w) };
         let rows = self.rows();
         let force = self.d.actuator_force().to_vec();
         let total = (f, mo);
@@ -1305,7 +1321,7 @@ impl Mechanics {
         for &j in joints.iter().filter(|&&j| hs(j)) {
             let (dof, qadr) = (m.jnt_dofadr()[j] as usize, m.jnt_qposadr()[j] as usize);
             let hinge = m.jnt_type()[j] == ffi::mjtJoint_::mjJNT_HINGE;
-            let (axis, anchor) = (self.v3(|d| d.xaxis, j), self.v3(|d| d.xanchor, j));
+            let (axis, anchor, point) = (self.v3(|d| d.xaxis, j), self.v3(|d| d.xanchor, j), self.joint_point(j));
             let (q, v, a) = (self.d.qpos()[qadr], self.d.qvel()[dof], self.d.qacc()[dof]);
             let name = jname(j);
             let sym = tex::symbol(&name);
@@ -1358,8 +1374,8 @@ impl Mechanics {
                 let w = mul(axis, x);
                 let (force, moment) = if hinge { ([0.0; 3], w) } else { (w, [0.0; 3]) };
                 f = sub(f, force);
-                mo = sub(mo, add(moment, cross(anchor, force)));
-                out.push(Load { kind, f_sym: format!("F_{{{s}}}"), m_sym: format!("\\tau_{{{s}}}"), what, at: anchor, force, moment });
+                mo = sub(mo, add(moment, cross(point, force)));
+                out.push(Load { kind, f_sym: format!("F_{{{s}}}"), m_sym: format!("\\tau_{{{s}}}"), what, at: point, force, moment });
             }
         }
         // what is left: the forces in the bearings, the guides or the bolts

@@ -223,6 +223,59 @@ fn spring_and_guide_forces_of_the_mass() {
     assert!(r[0].abs() < 1e-9 && (r[2] + v("m") * p.model.raw().opt.gravity[2]).abs() < 1e-6, "{r:?}");
 }
 
+/// A part on a slide takes the forces of its guide along: they act on the part where it is now, not where it started.
+#[test]
+fn forces_of_a_slide_move_with_the_part() {
+    let near = |a: [f64; 3], b: [f64; 3], e: f64| (0..3).all(|k| (a[k] - b[k]).abs() < e);
+    // the cart: the track carries it straight through G, wherever it stands
+    let p = builtin("cartpole");
+    let b = me::parts(&p.model)[0].0;
+    let mut m = Mechanics::new(&p);
+    let mut at = |x: f64| {
+        m.set(&Moment { t: 0.0, q: vec![x, 0.4], v: vec![0.3, -1.2], act: vec![], u: vec![2.0] });
+        m.free_body(b)
+    };
+    let (f0, f1) = (at(0.0), at(1.0));
+    assert_eq!(f0.loads.len(), f1.loads.len());
+    for (a, b) in f0.loads.iter().zip(&f1.loads) {
+        assert!(near(b.at, [a.at[0] + 1.0, a.at[1], a.at[2]], 1e-12), "{a:?} {b:?}");
+        assert!(near(a.force, b.force, 1e-9) && near(a.moment, b.moment, 1e-9), "{a:?} {b:?}");
+    }
+    let r = f1.loads.iter().find(|l| l.kind == LoadKind::Reaction).unwrap();
+    assert!(r.force[2] > 1.0 && me::norm(r.moment) < 1e-9, "{r:?}");
+
+    // two slides and a hinge on one part, each through a point of its own: the reaction acts at the pin of the hinge,
+    // which carries no moment about its axis
+    let xml = r#"<mujoco><worldbody><body name="b" pos="0.2 0 1"><joint name="x" type="slide" axis="1 0 0" stiffness="3"/>
+        <joint name="z" type="slide" axis="0 0 1" damping="0.5"/><joint name="th" type="hinge" axis="0 1 0" pos="0.1 0 0.2"/>
+        <geom type="box" size=".2 .1 .05" mass="1.5"/></body></worldbody><actuator><motor name="Fx" joint="x"/><motor name="Fz" joint="z"/></actuator></mujoco>"#;
+    let p = Plant::new(xml, "planar", None, None, None).unwrap();
+    let mut m = Mechanics::new(&p);
+    m.set(&Moment { t: 0.0, q: vec![0.7, 0.4, 0.5], v: vec![0.3, 0.2, 1.1], act: vec![], u: vec![1.0, 5.0] });
+    let f = m.free_body(1);
+    let r = f.loads.iter().find(|l| l.kind == LoadKind::Reaction).unwrap();
+    assert!(near(r.at, [1.0, 0.0, 1.6], 1e-12) && r.moment[1].abs() < 1e-9, "{r:?}");
+    // the slides move the pin, so their motors, spring and damper reach the part there too
+    let slides: Vec<_> = f.loads.iter().filter(|l| matches!(l.kind, LoadKind::Input | LoadKind::Spring | LoadKind::Damper)).collect();
+    assert!(slides.len() == 4 && slides.iter().all(|l| near(l.at, r.at, 1e-12)), "{slides:?}");
+    let (ef, em) = f.errors();
+    assert!(ef < 1e-9 && em < 1e-9, "{ef:e} {em:e}");
+
+    // a block that slides on a turning arm: the pin stays, the motor's force goes along with the block
+    let xml = r#"<mujoco><worldbody><body name="b" pos="0 0 1"><joint name="th" type="hinge" axis="0 1 0"/><joint name="s" type="slide" axis="1 0 0"/>
+        <geom type="box" size=".1 .1 .05" mass="1.5"/></body></worldbody><actuator><motor name="Fs" joint="s"/></actuator></mujoco>"#;
+    let p = Plant::new(xml, "arm", None, None, None).unwrap();
+    let mut m = Mechanics::new(&p);
+    m.set(&Moment { t: 0.0, q: vec![0.5, 0.6], v: vec![1.1, 0.2], act: vec![], u: vec![4.0] });
+    let f = m.free_body(1);
+    let get = |k: LoadKind| f.loads.iter().find(|l| l.kind == k).unwrap();
+    assert!(near(get(LoadKind::Reaction).at, [0.0, 0.0, 1.0], 1e-12), "{f:?}");
+    assert!(near(get(LoadKind::Input).at, [0.6 * 0.5f64.cos(), 0.0, 1.0 - 0.6 * 0.5f64.sin()], 1e-12), "{f:?}");
+    assert!(near(get(LoadKind::Input).at, f.com, 1e-12) && me::norm(get(LoadKind::Reaction).moment) < 1e-9, "{f:?}");
+    let (ef, em) = f.errors();
+    assert!(ef < 1e-9 && em < 1e-9, "{ef:e} {em:e}");
+}
+
 /// A pin that closes a loop, a weld, a contact and a rotor: each is listed, and nothing is left over.
 #[test]
 fn pins_contacts_and_rotors_are_listed() {
