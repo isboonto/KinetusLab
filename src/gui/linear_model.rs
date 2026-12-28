@@ -14,7 +14,8 @@ use num_complex::Complex64;
 
 use super::Shared;
 use super::common::*;
-use super::response::{julia_box, scope_switch, Scope};
+use super::pick::Pick;
+use super::response::julia_box;
 use super::tex;
 use super::view3d::View3D;
 use crate::core::{self, fmt};
@@ -312,7 +313,8 @@ impl LtiView {
         let dt = (t_end / 2000.0).min(0.1 / fast).max(t_end / 20000.0);
         let (t, y) = g.step(i, j, t_end, dt);
         let disc = gd.as_ref().map(|d| d.step(i, j, t_end, 0.0));
-        let h = ((ui.available_height() - 12.0) * 0.55).max(120.0);
+        // the Bode plot is on the Frequency response page; here only the discrete model's over the continuous one
+        let h = ((ui.available_height() - 12.0) * if gd.is_some() { 0.55 } else { 1.0 }).max(120.0);
         side_split(ui, &format!("{salt}/top"), 0.62, h, |ui, w| {
             Plot::new((salt, "step")).height(h).width(w).legend(plot_legend()).axes()
                 .x_axis_label("t [s]").y_axis_label(if unit.is_empty() { "y".to_string() } else { format!("y [{unit}]") })
@@ -388,6 +390,9 @@ impl LtiView {
                 }
             }
         });
+        if gd.is_none() {
+            return;
+        }
         ui.add_space(4.0);
         // Bode of the entry
         let mags: Vec<f64> = poles.iter().map(|p| p.norm()).filter(|m| *m > 1e-6).collect();
@@ -498,7 +503,6 @@ pub fn lti_of(lins: &[&crate::scape::LoopLinear], outputs: &[usize]) -> Option<L
 
 /// The Linear model page for the whole KinetusLab diagram.
 pub struct DiagramLinear {
-    pub scope: Scope,
     seen: u64,
     name: String,
     flat: Option<crate::scape::Diagram>,
@@ -524,58 +528,58 @@ pub struct DiagramLinear {
 
 impl DiagramLinear {
     pub fn new() -> Self {
-        DiagramLinear { scope: Scope::Diagram, seen: u64::MAX, name: String::new(), flat: None, ins: vec![], outs: vec![], lins: vec![], settle: None, search: None,
+        DiagramLinear { seen: u64::MAX, name: String::new(), flat: None, ins: vec![], outs: vec![], lins: vec![], settle: None, search: None,
                         lti: None, names: LtiNames::default(), view: LtiView::new(), summary: vec![], items: vec![], julia: String::new(),
                         julia_file: None, dirty: true, view_gen: u64::MAX }
     }
 
-    /// Keep up with the KinetusLab diagram; true when the page can analyse it.
-    pub fn available(&mut self, shared: &Shared) -> bool {
-        let reg = &shared.registry;
-        if shared.model.sel != SysSel::Builder {
-            return false;
-        }
-        if reg.live_diagram_version != self.seen {
-            self.seen = reg.live_diagram_version;
+    /// Keep up with the KinetusLab diagram and with the inputs and outputs chosen.
+    pub fn follow(&mut self, pick: &Pick) {
+        if pick.seen != self.seen {
+            self.seen = pick.seen;
             self.flat = None;
-            if let (Some(d), Some((name, _))) = (&reg.live_diagram, &reg.live) {
-                let flat = d.flat();
-                let (_, names) = d.flat_names();
-                let old_in = std::mem::take(&mut self.ins);
-                self.ins = flat.test_inputs().into_iter().map(|(id, n)| {
-                    let on = old_in.iter().find(|o| o.1 == n).map(|o| o.2).unwrap_or(false);
-                    (id, n, on)
-                }).collect();
-                if !self.ins.iter().any(|i| i.2) {
-                    if let Some(i) = self.ins.first_mut() {
-                        i.2 = true;
-                    }
-                }
-                let old_out = std::mem::take(&mut self.outs);
-                self.outs = flat.scope_signals().into_iter().filter(|(_, r)| !flat.is_reference(r)).map(|(n, r)| {
-                    let unit = flat.port(&r).map(|p| p.unit).unwrap_or("").to_string();
-                    let shown = names.get(&n).cloned().unwrap_or_else(|| n.clone());
-                    let on = old_out.iter().find(|o| o.0 == shown).map(|o| o.3).unwrap_or(false);
-                    (shown, n, unit, on)
-                }).collect();
-                if std::env::var("MUJOCO_LAB_RESPONSE_INPUTS").is_ok_and(|v| v == "all") {
-                    self.ins.iter_mut().for_each(|i| i.2 = true);
-                    self.outs.iter_mut().for_each(|o| o.3 = true);
-                }
-                if !self.outs.iter().any(|o| o.3) {
-                    if let Some(o) = self.outs.first_mut() {
-                        o.3 = true;
-                    }
-                }
-                self.name = name.clone();
-                self.flat = Some(flat);
-                self.lins.clear();
-                self.settle = None;
-                self.search = None;
-                self.dirty = true;
+            self.lins.clear();
+            self.settle = None;
+            self.search = None;
+            self.dirty = true;
+            if let Some(d) = &pick.diagram {
+                self.ins = d.inputs.iter().map(|(id, n)| (*id, n.clone(), false)).collect();
+                self.outs = d.outputs.iter().map(|o| (o.0.clone(), o.1.clone(), o.2.clone(), false)).collect();
+                self.name = d.name.clone();
+                self.flat = Some(d.flat.clone());
             }
         }
-        self.flat.is_some() && !self.ins.is_empty() && !self.outs.is_empty()
+        for i in self.ins.iter_mut() {
+            let on = pick.ins.contains(&i.1);
+            self.dirty |= on != i.2;
+            i.2 = on;
+        }
+        for o in self.outs.iter_mut() {
+            let on = pick.outs.contains(&o.0);
+            self.dirty |= on != o.3;
+            o.3 = on;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn chosen(&self) -> (Vec<String>, Vec<String>) {
+        (self.ins.iter().filter(|i| i.2).map(|i| i.1.clone()).collect(), self.outs.iter().filter(|o| o.3).map(|o| o.0.clone()).collect())
+    }
+
+    /// G(0) of the first input to every output chosen.
+    #[cfg(test)]
+    pub fn gains_now(&mut self) -> Vec<f64> {
+        self.compute();
+        while self.settle.is_none() {
+            self.compute();
+        }
+        let g = self.lti.as_ref().unwrap();
+        (0..g.ny()).map(|i| (g.freq(1e-6)[(i, 0)].re * 1e6).round() / 1e6).collect()
+    }
+
+    /// The plant's own analysis is shown: set the 3-D view up again next time.
+    pub fn leave(&mut self) {
+        self.view_gen = u64::MAX;
     }
 
     fn compute(&mut self) {
@@ -692,10 +696,10 @@ impl DiagramLinear {
         self.julia_file = (std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&file, &self.julia).is_ok()).then_some(file);
     }
 
-    /// The page. Returns true when the user switched to *Plant only*.
+    /// The Linearisation page for the whole diagram.
     pub fn ui(&mut self, ui: &mut Ui, shared: &mut Shared, deco: &mut dyn FnMut(&mut Ui, Slot), sys: &mut SystemPanel,
-              view: &mut View3D) -> bool {
-        let mut to_plant = false;
+              view: &mut View3D) {
+        self.follow(&shared.pick);
         let mut ch = false;
         if let Some(s) = self.search.as_ref().and_then(|r| r.poll(std::time::Duration::ZERO)) {
             self.settle = Some(s);
@@ -705,19 +709,6 @@ impl DiagramLinear {
         controls_panel(ui, "lm_controls", |ui| {
             deco(ui, Slot::Header);
             sys.ui(ui, &shared.registry, &mut shared.model);
-            to_plant = scope_switch(ui, &mut self.scope, true);
-            ui.separator();
-            ui.heading("Inputs");
-            small_hint(ui, "The diagram's source blocks (r).");
-            for i in self.ins.iter_mut() {
-                ch |= ui.checkbox(&mut i.2, i.1.as_str()).changed();
-            }
-            ui.heading("Outputs");
-            small_hint(ui, "The signals on the diagram's Scopes (y).");
-            for o in self.outs.iter_mut() {
-                let label = if o.2.is_empty() { o.0.clone() } else { format!("{} [{}]", o.0, o.2) };
-                ch |= ui.checkbox(&mut o.3, label).changed();
-            }
             ui.separator();
             ch |= self.view.controls(ui, &self.names);
         });
@@ -758,10 +749,9 @@ impl DiagramLinear {
             } else if self.ins.iter().any(|i| i.2) && self.outs.iter().any(|o| o.3) {
                 ui.label(if self.search.is_some() { "The linear model follows when the operating point is found." } else { "No linear model: see above." });
             } else {
-                ui.label("Tick an input and an output on the left.");
+                ui.label("Choose an input and an output at the top.");
             }
         });
-        to_plant
     }
 }
 

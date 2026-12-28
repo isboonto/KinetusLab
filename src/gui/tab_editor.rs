@@ -531,7 +531,7 @@ mod tests {
 
     fn shared_stub(dir: &Path) -> Shared {
         Shared { registry: Registry::new(dir.join("list")), status: String::new(), to_editor: None, follow_builder: false, analysis_empty: true,
-                 model: SharedModel::new(), loop_spec: super::super::loop_diagram::LoopSpec::new(), julia: super::super::julia_run::JuliaHost::new(),
+                 model: SharedModel::new(), pick: Default::default(), loop_spec: super::super::loop_diagram::LoopSpec::new(), julia: super::super::julia_run::JuliaHost::new(),
                  timing: Default::default(), link: Default::default(), app_req: vec![], open: [false; 3] }
     }
 }

@@ -63,6 +63,10 @@ pub struct FreqTab {
     amp_pending: bool,
     /// the driven joint's Coulomb friction on the input side, and its unit (F177)
     friction: Option<(f64, &'static str)>,
+    /// the whole diagram was shown in the last frame
+    whole: bool,
+    /// what to do about an unstable plant (depends on the diagram)
+    unstable_hint: &'static str,
 }
 
 fn round125(x: f64, up: bool) -> f64 {
@@ -115,6 +119,8 @@ impl FreqTab {
             diverged_note: None,
             amp_pending: false,
             friction: None,
+            whole: false,
+            unstable_hint: "",
         }
     }
 
@@ -189,8 +195,7 @@ impl FreqTab {
         if let Some(bad) = poles.iter().find(|z| z.re > tol) {
             self.refusal = Some(format!(
                 "The operating point is unstable (pole at s = {}). A sinusoidal steady state does not exist, \
-                 so the frequency response cannot be measured experimentally — the output would grow without bound. \
-                 Stabilise it first with a controller in KinetusLab (then analyse the whole diagram), or choose a stable system.", core::fmt_c(*bad)));
+                 so the frequency response cannot be measured experimentally: the output would grow without bound. {}", core::fmt_c(*bad), self.unstable_hint));
         }
         let mags: Vec<f64> = poles.iter().map(|z| z.norm()).filter(|m| *m > 1e-6).collect();
         if self.auto_range {
@@ -512,19 +517,42 @@ impl FreqTab {
 
     /// `deco` draws the workspace's shared parts: the header at the top of the controls and the
     /// graph-tab strip above the plots.
-    pub fn ui(&mut self, ui: &mut Ui, shared: &mut Shared, deco: &mut dyn FnMut(&mut Ui, Slot)) {
-        self.poll(shared);
+    pub fn ui(&mut self, ui: &mut Ui, shared: &mut Shared, diagram: &mut super::response::DiagramResponse,
+              deco: &mut dyn FnMut(&mut Ui, Slot)) {
+        if !shared.pick.whole() {
+            self.poll(shared);
+        }
         let mut reanalyse = false;
         let mut start = false;
         self.sys.sync(&shared.registry, &mut shared.model);
+        // (the page may just have loaded another plant: its own inputs and outputs)
+        shared.pick.follow(&shared.registry, &shared.model);
+        // the KinetusLab diagram as a whole (closed loop), unless Plant only is chosen
+        if shared.pick.whole() {
+            if !std::mem::replace(&mut self.whole, true) {
+                self.cancel();
+            }
+            return diagram.freq_page(ui, shared, deco, &mut self.sys, &mut self.view);
+        }
+        if std::mem::take(&mut self.whole) {
+            diagram.leave();
+            self.seen_gen = u64::MAX;
+        }
+        reanalyse |= self.io.take(&shared.pick.plant);
+        self.unstable_hint = if shared.pick.whole_possible() {
+            "Choose Whole diagram at the top to measure the loop with its controller."
+        } else if self.sys.sel == SysSel::Builder {
+            "Stabilise it with a controller in KinetusLab, with a source block and a Scope, then choose Whole diagram at the top."
+        } else {
+            "Choose a stable system, or build its loop with a controller in KinetusLab and analyse the whole diagram."
+        };
         if super::common::io_guard(ui, shared, &mut self.sys, true, deco) {
             return;
         }
         controls_panel(ui, "work_controls", |ui| {
             deco(ui, Slot::Header);
             self.sys.ui(ui, &shared.registry, &mut shared.model);
-            let (i_in, i_out) = (self.io.i_in, self.io.i_out);
-            self.sys.mechanics_note(ui, &shared.registry, i_in, i_out);
+            self.sys.mechanics_note(ui, &shared.registry, shared.pick.whole_possible());
             if self.sys.generation != self.seen_gen {
                 self.seen_gen = self.sys.generation;
                 if let Some(p) = self.sys.plant.clone() {
@@ -538,8 +566,6 @@ impl FreqTab {
                 }
                 reanalyse = true;
             }
-            ui.separator();
-            reanalyse |= self.io.ui(ui, "freq", "Signals");
             ui.separator();
             ui.heading("Sweep");
             // Run (or Stop) at the top of the sweep's settings, so it is in view on a laptop (audit 2026-12-11 #10)

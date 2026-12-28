@@ -550,8 +550,8 @@ impl SystemPanel {
     }
 
     /// F180: under the SYSTEM card, for a Model Builder model with signal blocks, one line saying
-    /// that this page uses the mechanics only (the plant's input `i_in` → output `i_out`).
-    pub fn mechanics_note(&mut self, ui: &mut Ui, reg: &Registry, i_in: usize, i_out: usize) {
+    /// that the page leaves them out (`whole`: the whole diagram could be chosen instead).
+    pub fn mechanics_note(&mut self, ui: &mut Ui, reg: &Registry, whole: bool) {
         let Some(p) = self.plant.clone() else { return };
         if self.sig_blocks.0 != self.generation {
             let names = match &self.sel {
@@ -563,14 +563,12 @@ impl SystemPanel {
             self.sig_blocks = (self.generation, names);
         }
         let names = &self.sig_blocks.1;
-        if names.is_empty() || i_in >= p.inputs.len() || i_out >= p.outputs.len() {
+        if names.is_empty() || p.inputs.is_empty() {
             return;
         }
-        let unit = |u: Option<&str>| u.map(|u| format!(" [{u}]")).unwrap_or_default();
         let list = if names.len() > 4 { format!("{}, …", names[..4].join(", ")) } else { names.join(", ") };
-        ui.label(RichText::new(format!("This page uses the mechanics only: {}{} → {}{}. The other blocks ({list}: signal \
-                                        blocks, circuits) run only in KinetusLab.", p.inputs[i_in], unit(p.input_unit(i_in)), p.outputs[i_out].name,
-                                       unit(p.output_unit(i_out)))).small().color(pal().warn));
+        let include = if whole { " Choose Whole diagram above to include them." } else { "" };
+        ui.label(RichText::new(format!("Plant only: the other blocks ({list}) are left out.{include}")).small().color(pal().warn));
     }
 
     /// The System Builder design behind the current system, if it came from the builder.
@@ -764,10 +762,9 @@ impl SystemPanel {
             ui.add(egui::Label::new(RichText::new(&name).size(16.0).strong().color(accent)).wrap());
             if linked {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Follows every edit · signal blocks run only in KinetusLab").small().weak())
-                        .on_hover_text("The pages see the plant: actuator inputs → sensor outputs. KinetusLab's signal blocks \
-                                        (PID, Scopes, sources) run only there; the pages of this window bring their \
-                                        own input signals and controller.");
+                    ui.label(RichText::new("Follows every edit in KinetusLab").small().weak())
+                        .on_hover_text("The strip at the top of this window says what the pages analyse: the whole diagram with its \
+                                        controller, or the plant only, and from which input to which output.");
                 });
                 if let Some(s) = builtin_combo(ui, "card", "Analyse a built-in system instead", &self.sel, reg) {
                     CARD_PICK.with(|p| *p.borrow_mut() = Some(s));
@@ -914,47 +911,56 @@ pub fn design_sliders(ui: &mut Ui, d: &mut Design) -> bool {
 // Input/output selection
 // ---------------------------------------------------------------------------
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct IoSelect {
     pub i_in: usize,
     pub i_out: usize,
     names: (Vec<String>, Vec<String>),
+    /// chosen by the user: kept by name when the model changes
+    picked: bool,
 }
 
 impl IoSelect {
     pub fn sync(&mut self, p: &Plant) {
         let names = (p.inputs.clone(), p.output_names());
         if names != self.names {
+            let find = |list: &[String], old: Option<&String>| old.and_then(|o| list.iter().position(|n| n == o));
+            let kept = (find(&names.0, self.names.0.get(self.i_in)), find(&names.1, self.names.1.get(self.i_out)));
+            match kept {
+                (Some(i), Some(o)) if self.picked => (self.i_in, self.i_out) = (i, o),
+                _ => (self.i_in, self.i_out, self.picked) = (p.default_input, p.default_output, false),
+            }
             self.names = names;
-            self.i_in = p.default_input;
-            self.i_out = p.default_output;
         }
         self.i_in = self.i_in.min(p.nu().saturating_sub(1));
         self.i_out = self.i_out.min(p.outputs.len().saturating_sub(1));
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, id: &str, title: &str) -> bool {
-        let mut changed = false;
-        ui.heading(title);
-        egui::Grid::new((id, "io")).num_columns(2).show(ui, |ui| {
-            ui.label("Input u (actuator)");
-            let txt = self.names.0.get(self.i_in).cloned().unwrap_or("(no actuators)".into());
-            egui::ComboBox::from_id_salt((id, "in")).selected_text(txt).show_ui(ui, |ui| {
-                for (i, n) in self.names.0.iter().enumerate() {
-                    changed |= ui.selectable_value(&mut self.i_in, i, n).changed();
-                }
-            });
-            ui.end_row();
-            ui.label("Output y");
-            let txt = self.names.1.get(self.i_out).cloned().unwrap_or_default();
-            egui::ComboBox::from_id_salt((id, "out")).selected_text(txt).show_ui(ui, |ui| {
-                for (i, n) in self.names.1.iter().enumerate() {
-                    changed |= ui.selectable_value(&mut self.i_out, i, n).changed();
-                }
-            });
-            ui.end_row();
-        });
-        changed
+    pub fn names(&self) -> (Vec<String>, Vec<String>) {
+        self.names.clone()
+    }
+
+    pub fn out_name(&self) -> Option<&str> {
+        self.names.1.get(self.i_out).map(String::as_str)
+    }
+
+    pub fn find_out(&self, name: &str) -> Option<usize> {
+        self.names.1.iter().position(|n| n == name)
+    }
+
+    /// The user's choice.
+    pub fn choose(&mut self, i_in: usize, i_out: usize) {
+        self.picked |= (i_in, i_out) != (self.i_in, self.i_out);
+        (self.i_in, self.i_out) = (i_in, i_out);
+    }
+
+    /// A page takes over the window's choice (`super::pick::Pick`); true when it changed.
+    pub fn take(&mut self, from: &IoSelect) -> bool {
+        let new = (self.i_in, self.i_out) != (from.i_in, from.i_out) || self.names != from.names;
+        if new {
+            *self = from.clone();
+        }
+        new
     }
 }
 
@@ -1871,8 +1877,9 @@ pub fn small_hint(ui: &mut Ui, s: &str) {
 pub fn io_problem(p: &Plant, need_input: bool) -> Option<String> {
     if p.nx == 0 {
         return Some(format!("'{}' has no moving parts (no joints), so there is nothing to simulate or analyse on \
-                             this page. In KinetusLab, connect a joint between the World Frame and a Solid; \
-                             a model with only signal blocks runs there (▶ Run).", p.name));
+                             this page. In KinetusLab, connect a joint between the World Frame and a Solid. \
+                             A model with only signal blocks has no plant: with a source block and a Scope, choose Whole \
+                             diagram at the top.", p.name));
     }
     if p.outputs.is_empty() {
         return Some(format!("'{}' has no outputs to plot. In KinetusLab, tick a joint's Sensing (angle / rate) \
@@ -1880,7 +1887,7 @@ pub fn io_problem(p: &Plant, need_input: bool) -> Option<String> {
     }
     if need_input && p.nu() == 0 {
         return Some(format!("'{}' has no actuator, so this page cannot drive it. In KinetusLab, tick a joint's \
-                             Actuation (torque / force input); in MJCF, add an <actuator>. The Time and Linearisation \
+                             Actuation (torque / force input); in MJCF, add an <actuator>. The Response and Linearisation \
                              pages still work: they show the free motion and the linear model without inputs.", p.name));
     }
     None
@@ -1904,7 +1911,7 @@ pub fn io_guard(ui: &mut Ui, shared: &mut super::Shared, sys: &mut SystemPanel, 
             ui.add_space(8.0);
             ui.label(RichText::new(msg).size(14.5));
             ui.add_space(8.0);
-            ui.label(RichText::new("Pick another model in System (top bar), or change this one and the page updates.").weak());
+            ui.label(RichText::new("Pick another system in the SYSTEM card on the left, or change this model and the page updates.").weak());
         });
     });
     true

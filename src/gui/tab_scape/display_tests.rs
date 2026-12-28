@@ -58,7 +58,7 @@ impl Win {
         let mut t = ScapeTab::new();
         t.scopes_float = false;
         let s = Shared { registry: common::Registry::new(dir), status: String::new(), to_editor: None, follow_builder: false, analysis_empty: true,
-                         model: common::SharedModel::new(), loop_spec: loop_diagram::LoopSpec::new(), julia: julia_run::JuliaHost::new(),
+                         model: common::SharedModel::new(), pick: Default::default(), loop_spec: loop_diagram::LoopSpec::new(), julia: julia_run::JuliaHost::new(),
                          timing: loop_diagram::Timing::default(), link: Default::default(), app_req: vec![], open: [false; 3] };
         Win { ctx, t, s, size: vec2(w, h), time: 0.0, seen: Painted::default() }
     }

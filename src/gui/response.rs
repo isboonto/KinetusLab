@@ -1,15 +1,16 @@
-//! WP2 (2026-12-14): the open-loop page's **Whole diagram** mode: the response of the KinetusLab
-//! diagram, plant and controller blocks together (the closed loop), from its source blocks to the
-//! signals on its Scopes.
+//! WP2 (2026-12-14): the response of the whole KinetusLab diagram, plant and controller blocks together
+//! (the closed loop), from its source blocks to the signals on its Scopes. The window's choice
+//! (`super::pick::Pick`) says which of them; one [`DiagramResponse`] serves two pages.
 //!
-//! * ⏱ Time: each ticked source in turn becomes a test step, the other sources hold their values
-//!   at t = 0 (`scape::Diagram::with_test_step`); a step array when several inputs and outputs are
-//!   ticked.
-//! * 〰 Bode: a stepped sine on each ticked source (`scape::Diagram::sine_point`) over the curve of
-//!   the linearised loop (`scape::Diagram::linear_loop`); for several inputs or outputs the Bode
-//!   array (rows = outputs, columns = inputs) beside the σ plot (the singular values of G(jω)).
+//! * Response ([`DiagramResponse::time_page`]): each chosen source in turn becomes a test step, the
+//!   other sources hold their values at t = 0 (`scape::Diagram::with_test_step`); a step array when
+//!   several inputs and outputs are chosen.
+//! * Frequency response ([`DiagramResponse::freq_page`]): a stepped sine on each chosen source
+//!   (`scape::Diagram::sine_point`) over the curve of the linearised loop
+//!   (`scape::Diagram::linear_loop`); for several inputs or outputs the Bode array (rows = outputs,
+//!   columns = inputs) beside the σ plot (the singular values of G(jω)).
 //!
-//! The runs are KinetusLab's own simulation, on worker threads. The page also shows the Julia
+//! The runs are KinetusLab's own simulation, on worker threads. The pages also show the Julia
 //! commands that do the same (user, 2026-12-14: each analysis shows its Julia commands).
 
 use std::collections::HashMap;
@@ -22,27 +23,10 @@ use num_complex::Complex64;
 
 use super::Shared;
 use super::common::*;
+use super::pick::Pick;
 use super::view3d::View3D;
 use crate::core::{self, fmt};
 use crate::scape::{Diagram, LoopLinear};
-
-/// What the open-loop page analyses.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Scope {
-    /// the KinetusLab diagram with its controller blocks (closed loop)
-    Diagram,
-    /// the plant only: actuator inputs → sensor outputs (the page as before WP2)
-    Plant,
-}
-
-/// The Whole diagram mode's views.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum View {
-    /// a test step, run on the diagram
-    Time,
-    /// a stepped sine on the diagram, over the linearised loop's curve
-    Bode,
-}
 
 /// An array larger than this (rows or columns) shows σ and one chosen entry.
 const ARRAY_MAX: usize = 3;
@@ -142,10 +126,11 @@ struct Bode {
     array_phase: bool,
     /// the entry shown beside σ for an array above 3 × 3: (output, input) names
     entry: (String, String),
+    /// the inputs or outputs chosen changed: write the summary again
+    stale: bool,
 }
 
 pub struct DiagramResponse {
-    pub scope: Scope,
     setup: Option<Setup>,
     seen: u64,
     /// the search for the operating point while it runs, and the inputs whose step time follows it
@@ -163,8 +148,9 @@ pub struct DiagramResponse {
     julia_file: Option<std::path::PathBuf>,
     error: Option<String>,
     rerun: bool,
-    pub view: View,
     bode: Bode,
+    /// the page (0 Response, 1 Frequency response) whose 3-D view was set up last, and for which plant
+    entered: (u8, u64),
 }
 
 fn bode_hook() -> bool {
@@ -174,12 +160,12 @@ fn bode_hook() -> bool {
 impl DiagramResponse {
     pub fn new() -> Self {
         DiagramResponse {
-            scope: Scope::Diagram, setup: None, seen: u64::MAX, search: None, fresh: vec![], ins: vec![], outputs: vec![], duration: 5.0, auto: true,
+            setup: None, seen: u64::MAX, search: None, fresh: vec![], ins: vec![], outputs: vec![], duration: 5.0, auto: true,
             job: None, res: vec![], summary: vec![], julia: String::new(), julia_file: None, error: None, rerun: false,
-            view: View::Time,
+            entered: (u8::MAX, u64::MAX),
             bode: Bode { lo: 0.1, hi: 100.0, n: 15, settle: 10.0, auto_range: true, lin: HashMap::new(), lin_seen: u64::MAX,
                          sweeps: vec![], job: None, summary: vec![], julia: String::new(), julia_file: None, array_phase: false,
-                         entry: (String::new(), String::new()) },
+                         entry: (String::new(), String::new()), stale: false },
         }
     }
 
@@ -188,45 +174,35 @@ impl DiagramResponse {
         self.ins.iter().filter(|i| i.on).cloned().collect()
     }
 
+    #[cfg(test)]
+    pub fn chosen(&self) -> (Vec<String>, Vec<String>) {
+        (self.on().into_iter().map(|i| i.name).collect(), self.outputs.clone())
+    }
+
     /// The ticked outputs as indices into `Setup::outputs`.
     fn shown(&self) -> Vec<usize> {
         let Some(s) = &self.setup else { return vec![] };
         s.outputs.iter().enumerate().filter(|(_, o)| self.outputs.contains(&o.0)).map(|(k, _)| k).collect()
     }
 
-    /// Keep up with the KinetusLab diagram. True when the page can analyse it (a diagram with a
-    /// source block and a Scope signal, shown in the Analysis window).
-    pub fn available(&mut self, shared: &Shared) -> bool {
-        self.follow(&shared.registry, &shared.model.sel)
-    }
-
-    fn follow(&mut self, reg: &super::common::Registry, sel: &SysSel) -> bool {
-        if *sel != SysSel::Builder {
-            return false;
-        }
-        if reg.live_diagram_version != self.seen {
-            self.seen = reg.live_diagram_version;
+    /// Keep up with the KinetusLab diagram and with the inputs and outputs chosen.
+    pub fn follow(&mut self, pick: &Pick) {
+        let new = pick.seen != self.seen;
+        if new {
+            self.seen = pick.seen;
             // the measured points (and a sweep still running) belong to the diagram before
             if let Some(j) = self.bode.job.take() {
                 j.cancel.store(true, Ordering::Relaxed);
             }
             self.bode.sweeps.clear();
-            self.setup = reg.live_diagram.as_ref().zip(reg.live.as_ref()).map(|(d, (name, _))| {
-                let flat = d.flat();
-                let (_, names) = d.flat_names();
-                let outputs = flat.scope_signals().into_iter().map(|(n, r)| {
-                    let unit = flat.port(&r).map(|p| p.unit).unwrap_or("").to_string();
-                    (names.get(&n).cloned().unwrap_or_else(|| n.clone()), n, unit, flat.is_reference(&r))
-                }).collect();
-                Setup { name: name.clone(), inputs: flat.test_inputs(), outputs, stop_time: d.stop_time, flat, settle: None }
+            self.setup = pick.diagram.as_ref().map(|d| Setup {
+                name: d.name.clone(), flat: d.flat.clone(), inputs: d.inputs.clone(), outputs: d.outputs.clone(),
+                stop_time: d.stop_time, settle: None,
             });
             self.search = None;
             self.fresh.clear();
-            if bode_hook() {
-                self.view = View::Bode;
-            }
             if let Some(s) = &self.setup {
-                // keep the inputs (and their settings) that still exist; a new one takes its own step
+                // keep the settings of the inputs that still exist; a new one takes its own step
                 let old = std::mem::take(&mut self.ins);
                 for (id, n) in &s.inputs {
                     let keep = old.iter().find(|i| i.name == *n);
@@ -240,34 +216,98 @@ impl DiagramResponse {
                         None => InSel { name: n.clone(), id: *id, on: false, amp, t0, sine },
                     });
                 }
-                if !self.ins.iter().any(|i| i.on) {
-                    if let Some(i) = self.ins.first_mut() {
-                        i.on = true;
-                    }
-                }
-                // MUJOCO_LAB_RESPONSE_INPUTS=all ticks every input (screenshots)
-                if std::env::var("MUJOCO_LAB_RESPONSE_INPUTS").is_ok_and(|v| v == "all") {
-                    self.ins.iter_mut().for_each(|i| i.on = true);
-                }
-                self.outputs.retain(|o| s.outputs.iter().any(|x| x.0 == *o));
-                if self.outputs.is_empty() {
-                    // the first signal that is not a reference (a reference to itself is 1)
-                    let first = s.outputs.iter().find(|o| !o.3).or(s.outputs.first());
-                    if std::env::var("MUJOCO_LAB_RESPONSE_INPUTS").is_ok_and(|v| v == "all") {
-                        self.outputs.extend(s.outputs.iter().filter(|o| !o.3).map(|o| o.0.clone()));
-                    }
-                    if self.outputs.is_empty() {
-                        self.outputs.extend(first.map(|o| o.0.clone()));
-                    }
-                }
                 self.duration = s.stop_time;
-                self.find_settle(super::linear_model::settle_wait());
             }
+        }
+        // the window's choice
+        let mut ch_in = false;
+        for i in self.ins.iter_mut() {
+            let on = pick.ins.contains(&i.name);
+            ch_in |= on != i.on;
+            i.on = on;
+        }
+        let ch_out = self.outputs != pick.outs;
+        if ch_out {
+            self.outputs = pick.outs.clone();
+        }
+        if new && self.setup.is_some() {
+            self.find_settle(super::linear_model::settle_wait());
+        } else if ch_in || ch_out {
+            self.rerun |= ch_in && self.auto;
+            self.bode.stale = true;
+            self.summary = self.summary_items();
         }
         if let Some(s) = self.search.as_ref().and_then(|r| r.poll(std::time::Duration::ZERO)) {
             self.settled(s);
         }
-        self.setup.as_ref().is_some_and(|s| !s.inputs.is_empty() && !s.outputs.is_empty())
+    }
+
+    /// The page's 3-D view shows the plant; on Response, the last run too.
+    fn enter(&mut self, page: u8, sys: &SystemPanel, view: &mut View3D) {
+        if self.entered == (page, sys.generation) {
+            return;
+        }
+        self.entered = (page, sys.generation);
+        if let Some(p) = &sys.plant {
+            view.set_plant(p);
+        }
+        if let Some(r) = self.res.first().filter(|_| page == 0) {
+            view.set_trajectory(r.t.clone(), r.qpos.clone(), true);
+        }
+    }
+
+    /// Another page's own plant analysis is shown: set the 3-D view up again next time.
+    pub fn leave(&mut self) {
+        self.entered = (u8::MAX, u64::MAX);
+    }
+
+    /// Response as CSV columns: t, then every chosen input → output.
+    pub fn csv_time(&self) -> (String, Vec<(String, Vec<f64>)>) {
+        let mut cols: Vec<(String, Vec<f64>)> = vec![];
+        for r in &self.res {
+            // (a run that ended early is shorter: its columns get their own t)
+            if !cols.iter().any(|c| c.1 == r.t) {
+                cols.push((if cols.is_empty() { "t".into() } else { format!("t[{}]", r.input) }, r.t.clone()));
+            }
+            cols.push((format!("step[{}]", r.input), r.t.iter().map(|&t| if t >= r.t0 { r.v0 + r.amp } else { r.v0 }).collect()));
+            for o in &self.outputs {
+                if let Some((n, _, y)) = r.traces.iter().find(|t| t.0 == *o) {
+                    cols.push((format!("{n}[from {}]", r.input), y.clone()));
+                }
+            }
+        }
+        ("diagram_response.csv".into(), cols)
+    }
+
+    /// Frequency response as CSV columns: the measured points, or the linearised loop's curve before a sweep.
+    pub fn csv_bode(&self) -> (String, Vec<(String, Vec<f64>)>) {
+        let mut cols: Vec<(String, Vec<f64>)> = vec![];
+        let Some(s) = &self.setup else { return ("diagram_bode.csv".into(), cols) };
+        let measured = self.on().iter().any(|i| self.shown().iter().any(|&k| !self.measured(&i.name, k).is_empty()));
+        for i in self.on() {
+            for k in self.shown() {
+                let (w, g, p): (Vec<f64>, Vec<f64>, Vec<f64>) = if measured {
+                    let mut last = None;
+                    let pts = self.measured(&i.name, k);
+                    (pts.iter().map(|p| p.0).collect(), pts.iter().map(|p| db(p.1)).collect(),
+                     pts.iter().map(|p| { let u = core::unwrap_deg(last, p.2); last = Some(u); u }).collect())
+                } else {
+                    let Some(c) = self.lin_curve(&i.name, k) else { continue };
+                    c
+                };
+                if w.is_empty() {
+                    continue;
+                }
+                let pair = format!("{} -> {}", i.name, s.outputs[k].0);
+                if !cols.iter().any(|c| c.1 == w) {
+                    cols.push((if cols.is_empty() { "omega_rad_s".into() } else { format!("omega_rad_s[{pair}]") }, w));
+                }
+                let how = if measured { "measured" } else { "linear" };
+                cols.push((format!("gain_dB_{how}[{pair}]"), g));
+                cols.push((format!("phase_deg_{how}[{pair}]"), p));
+            }
+        }
+        ("diagram_bode.csv".into(), cols)
     }
 
     /// Search for the operating point; the page goes on without it after `wait`.
@@ -510,78 +550,35 @@ impl DiagramResponse {
         it
     }
 
-    /// The page in this mode. Returns true when the user switched to *Plant only*.
-    pub fn ui(&mut self, ui: &mut Ui, shared: &mut Shared, deco: &mut dyn FnMut(&mut Ui, Slot), sys: &mut SystemPanel,
-              view: &mut View3D) -> bool {
+    /// The Response page for the whole diagram.
+    pub fn time_page(&mut self, ui: &mut Ui, shared: &mut Shared, deco: &mut dyn FnMut(&mut Ui, Slot), sys: &mut SystemPanel,
+                     view: &mut View3D) {
+        self.follow(&shared.pick);
+        self.enter(0, sys, view);
         self.poll(ui.ctx(), view);
-        let mut to_plant = false;
         let mut changed = false;
         controls_panel(ui, "resp_controls", |ui| {
             deco(ui, Slot::Header);
             sys.ui(ui, &shared.registry, &mut shared.model);
-            to_plant = scope_switch(ui, &mut self.scope, true);
             ui.separator();
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.view, View::Time, "⏱ Time (step)")
-                    .on_hover_text("A test step on each ticked input, run on the diagram");
-                ui.selectable_value(&mut self.view, View::Bode, "〰 Bode")
-                    .on_hover_text("A stepped sine on each ticked input, run on the diagram, over the linearised loop's curve");
-            });
-            let Some(s) = self.setup.clone() else { return };
-            let bode = self.view == View::Bode;
-            ui.heading("Inputs");
-            small_hint(ui, if bode { "Source blocks of the diagram: in turn, a sine about its value at t = 0 replaces each ticked one; \
-                                     the other sources keep their value at t = 0. Keep the amplitude small." }
-                           else { "Source blocks of the diagram: in turn, each ticked one becomes a test step; the other sources keep \
-                                   their value at t = 0. Keep the step small: the response is about the operating point." });
-            let mut ch_in = false;
-            egui::Grid::new("resp_inputs").num_columns(if bode { 2 } else { 3 }).show(ui, |ui| {
+            ui.heading("Test step");
+            small_hint(ui, "Each input chosen above becomes a step, one after the other; the other sources keep their value at t = 0. \
+                            Keep the step small: the response is about the operating point.");
+            egui::Grid::new("resp_inputs").num_columns(3).show(ui, |ui| {
                 ui.label("");
-                if bode {
-                    ui.label(RichText::new("amplitude").small());
-                } else {
-                    ui.label(RichText::new("step").small());
-                    ui.label(RichText::new("at t [s]").small());
-                }
+                ui.label(RichText::new("step").small());
+                ui.label(RichText::new("at t [s]").small());
                 ui.end_row();
-                for i in self.ins.iter_mut() {
-                    ch_in |= ui.checkbox(&mut i.on, i.name.as_str()).changed();
-                    if bode {
-                        ui.add(egui::DragValue::new(&mut i.sine).speed(0.01));
-                    } else {
-                        ch_in |= ui.add(egui::DragValue::new(&mut i.amp).speed(0.01)).changed();
-                        ch_in |= ui.add(egui::DragValue::new(&mut i.t0).speed(0.01).range(0.0..=self.duration)).changed();
-                    }
+                for i in self.ins.iter_mut().filter(|i| i.on) {
+                    ui.label(i.name.as_str());
+                    changed |= ui.add(egui::DragValue::new(&mut i.amp).speed(0.01)).changed();
+                    changed |= ui.add(egui::DragValue::new(&mut i.t0).speed(0.01).range(0.0..=self.duration)).changed();
                     ui.end_row();
                 }
             });
-            changed |= ch_in;
-            if bode {
-                ui.add_space(4.0);
-                self.bode_controls(ui);
-            }
             ui.separator();
-            ui.heading("Outputs");
-            small_hint(ui, "The signals on the diagram's Scopes.");
-            for (n, _, unit, reference) in &s.outputs {
-                let mut on = self.outputs.contains(n);
-                let label = if unit.is_empty() { n.clone() } else { format!("{n} [{unit}]") };
-                let r = ui.checkbox(&mut on, label);
-                let r = if *reference { r.on_hover_text("A reference signal (a source block's output)") } else { r };
-                if r.changed() {
-                    if on { self.outputs.push(n.clone()) } else { self.outputs.retain(|o| o != n) }
-                    self.summary = self.summary_items();
-                    self.bode.summary = self.bode_summary();
-                }
-            }
-            if !bode {
-                ui.separator();
-                ui.checkbox(&mut self.auto, "Re-run on every change");
-            }
+            ui.checkbox(&mut self.auto, "Re-run on every change");
         });
-        if self.view == View::Bode {
-            return self.bode_ui(ui, shared, view) || to_plant;
-        }
         let mut go = false;
         egui::CentralPanel::default().show(ui, |ui| {
             let right = |ui: &mut Ui| {
@@ -611,7 +608,6 @@ impl DiagramResponse {
         if (changed && self.auto) || go || std::mem::take(&mut self.rerun) {
             self.start();
         }
-        to_plant
     }
 
     /// The search for the operating point: how far it is, or *Try again*.
@@ -626,14 +622,14 @@ impl DiagramResponse {
     fn plots(&self, ui: &mut Ui, cursor: Option<f64>) {
         if self.res.is_empty() {
             if self.job.is_none() && self.error.is_none() && self.search.is_none() {
-                ui.label("Tick an input and press ▶ Run.");
+                ui.label("Choose an input at the top and press ▶ Run.");
             }
             return;
         }
         let Some(s) = &self.setup else { return };
         let shown = self.shown();
         if shown.is_empty() {
-            ui.label("Tick an output on the left.");
+            ui.label("Choose an output at the top.");
             return;
         }
         if self.res.len() == 1 {
@@ -836,7 +832,7 @@ impl DiagramResponse {
         });
         ui.checkbox(&mut b.auto_range, "Range and settle time from the loop's poles")
             .on_hover_text("ω from 0.2 × the slowest to 5 × the fastest pole (below 0.05/h); settle 5/σ of the slowest decaying pole, \
-                            then 4 periods are measured (as the Frequency response page)");
+                            then 4 periods are measured");
         if b.hi <= b.lo {
             b.hi = b.lo * 10.0;
         }
@@ -1135,8 +1131,35 @@ impl DiagramResponse {
         it
     }
 
-    fn bode_ui(&mut self, ui: &mut Ui, shared: &mut Shared, view: &mut View3D) -> bool {
+    /// The Frequency response page for the whole diagram.
+    pub fn freq_page(&mut self, ui: &mut Ui, shared: &mut Shared, deco: &mut dyn FnMut(&mut Ui, Slot), sys: &mut SystemPanel,
+                     view: &mut View3D) {
+        self.follow(&shared.pick);
+        self.enter(1, sys, view);
         self.poll_bode(ui.ctx());
+        controls_panel(ui, "resp_controls", |ui| {
+            deco(ui, Slot::Header);
+            sys.ui(ui, &shared.registry, &mut shared.model);
+            ui.separator();
+            ui.heading("Sine sweep");
+            small_hint(ui, "Each input chosen above becomes a sine about its value at t = 0, one after the other; the other sources \
+                            keep their value at t = 0. Keep the amplitude small.");
+            egui::Grid::new("bode_inputs").num_columns(2).show(ui, |ui| {
+                ui.label("");
+                ui.label(RichText::new("amplitude").small());
+                ui.end_row();
+                for i in self.ins.iter_mut().filter(|i| i.on) {
+                    ui.label(i.name.as_str());
+                    ui.add(egui::DragValue::new(&mut i.sine).speed(0.01));
+                    ui.end_row();
+                }
+            });
+            ui.add_space(4.0);
+            self.bode_controls(ui);
+        });
+        if std::mem::take(&mut self.bode.stale) {
+            self.bode.summary = self.bode_summary();
+        }
         // screenshot hook: MUJOCO_LAB_RESPONSE_VIEW=bode runs the sweep once
         if bode_hook() && self.bode.sweeps.is_empty() && self.bode.job.is_none() && self.bode.julia.is_empty() {
             self.ensure_lin();
@@ -1147,12 +1170,12 @@ impl DiagramResponse {
         egui::CentralPanel::default().show(ui, |ui| {
             let right = |ui: &mut Ui| {
                 ui.horizontal(|ui| {
-                    let run = ui.add_enabled(!unstable, egui::Button::new(RichText::new("▶ Run the sweep").strong())
-                        .fill(pal().ok.gamma_multiply(0.85)).min_size(egui::vec2(160.0, 30.0)))
-                        .on_hover_text("Each input and frequency is a run of the whole diagram with the sine on that input")
-                        .on_disabled_hover_text("The loop is unstable: a sine has no steady state");
-                    go |= run.clicked();
-                    ui.label(RichText::new("〰 Bode of the whole diagram").heading().color(pal().heading));
+                    if unstable {
+                        run_button_off(ui, "The loop is unstable: a sine has no steady state");
+                    } else {
+                        go |= run_button(ui, "Run the sweep: each input and frequency is a run of the whole diagram with the sine on that input");
+                    }
+                    ui.label(RichText::new("〰 Bode plot of the whole diagram").heading().color(pal().heading));
                 });
                 if let Some(j) = &self.bode.job {
                     let k = j.done.load(Ordering::Relaxed) as usize;
@@ -1165,6 +1188,9 @@ impl DiagramResponse {
                     });
                 }
                 self.settle_ui(ui);
+                if self.bode.sweeps.is_empty() && self.bode.job.is_none() && !unstable && !self.lins().is_empty() {
+                    ui.label(RichText::new("The dashed curve is the linearised loop. ▶ Run measures it on the simulation.").color(pal().muted));
+                }
                 results_box(ui, &self.bode.summary, "resp_bode_summary");
                 math_link_row(ui);
                 if let Some(msg) = julia_box(ui, &self.bode.julia, self.bode.julia_file.as_deref(), "resp_bode_julia") {
@@ -1177,7 +1203,6 @@ impl DiagramResponse {
         if go {
             self.start_bode();
         }
-        false
     }
 
     fn bode_plots(&mut self, ui: &mut Ui) {
@@ -1185,7 +1210,7 @@ impl DiagramResponse {
         let shown = self.shown();
         let on = self.on();
         if shown.is_empty() || on.is_empty() {
-            ui.label("Tick an input and an output on the left.");
+            ui.label("Choose an input and an output at the top.");
             return;
         }
         if shown.len() == 1 && on.len() == 1 {
@@ -1277,8 +1302,10 @@ impl DiagramResponse {
                     .color(pal().th).width(1.8).style(LineStyle::dashed_loose()));
             }
             let v = self.points_xy(input, k, mag, curve.as_ref());
-            pu.add(Points::new(format!("{tag} (MuJoCo, whole diagram)"), v).color(pal().mj).radius(4.0)
-                .shape(MarkerShape::Circle).filled(true));
+            if !v.is_empty() {
+                pu.add(Points::new(format!("{tag} (MuJoCo, whole diagram)"), v).color(pal().mj).radius(4.0)
+                    .shape(MarkerShape::Circle).filled(true));
+            }
         });
     }
 
@@ -1452,21 +1479,6 @@ impl DiagramResponse {
     }
 }
 
-/// *What is analysed*: the whole diagram (closed loop) or the plant only. `diagram`: the whole
-/// diagram can be analysed. Returns true when the user picked *Plant only*.
-pub fn scope_switch(ui: &mut Ui, scope: &mut Scope, diagram: bool) -> bool {
-    if !diagram {
-        return false;
-    }
-    let before = *scope;
-    ui.label(RichText::new("What is analysed").strong());
-    ui.radio_value(scope, Scope::Diagram, "Whole diagram (with its controller blocks)")
-        .on_hover_text("The KinetusLab diagram as it runs: plant and signal blocks together, so a loop is closed");
-    ui.radio_value(scope, Scope::Plant, "Plant only (actuators → sensors)")
-        .on_hover_text("The mechanics alone: the page's own input signal drives an actuator");
-    before == Scope::Diagram && *scope == Scope::Plant
-}
-
 /// The folded *⨍ Julia commands* box (user, 2026-12-14: each analysis shows the Julia commands).
 /// The pointer for what these pages do not draw (U1): loop margins, Nyquist and root locus.
 pub const MARGINS_IN_JULIA: &str = "Loop margins, Nyquist and root locus of a loop L(s) = C(s)G(s): in Julia, \
@@ -1547,17 +1559,18 @@ mod tests {
         d
     }
 
-    /// The page after the diagram changed to `d`, as `available` sees it.
-    fn show(r: &mut DiagramResponse, reg: &mut Registry, model: &mut SharedModel, d: &Diagram) {
+    /// The page after the diagram changed to `d`.
+    fn show(r: &mut DiagramResponse, pick: &mut Pick, reg: &mut Registry, model: &mut SharedModel, d: &Diagram) {
         reg.live = Some(("m".into(), String::new()));
         reg.live_diagram = Some(d.clone());
         reg.live_diagram_version += 1;
         model.sel = SysSel::Builder;
-        r.follow(reg, &model.sel);
+        pick.follow(reg, model);
+        r.follow(pick);
         // (on a busy computer the operating point comes later)
         while r.search.is_some() {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            r.follow(reg, &model.sel);
+            r.follow(pick);
         }
     }
 
@@ -1571,7 +1584,8 @@ mod tests {
         d.block_mut(r0).unwrap().kind = BKind::Step { t0: 0.1, y0: 1.0, y1: 2.0 };
         let (mut reg, mut m) = (Registry::new(std::env::temp_dir()), SharedModel::new());
         let mut r = DiagramResponse::new();
-        show(&mut r, &mut reg, &mut m, &d);
+        let mut pick = Pick::default();
+        show(&mut r, &mut pick, &mut reg, &mut m, &d);
         let Some(Settle::Settled { t, .. }) = r.setup.as_ref().unwrap().settle.clone() else { panic!("settles at y = 1") };
         let t0 = r.ins[0].t0;
         assert!(t0 >= t && r.duration >= d.stop_time + t, "the step at {t0} s, settled at {t} s");
@@ -1580,7 +1594,7 @@ mod tests {
         // the same diagram, out of time
         r.ins.clear();
         r.seen = u64::MAX;
-        r.follow(&reg, &m.sel);
+        r.follow(&pick);
         r.search = None;
         r.fresh = vec!["Ref".into()];
         r.ins[0].t0 = 0.1;
@@ -1601,8 +1615,8 @@ mod tests {
         let mut reg = Registry::new(std::env::temp_dir());
         let mut model_ = SharedModel::new();
         let mut r = DiagramResponse::new();
-        show(&mut r, &mut reg, &mut model_, &model(1));
-        r.view = View::Bode;
+        let mut pick = Pick::default();
+        show(&mut r, &mut pick, &mut reg, &mut model_, &model(1));
         r.ensure_lin();
         (r.bode.n, r.bode.settle) = (3, 1.0);
         r.start_bode();
@@ -1612,16 +1626,48 @@ mod tests {
         assert_eq!(r.bode.sweeps[0].points.len(), 3);
         r.start_bode();
         let cancel = r.bode.job.as_ref().unwrap().cancel.clone();
-        show(&mut r, &mut reg, &mut model_, &model(2));
+        show(&mut r, &mut pick, &mut reg, &mut model_, &model(2));
         assert!(r.bode.sweeps.is_empty() && r.bode.job.is_none() && cancel.load(Ordering::Relaxed), "the points were the old diagram's");
         r.ensure_lin();
-        r.outputs = r.setup.as_ref().unwrap().outputs.iter().map(|o| o.0.clone()).collect();
+        pick.outs = r.setup.as_ref().unwrap().outputs.iter().map(|o| o.0.clone()).collect();
+        r.follow(&pick);
         assert_eq!(r.shown().len(), 2);
         assert!(!r.bode_summary().is_empty());
-        r.ins.iter_mut().for_each(|i| i.on = false);
+        pick.ins.clear();
+        r.follow(&pick);
+        assert!(r.on().is_empty());
         let (lin, meas) = r.sigma();
         assert!(lin.is_none() && meas.is_empty());
         r.bode_summary();
+    }
+
+    /// CSV of the frequency response: the linearised curve before a sweep, the measured points after it
+    /// (a first-order lag: −3 dB and −45° at ω = 5 rad/s).
+    #[test]
+    fn bode_as_csv() {
+        let (mut reg, mut m, mut pick) = (Registry::new(std::env::temp_dir()), SharedModel::new(), Pick::default());
+        let mut r = DiagramResponse::new();
+        assert!(r.csv_bode().1.is_empty() && r.csv_time().1.is_empty());
+        show(&mut r, &mut pick, &mut reg, &mut m, &model(1));
+        r.ensure_lin();
+        let at = |c: &[(String, Vec<f64>)]| {
+            let k = (0..c[0].1.len()).min_by(|a, b| (c[0].1[*a] - 5.0).abs().total_cmp(&(c[0].1[*b] - 5.0).abs())).unwrap();
+            (c[0].1[k], c[1].1[k], c[2].1[k])
+        };
+        let want = |w: f64| (-10.0 * (1.0 + (w / 5.0) * (w / 5.0)).log10(), -(w / 5.0).atan().to_degrees());
+        let (_, c) = r.csv_bode();
+        assert!(c.len() == 3 && c[0].0 == "omega_rad_s" && c[1].0.starts_with("gain_dB_linear[Ref -> ") && c[2].0.starts_with("phase_deg_linear"));
+        let (w, g, p) = at(&c);
+        assert!((g - want(w).0).abs() < 1e-3 && (p - want(w).1).abs() < 1e-3, "{w}: {g} dB, {p} deg");
+        (r.bode.lo, r.bode.hi, r.bode.n, r.bode.settle) = (1.0, 25.0, 3, 2.0);
+        r.start_bode();
+        let sw = r.bode.job.as_ref().unwrap().rx.recv().unwrap();
+        r.bode.job = None;
+        r.bode.sweeps = sw;
+        let (_, c) = r.csv_bode();
+        assert!(c[0].1.len() == 3 && c[1].0.starts_with("gain_dB_measured"));
+        let (w, g, p) = at(&c);
+        assert!((w - 5.0).abs() < 1e-9 && (g - want(w).0).abs() < 0.05 && (p - want(w).1).abs() < 1.0, "{w}: {g} dB, {p} deg");
     }
 
     /// Gains only: no states, a flat response (A2).
@@ -1638,7 +1684,7 @@ mod tests {
         assert!((l.freq(10.0)[0].norm() - 3.0).abs() < 1e-6 && l.poles().is_empty());
         let mut reg = Registry::new(std::env::temp_dir());
         let mut p = DiagramResponse::new();
-        show(&mut p, &mut reg, &mut SharedModel::new(), &d);
+        show(&mut p, &mut Pick::default(), &mut reg, &mut SharedModel::new(), &d);
         p.ensure_lin();
         p.bode_summary();
         let (_, g, ph) = p.lin_curve("R", 0).unwrap();

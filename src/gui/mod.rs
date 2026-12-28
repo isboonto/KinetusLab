@@ -20,6 +20,7 @@ pub mod taskbar;
 mod tab_linear;
 mod tab_mechanics;
 mod tab_time;
+pub mod pick;
 pub mod response;
 pub mod linear_model;
 pub mod block_help;
@@ -47,6 +48,8 @@ pub struct Shared {
     pub analysis_empty: bool,
     /// the system all analysis tabs run
     pub model: common::SharedModel,
+    /// what they analyse of it: the whole diagram or the plant, from which input to which output
+    pub pick: pick::Pick,
     /// the Control page's loop (inputs, outputs, references, disturbances, Ts), shared by PID and Julia
     pub loop_spec: loop_diagram::LoopSpec,
     /// the Julia process the Control pages share (the PID runs in Julia too)
@@ -130,6 +133,8 @@ struct App {
     shared: Shared,
     time: tab_time::TimeTab,
     freq: tab_freq::FreqTab,
+    /// the whole KinetusLab diagram on the Response and Frequency response pages
+    diagram: response::DiagramResponse,
     linear: tab_linear::LinearTab,
     mechanics: tab_mechanics::MechanicsTab,
     builder: tab_scape::ScapeTab,
@@ -242,11 +247,12 @@ impl App {
             graph: Graph::Control,
             ctrl: CtrlMode::Julia,
             shared: Shared { registry: Registry::load(), status: "Ready".into(), to_editor: None, follow_builder: false, analysis_empty: true,
-                             model: common::SharedModel::new(), loop_spec: loop_diagram::LoopSpec::new(),
+                             model: common::SharedModel::new(), pick: Default::default(), loop_spec: loop_diagram::LoopSpec::new(),
                              julia: julia_run::JuliaHost::new(), timing: loop_diagram::Timing::default(),
                              link: Default::default(), app_req: vec![], open: [false; 3] },
             time: tab_time::TimeTab::new(),
             freq: tab_freq::FreqTab::new(),
+            diagram: response::DiagramResponse::new(),
             linear: tab_linear::LinearTab::new(),
             mechanics: tab_mechanics::MechanicsTab::new(),
             builder: tab_scape::ScapeTab::new(),
@@ -899,7 +905,14 @@ impl App {
     }
 
     fn export_csv(&mut self) {
+        let whole = self.shared.pick.whole();
+        if whole && self.graph == Graph::Linear {
+            self.shared.status = "The linear model of the whole diagram: its A, B, C, D are in ⨍ Julia commands (📋 Copy)".into();
+            return;
+        }
         let (name, cols) = match (self.graph, self.ctrl) {
+            (Graph::Time, _) if whole => self.diagram.csv_time(),
+            (Graph::Freq, _) if whole => self.diagram.csv_bode(),
             (Graph::Time, _) => self.time.csv(),
             (Graph::Freq, _) => self.freq.csv(),
             (Graph::Linear, _) => self.linear.csv(),
@@ -930,7 +943,7 @@ impl App {
                 ts: matches!(self.graph, Graph::Control).then_some(self.shared.loop_spec.ts),
                 integrator: p.model.integrator_name().to_string(),
                 record,
-                note: Some(format!("page: {page}")),
+                note: Some(format!("page: {page}{}", if whole && matches!(self.graph, Graph::Time | Graph::Freq) { ", the whole diagram" } else { "" })),
                 columns: Some(format!("the {page} page's signals, as named (t [s] or ω [rad/s] first)")),
                 ..Default::default()
             }
@@ -1085,8 +1098,8 @@ impl App {
                     let txt = if sel { txt.strong().color(theme::pal().heading) } else { txt };
                     if ui.add(egui::Button::selectable(sel, txt).frame_when_inactive(true).min_size(vec2(0.0, 32.0)))
                         .on_hover_text(match g {
-                            Graph::Time => format!("Step and Bode response from a chosen input to the outputs: the whole \
-                                diagram (any loops closed as drawn) or the plant alone (Ctrl+{})", k + 1),
+                            Graph::Time => format!("Step response from the input to the output chosen below (Ctrl+{})", k + 1),
+                            Graph::Freq => format!("Bode plot from the input to the output chosen below (Ctrl+{})", k + 1),
                             Graph::Mechanics => format!("The free-body diagram of each part, and the equations of motion (Ctrl+{})", k + 1),
                             _ => format!("Ctrl+{}", k + 1),
                         }).clicked() {
@@ -1096,12 +1109,28 @@ impl App {
             });
             ui.add_space(1.0);
         });
+        // what every page analyses: the system, the whole diagram or the plant, input → output
+        self.shared.pick.follow(&self.shared.registry, &self.shared.model);
+        egui::Panel::top("pick_strip").show(ui, |ui| {
+            ui.add_space(2.0);
+            let name = match (&self.shared.model.sel, &self.shared.registry.live) {
+                (common::SysSel::Builder, Some((n, _))) => n.clone(),
+                (s, _) => common::sel_label(s, &self.shared.registry),
+            };
+            let page = match g0 {
+                Graph::Mechanics => pick::PageUse::Mechanism,
+                Graph::Control => pick::PageUse::Controller,
+                _ => pick::PageUse::All,
+            };
+            self.shared.pick.strip(ui, &name, page);
+            ui.add_space(2.0);
+        });
         let mut deco = |_ui: &mut Ui, slot: common::Slot| match slot {
             common::Slot::Header => {}
         };
         match (g0, c0) {
-            (Graph::Time, _) => self.time.ui(ui, &mut self.shared, &mut deco),
-            (Graph::Freq, _) => self.freq.ui(ui, &mut self.shared, &mut deco),
+            (Graph::Time, _) => self.time.ui(ui, &mut self.shared, &mut self.diagram, &mut deco),
+            (Graph::Freq, _) => self.freq.ui(ui, &mut self.shared, &mut self.diagram, &mut deco),
             (Graph::Linear, _) => self.linear.ui(ui, &mut self.shared, &mut deco),
             (Graph::Mechanics, _) => self.mechanics.ui(ui, &mut self.shared, &mut deco),
             (Graph::Control, CtrlMode::Julia) => self.julia.ui(ui, &mut self.shared, &mut deco),
@@ -1837,13 +1866,13 @@ const GUIDE: &[(&str, &str)] = &[
     ("KinetusLab and its windows",
      "KinetusLab opens on the model's block diagram (Simscape and Simulink style): the MuJoCo library (physical blocks) and the Control library (signals).\nThe strip at the top of every window opens the others: KinetusLab, Analysis (the analysis pages), Model Editor (MJCF), Scopes and Julia Editor; the window you are in is the filled one. Closing KinetusLab quits the app; closing another window only closes it.\nEvery window opens full screen."),
     ("The Analysis window",
-     "One frame for every page. At the top: the menus, then the page tabs: Response, Frequency response, Linearisation, Control (Julia) and Mechanics.\nLeft column: the SYSTEM card first (the model every page runs: the KinetusLab diagram, a saved model or a built-in system; click its header to fold its parameters), then the settings of the page.\nTop right: the 3-D view, the Results box and the page header. Below: the plots.\nThe equations of the model are folded under ∑ Mathematical model (click to open).\nThe 3-D view keeps its camera when you switch pages."),
-    ("1 · Response",
-     "No controller: an input signal u(t) drives the plant. The block diagram is u(t) → (+ d_in) → G → (+ d_out) → y.\nClick u(t) for the input: step, impulse, ramp, sine, square or free response. Click d_in or d_out for a disturbance.\nClick the plant block to pick its input and output. Set the simulation time above the diagram.\nThe MuJoCo run (solid) is compared with the analytical or linearised model (dashed).\nRead rise time, overshoot and settling time. Use Free response with an initial condition to find the damping.\nKeep previous runs overlays results, so the effect of one parameter can be seen."),
+     "One frame for every page. At the top: the menus, then the page tabs: Response, Frequency response, Linearisation, Control (Julia) and Mechanics.\nUnder the tabs, the strip Analysing says what the pages analyse. You choose it once, for all pages.\nWhole diagram: the KinetusLab diagram with its controller, loops closed. The inputs are its source blocks, the outputs the signals on its Scopes. Tick several for a system with several inputs or outputs.\nPlant only: the mechanism alone, from an actuator to a measurement. Mechanics and Control (Julia) are always about the plant alone, and the strip says so.\nLeft column: the SYSTEM card first (the model every page runs: the KinetusLab diagram, a saved model or a built-in system; click its header to fold its parameters), then the settings of the page.\nTop right: the 3-D view, the Results box and the page header. Below: the plots.\nThe equations of the model are folded under ∑ Mathematical model (click to open).\nThe 3-D view keeps its camera when you switch pages."),
+    ("1 · Response: the plant only",
+     "Choose Plant only at the top. No controller: an input signal u(t) drives the plant. The block diagram is u(t) → (+ d_in) → G → (+ d_out) → y.\nClick u(t) for the input: step, impulse, ramp, sine, square or free response. Click d_in or d_out for a disturbance.\nPick the input and the output in the strip at the top, or on the plant block. Set the simulation time above the diagram.\nThe MuJoCo run (solid) is compared with the analytical or linearised model (dashed).\nRead rise time, overshoot and settling time. Use Free response with an initial condition to find the damping.\nKeep previous runs overlays results, so the effect of one parameter can be seen."),
     ("1 · Response: the whole diagram",
-     "For the KinetusLab diagram the page asks What is analysed: Whole diagram (with its controller blocks) or Plant only. Whole diagram runs the diagram as ▶ Run does, so a closed loop stays closed.\nInput: one of its source blocks (Constant, Step, Sine, Ramp, Signal Generator) becomes a test step; the other sources keep their value at t = 0. Outputs: the signals on its Scopes.\nKeep the step small: the response is about the starting point. When the model starts away from rest, the step waits a third of the run.\nThe Results table gives the value before the step, the end value, overshoot, rise and settling time. Still moving at the end means the end value is not the final value: lengthen the run.\n⨍ Julia commands shows the same run in KinetusLab.jl (Copy, or Open in Julia Editor).\n〰 Bode: a stepped sine on the input, one run of the diagram per frequency, fitted after it settles. The dashed curve is the whole loop linearised (mechanics and blocks together), with its poles in the Results box.\nPoints off the curve mean the amplitude is too large, or at high ω the step h shows (try a smaller h).\nSeveral inputs or outputs (MIMO): Time shows a step array, Bode the Bode array (rows outputs, columns inputs) beside σ, the singular values of G(jω): the largest and smallest gain over all input directions."),
+     "Choose Whole diagram at the top. The page runs the KinetusLab diagram as ▶ Run does, so a closed loop stays closed.\nInput: a source block (Constant, Step, Sine, Ramp, Signal Generator) becomes a test step; the other sources keep their value at t = 0. Its size and time are in the left column. Outputs: signals on the Scopes.\nKeep the step small: the response is about the operating point. When the model starts away from rest, the step comes after it has settled.\nThe Results table gives the value before the step, the end value, overshoot, rise and settling time. Still moving at the end means the end value is not the final value: lengthen the run.\nSeveral inputs or outputs (MIMO): one run per input, shown as a step array (rows outputs, columns inputs).\n⨍ Julia commands shows the same run in KinetusLab.jl (Copy, or Open in Julia Editor)."),
     ("2 · Frequency response",
-     "A stepped-sine experiment. For every frequency the plant is driven by a sine until the transient has died out.\nThe steady-state amplitude ratio and phase are fitted, and the measured Bode points are drawn over the theory.\nClick a point to replay that experiment in 3-D. Unstable systems are refused: no steady state exists."),
+     "The Bode plots of KinetusLab are on this page: of the whole diagram or of the plant only, as chosen at the top.\nIt is a stepped-sine experiment: for every frequency the input is a sine until the transient has died out; then the gain and the phase are fitted. The points are measured on the simulation, the dashed curve is the linear model.\nWhole diagram: the curve comes at once, with the poles of the loop in the Results box; ▶ Run measures the points, one run of the diagram per frequency.\nPoints off the curve mean the amplitude is too large, or at high ω the step h shows (try a smaller h).\nPlant only: click a point to replay that experiment in 3-D.\nAn unstable system has no steady state, so it has no points. An upright pendulum is unstable alone: choose Whole diagram to measure the loop that balances it.\nSeveral inputs or outputs (MIMO): the Bode array (rows outputs, columns inputs) beside σ, the singular values of G(jω): the largest and smallest gain over all input directions."),
     ("3 · Linearisation",
      "MuJoCo's finite-difference derivatives (mjd_transitionFD) give the continuous A, B and the discrete Ad, Bd over the time step h.\nCompare A with the analytical model. Inspect the eigenvalues (ωn, ζ, τ), the controllability and observability ranks and G(s).\nCheck how far a perturbation can grow before the linear model stops predicting the nonlinear one.\nThe ∑ Mathematical model (the hand derivation) is on this page; Response and Frequency response link to it under their Results."),
     ("3 · Linearisation: the linear model",

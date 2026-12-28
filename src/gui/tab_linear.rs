@@ -37,10 +37,12 @@ pub struct LinearTab {
     sys_name: String,
     /// WP3: the whole KinetusLab diagram (closed loop) on this page
     whole: super::linear_model::DiagramLinear,
+    /// it was shown in the last frame
+    whole_shown: bool,
     /// WP3: the MIMO and discrete-time parts for the plant only
     mimo: super::linear_model::LtiView,
     mimo_names: super::linear_model::LtiNames,
-    /// the outputs the MIMO model uses: the sensors and the output chosen under Signals, not every
+    /// the outputs the MIMO model uses: the sensors and the output chosen at the top, not every
     /// q(j)/qdot(j) the plant also offers (review: the coupled masses came out 6 × 2, not 2 × 2)
     mimo_rows: Vec<usize>,
 }
@@ -71,6 +73,7 @@ impl LinearTab {
             seen_gen: 0,
             sys_name: String::new(),
             whole: super::linear_model::DiagramLinear::new(),
+            whole_shown: false,
             mimo: super::linear_model::LtiView { pick_entry: false, ..super::linear_model::LtiView::new() },
             mimo_names: Default::default(),
             mimo_rows: vec![],
@@ -104,7 +107,7 @@ impl LinearTab {
         };
         self.mimo_rows = rows;
         if p.nu() > 0 {
-            // the plots show the pair chosen under Signals
+            // the plots show the pair chosen at the top
             self.mimo.entry = (self.mimo_rows.iter().position(|&i| i == self.io.i_out).unwrap_or(0), self.io.i_in);
             let g = Self::mimo_lti(&lin, &self.mimo_rows);
             self.info.extend(self.mimo.items(&g, &self.mimo_names, false));
@@ -292,23 +295,26 @@ impl LinearTab {
     pub fn ui(&mut self, ui: &mut Ui, shared: &mut Shared, deco: &mut dyn FnMut(&mut Ui, Slot)) {
         let mut recompute = false;
         self.sys.sync(&shared.registry, &mut shared.model);
+        // (the page may just have loaded another plant: its own inputs and outputs)
+        shared.pick.follow(&shared.registry, &shared.model);
         // WP3: the KinetusLab diagram as a whole (closed loop), unless Plant only is chosen
-        let whole = self.whole.available(shared);
-        if whole && self.whole.scope == super::response::Scope::Diagram {
-            if self.whole.ui(ui, shared, deco, &mut self.sys, &mut self.view) {
-                self.seen_gen = u64::MAX;
-            }
-            return;
+        if shared.pick.whole() {
+            self.whole_shown = true;
+            return self.whole.ui(ui, shared, deco, &mut self.sys, &mut self.view);
         }
+        if std::mem::take(&mut self.whole_shown) {
+            self.whole.leave();
+            self.seen_gen = u64::MAX;
+        }
+        let out_before = self.io.i_out;
+        recompute |= self.io.take(&shared.pick.plant);
         if super::common::io_guard(ui, shared, &mut self.sys, false, deco) {
             return;
         }
         controls_panel(ui, "work_controls", |ui| {
             deco(ui, Slot::Header);
             self.sys.ui(ui, &shared.registry, &mut shared.model);
-            super::response::scope_switch(ui, &mut self.whole.scope, whole);
-            let (i_in, i_out) = (self.io.i_in, self.io.i_out);
-            self.sys.mechanics_note(ui, &shared.registry, i_in, i_out);
+            self.sys.mechanics_note(ui, &shared.registry, shared.pick.whole_possible());
             if self.sys.generation != self.seen_gen {
                 self.seen_gen = self.sys.generation;
                 if let Some(p) = self.sys.plant.clone() {
@@ -336,8 +342,6 @@ impl LinearTab {
                 recompute = true;
             }
             ui.separator();
-            let out_before = self.io.i_out;
-            recompute |= self.io.ui(ui, "lin", "Signals");
             // the discrete model near the top, where it is seen at 1366×768 (review H1)
             recompute |= self.mimo.controls(ui, &self.mimo_names);
             if self.io.i_out != out_before {
@@ -460,7 +464,7 @@ impl LinearTab {
                         ui.add_space(6.0);
                         if self.pert_vel {
                             ui.label(format!("{out} does not move when the speed of {joint} is perturbed. Pick another \
-                                              perturbed joint, or another output in Signals."));
+                                              perturbed joint, or another output at the top."));
                         } else {
                             ui.label(format!("{out} stays at {} when {joint} is moved by δ = {}: nothing moves it back \
                                               (no spring or gravity), so the nonlinear run and the linear model are the same \

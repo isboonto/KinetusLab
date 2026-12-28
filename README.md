@@ -220,6 +220,8 @@ wires automatically again.
 **Layout.** The Analysis window is one workspace. Under the menu bar a strip of five page tabs, **⏱ Response |
 Frequency response | Linearisation | ⨍ Control (Julia) | ⚖ Mechanics** (Ctrl+1 … Ctrl+5; the Control page runs a controller written
 in Julia Editor); then controls on the left, the MuJoCo 3-D view and the equations at the top, and the graphs below.
+Under the tabs, the strip **Analysing** says what the pages analyse, once for all of them: the model's name,
+**Whole diagram | Plant only**, and **Input → Output** (see *What the pages analyse* below).
 The left panel shows the settings of the selected page. All five run the same model: the KinetusLab diagram, followed
 on every edit, or a built-in system picked in the SYSTEM card (a parameter changed on one page changes it on all).
 Next to the 3-D view, a framed **Results** box at the top shows the page's key numbers without scrolling: step
@@ -228,7 +230,7 @@ stable* / *Unstable* (a pole that no output sees is named as hidden and does not
 point, or why a page cannot measure (the Frequency page also shows that reason where the Bode points would be). The
 status line is cleared when you change page. The **SYSTEM card**, first in the left column of every page, is the one
 place that names the model: its name is shown whole (it wraps, it is never clipped). For the diagram it says
-*SYSTEM · the KinetusLab diagram*, the line "Follows every edit · signal blocks run only in KinetusLab",
+*SYSTEM · the KinetusLab diagram*, the line "Follows every edit in KinetusLab",
 *Analyse a built-in system instead ▾* (the built-in systems with hand-derived equations, and the models in the system
 list) and the lab's task strip; for a built-in system it says *SYSTEM · a built-in system* with **↩ Back to the
 KinetusLab diagram** and *Another system ▾*; its parameters fold under its header. Below the Results, a
@@ -250,9 +252,23 @@ grows by orders of magnitude under a coarse h is said to have diverged. The 3-D 
 switch pages. Loop margins, Nyquist and root locus are not drawn here: compute them in Julia from a loop
 L(s) = C(s)G(s) with `marginplot(L)`, `nyquistplot(L)` and `rlocusplot(L)` (ControlSystemsBase).
 
+**What the pages analyse.** One choice in the strip under the page tabs holds for *Response*, *Frequency response* and
+*Linearisation* (before, each page had its own switch and signals):
+
+- **Whole diagram**: the KinetusLab diagram as ▶ Run simulates it, plant and signal blocks (the controller) together,
+  with its loops closed. The inputs are its source blocks, the outputs the signals on its Scopes; tick several for a
+  system with several inputs or outputs.
+- **Plant only**: the mechanism alone, from one actuator to one measured output. A built-in system or a saved model is
+  always this; the other half of the switch is then grey and says why.
+
+The choice is kept by name while the diagram is edited, and a signal that both sides have (a sensor that is also on a
+Scope) stays chosen when you switch. *Mechanics* always leaves the controller out, and *Control (Julia)* always runs
+your Julia controller on the plant alone: on these two pages the strip says so instead of offering a choice.
+(`src/gui/pick.rs`)
+
 **Block diagrams.** For a built-in system the *Response* page shows `u(t) → (+ d_in) → plant G → (+ d_out) → y`.
 The plant block lists the plant's input variables (actuators) on its left and output variables (measurements) on its
-right, and clicking one makes it the input or output. Each signal is listed once: a joint measured by a sensor shows
+right, and clicking one makes it the input or output, as in the strip at the top. Each signal is listed once: a joint measured by a sensor shows
 the sensor, not q(joint) / qdot(joint) as well. Click the source block for the input signal (step, impulse, ramp,
 sine, square, free response), and d_in / d_out for an input disturbance (added to the actuator command) or an output
 disturbance (added to the measured output): none, step, pulse or sine. For the KinetusLab diagram the page steps one
@@ -309,15 +325,14 @@ disturbances and the simulation time. Compare MuJoCo (solid) with the analytical
 (dashed). Rise time, overshoot, settling time and identified ζ, ωₙ, next to the textbook formulas. *Keep previous
 runs* overlays up to 8 runs.
 
-**Whole diagram (since 0.10.13).** When the Analysis window analyses the KinetusLab diagram, the left column asks
-*What is analysed*: **Whole diagram** (with its controller blocks) or **Plant only** (the page above). Whole diagram
-is the step response of the diagram as ▶ Run simulates it, so a closed loop stays closed:
+**Whole diagram (since 0.10.13).** With *Whole diagram* chosen at the top, the page shows the step response of the
+diagram as ▶ Run simulates it, so a closed loop stays closed:
 
 - **Input**: one of the diagram's source blocks (Constant, Step, Sine, Ramp, Signal Generator, a constant Voltage or Current Source) becomes a test step from its value at
   t = 0; the other sources hold their value at t = 0. The default step is a Step block's own step, else 10 % of the
-  source's value (0.1 when it is 0), so the response stays near the starting point; when a joint starts away from
-  rest, the step waits a third of the run.
-- **Outputs**: the signals on the diagram's Scopes (tick one or more).
+  source's value (0.1 when it is 0), so the response stays near the operating point; when the diagram is not
+  at rest at t = 0, the step comes after it has settled. The step's size and time are in the left column.
+- **Outputs**: the signals on the diagram's Scopes (one or more).
 - **Results**: per output the value before the step, the end value, overshoot, rise time (10–90 %) and settling time
   (2 %), as MATLAB's `stepinfo(y, t)` (the last sample is the final value). When the output still changes by more
   than 0.5 % of the step over the last 10 % of the run, the page says *Still moving* and shows no overshoot or
@@ -328,14 +343,33 @@ is the step response of the diagram as ▶ Run simulates it, so a closed loop st
   `<model>_response_controller.jl` (the signal blocks with the test step) and `<model>_response.jl` (the commands)
   to the Julia scripts folder; *Copy* or *Open in Julia Editor*. The commands print the same step numbers.
 
-**Whole diagram ▸ 〰 Bode.** The *⏱ Time (step)* / *〰 Bode* switch picks the view. Bode is a stepped sine on the
-whole diagram over the curve of the linearised loop:
+**Several inputs and outputs (MIMO).** Tick more than one input (each source has its own step and step time) or output:
+
+- The page runs one step per input (the others held) and shows the **step array**: rows = outputs, columns =
+  inputs. The table lists every input → output pair. A response that comes back to where it started (a coupling, a
+  rejected disturbance) shows *returns* and its largest deviation instead of step numbers. Example: the two-link arm
+  (example 0) with Ref1 and Ref2 ticked: Ref1 → Joint1.q overshoots 0.52 %, Ref1 → Joint2.q returns, largest
+  deviation −0.222 rad at 0.535 s.
+
+### Frequency response
+
+The Bode plots of the program are on this page: of the plant only or of the whole diagram, as chosen at the top.
+
+**Plant only.** Stepped-sine Bode plot measured on the simulation (background thread) over the theoretical curve. Click a point to
+replay that experiment in 3-D. Range and settle time come from the poles. Unstable operating points are refused
+(the page says how to go on: for a diagram that stabilises the plant, choose *Whole diagram*), and a model whose q = 0 is not at rest is first allowed to settle. The default amplitude A keeps the predicted peak
+output in the small-signal range (±0.05 rad for an angle; ±0.01 m for a position of a Builder or custom model),
+from the linear model; when the measured output swings beyond 4× that, the Results box warns that the points need
+not match G(s) and suggests a smaller A. A sweep stops at a point whose run diverges and says so.
+
+**Whole diagram.** With *Whole diagram* chosen at the top, the page is a stepped sine on the whole diagram over the
+curve of the linearised loop. The curve comes at once; **▶ Run** (F5) measures the points:
 
 - **Measured points**: for each frequency the chosen source becomes `v0 + A·sin(ωt)` (the other sources hold their
   value at t = 0), the diagram runs as ▶ Run does, and after the settle time (at least 2 periods) a sine is fitted
-  to each output over 4 periods, as on the Frequency response page. The points run in parallel; *■ Stop* ends the
-  sweep. An unstable loop has no measured points (a sine has no steady state).
-- **Linear curve**: the whole loop linearised about the zero mechanical state (as the Linearisation page), with the
+  to each output over 4 periods. The points run in parallel; *■ Stop* ends the sweep. An unstable loop has no
+  measured points (a sine has no steady state).
+- **Linear curve**: the whole loop linearised about the point where it settles (as the Linearisation page), with the
   signal blocks' states: x = [q, q̇, actuator activations, block states], ẋ = A x + B r, y = C x + D r by central
   differences of MuJoCo's forward dynamics and the blocks' equations; G(jω) = C (jωI − A)⁻¹ B + D. Saturations and
   PID limits are linear inside their limits; Relay, MPC and Julia Function blocks and ball/free joints have no curve.
@@ -349,30 +383,12 @@ whole diagram over the curve of the linearised loop:
 - **⨍ Julia commands**: `<model>_bode.xml`, `<model>_bode_controller_<k>.jl` (one per input; the sine's frequency
   is `SINE_HZ[]`) and `<model>_bode.jl`: the same sweep in KinetusLab.jl, the linearised loop's A, B, C, D (up to
   24 states) and G(jω), and the plots.
-
-**Several inputs and outputs (MIMO).** Tick more than one input (each source has its own step, step time and sine
-amplitude) or output:
-
-- **⏱ Time** runs one step per input (the others held) and shows the **step array**: rows = outputs, columns =
-  inputs. The table lists every input → output pair. A response that comes back to where it started (a coupling, a
-  rejected disturbance) shows *returns* and its largest deviation instead of step numbers. Example: the two-link arm
-  (example 0) with Ref1 and Ref2 ticked: Ref1 → Joint1.q overshoots 0.52 %, Ref1 → Joint2.q returns, largest
-  deviation −0.222 rad at 0.535 s.
-- **〰 Bode** shows the **Bode array** (rows = outputs, columns = inputs; *|G|* or *∠G*) beside the **σ plot**: the
+- **Several inputs and outputs (MIMO)**: the page shows the **Bode array** (rows = outputs, columns = inputs; *|G|* or *∠G*) beside the **σ plot**: the
   singular values of G(jω), the largest and smallest gain over all input directions, linear (dashed) and from the
   measured G matrix (dots); one above the other on a narrow window. Above 3 × 3 the page shows σ and one entry you
   pick. The Results box adds σ at the lowest ω and the condition number σmax/σmin, and a ⚠ when the outputs have
   different units (σ then depends on the units). On the arm every entry, the −44 and −52 dB couplings included,
   matches the linear curve (at 0.1 rad/s within 0.01 dB).
-
-### Frequency response
-
-Stepped-sine Bode plot measured on the simulation (background thread) over the theoretical curve. Click a point to
-replay that experiment in 3-D. Range and settle time come from the poles. Unstable operating points are refused,
-and a model whose q = 0 is not at rest is first allowed to settle. The default amplitude A keeps the predicted peak
-output in the small-signal range (±0.05 rad for an angle; ±0.01 m for a position of a Builder or custom model),
-from the linear model; when the measured output swings beyond 4× that, the Results box warns that the points need
-not match G(s) and suggests a smaller A. A sweep stops at a point whose run diverges and says so.
 
 ### Diverging runs (every page)
 
@@ -411,8 +427,9 @@ uncontrollable or unobservable modes taken out, as `tzeros` of a minimal realisa
 sampled step response; Ts with ωn·Ts > 0.2π is called coarse. This is the model a controller sampling every Ts sees;
 it is not the physics step h (the Ad, Bd over h stay as their own option).
 
-**Whole diagram.** For the KinetusLab diagram the page asks *What is analysed*, as the Response page. The
-whole diagram is linearised as one closed loop (`Diagram::linear_loop`, one column of B and D per ticked source
+The Bode plot of the continuous model is on the Frequency response page.
+
+**Whole diagram.** With *Whole diagram* chosen at the top, the whole diagram is linearised as one closed loop (`Diagram::linear_loop`, one column of B and D per ticked source
 block, the same A); x is MuJoCo's q, q̇ (and actuator states) and then the signal blocks' states. The ∑ Mathematical
 model section lives on this page (and in the Control (Julia) page's model column); Response and Frequency response show a link to it under their Results. Checked: G(0), RGA, σ, poles in z, G(z) and
 the step against ControlSystemsBase on the same A, B, C, D (to 1e-12 on hand cases); the arm's transmission zeros
@@ -1365,7 +1382,7 @@ installation is never touched. *Julia ▸ Settings* in the IDE can still point b
 | `src/gui/block_help.rs` | Block help: a reference page per block (description, equation, ports, parameters, MuJoCo element, Simulink/Simscape match, models that use it) and its window |
 | `src/link.rs` | The link server: Julia drives the app over TCP |
 | `src/arduino.rs`, `arduino/KinetusLabIO/` | Arduino Connected IO: the serial protocol, the COM port, the pretend board for tests; the board's sketch |
-| `src/gui/` | `mod.rs` (window, menus, link), `common.rs` (shared widgets), `theme.rs`, `view3d.rs`, `tex.rs` (LaTeX), `jl_syntax.rs` (Julia editor), one `tab_*.rs` per page or window (`tab_scape.rs` KinetusLab, `tab_julia.rs` the Julia page; Builder and Editor are immediate viewports), `ide.rs` Julia Editor |
+| `src/gui/` | `mod.rs` (window, menus, link), `common.rs` (shared widgets), `pick.rs` (what the Analysis pages analyse), `theme.rs`, `view3d.rs`, `tex.rs` (LaTeX), `jl_syntax.rs` (Julia editor), one `tab_*.rs` per page or window (`tab_scape.rs` KinetusLab, `tab_julia.rs` the Julia page; Builder and Editor are immediate viewports), `ide.rs` Julia Editor |
 | `src/bin/julia_editor.rs` | The IDE's executable |
 | `assets/julia_ide_server.jl`, `assets/ide_examples/` | The IDE's Julia side and its examples (compiled into the IDE) |
 | `build.rs` | Links `third_party/mujoco-4.1.0/lib/mujoco.lib` and copies `mujoco.dll` next to the executable |
@@ -1454,8 +1471,8 @@ shows the new-model script dialog in screenshots, `MUJOCO_LAB_DESIGN=<file>` ope
 `.design.json` file and `MUJOCO_LAB_SCAPE_RUN=1` runs it, `MUJOCO_LAB_SCAPE_OVERLAY="Block.field=value"` turns on
 Keep previous runs, runs the model, sets that field (e.g. `Kd.k=0.05`) and runs it again,
 `MUJOCO_LAB_SCAPE_FLIP=<block,…>` flips blocks, `MUJOCO_LAB_SCAPE_EXPR="block|field label|expression"` types an
-expression into a field (e.g. `Kd|Gain k|1/20`), `MUJOCO_LAB_RESPONSE_VIEW=bode` opens the whole-diagram Bode view
-and runs its sweep, `MUJOCO_LAB_RESPONSE_INPUTS=all` ticks every source and Scope signal on the whole-diagram pages,
+expression into a field (e.g. `Kd|Gain k|1/20`), `MUJOCO_LAB_RESPONSE_VIEW=bode` runs the whole-diagram sweep
+of the Frequency response page once, `MUJOCO_LAB_ANALYSE=plant` starts with *Plant only*, `MUJOCO_LAB_RESPONSE_INPUTS=all` ticks every source and Scope signal on the whole-diagram pages,
 `MUJOCO_LAB_JULIA_BOX=1` opens the Julia commands box, `MUJOCO_LAB_LINEAR_TS=<Ts>` turns on the Linearisation
 page's discrete model, `MUJOCO_LAB_MECH_PART=<n>` cuts part n free on the Mechanics page, `MUJOCO_LAB_CANVAS_WINDOW=<subsystem name or model>` opens a canvas window (`MUJOCO_LAB_WIN_SHOT=<file.png>` saves its screenshot), `MUJOCO_LAB_SCOPES_SPLIT=1` gives each Scope its own window (`MUJOCO_LAB_SCOPE_WIN_SHOT=<folder>` saves a screenshot of each), `MUJOCO_LAB_GALLERY_SCROLL=<px>` scrolls the Examples cards, `MUJOCO_LAB_BLOCK_HELP=<block name>` opens that block's help page (`=list`: the block
 reference; `MUJOCO_LAB_BLOCK_HELP_LIST=1` adds the list), `MUJOCO_LAB_LIB_ONLY=<k>` shows one library (after the built-in ones: Toolboxes), `MUJOCO_LAB_TOOL_ADD=<name,…>` adds toolbox blocks, `MUJOCO_LAB_TOOL_EXAMPLE=<name>` opens a toolbox example, `MUJOCO_LAB_TOOL_SAVE=1` (with `MUJOCO_LAB_SCAPE_SELECT`) opens *Save to Library*, `MUJOCO_LAB_ASK_SAVE=1` shows the *Save changes?* question, `MUJOCO_LAB_SHOW_RECOVER=1` lets a screenshot show the *Recover your work?* question, `MUJOCO_LAB_SCAPE_FILTER=<text>` types that into KinetusLab's library search,

@@ -191,7 +191,7 @@ impl MechanicsTab {
         controls_panel(ui, "work_controls", |ui| {
             deco(ui, Slot::Header);
             self.sys.ui(ui, &shared.registry, &mut shared.model);
-            self.sys.mechanics_note(ui, &shared.registry, 0, 0);
+            self.sys.mechanics_note(ui, &shared.registry, false);
             if self.sys.generation != self.seen_gen {
                 self.seen_gen = self.sys.generation;
                 if let Some(p) = self.sys.plant.clone() {

@@ -63,8 +63,8 @@ pub struct TimeTab {
     /// the block diagram (no controller): disturbances and the selected block
     spec: LoopSpec,
     seen_rev: u64,
-    /// WP2: the whole diagram's step response (closed loop), or the plant only
-    resp: super::response::DiagramResponse,
+    /// the whole diagram was shown in the last frame
+    whole: bool,
 }
 
 impl TimeTab {
@@ -92,7 +92,7 @@ impl TimeTab {
             spec: LoopSpec::open(),
             record_dt: 0.001,
             seen_rev: 0,
-            resp: super::response::DiagramResponse::new(),
+            whole: false,
         }
     }
 
@@ -537,23 +537,29 @@ impl TimeTab {
 
     /// `deco` draws the workspace's shared parts: the header at the top of the controls and the
     /// graph-tab strip above the plots.
-    pub fn ui(&mut self, ui: &mut Ui, shared: &mut Shared, deco: &mut dyn FnMut(&mut Ui, Slot)) {
+    pub fn ui(&mut self, ui: &mut Ui, shared: &mut Shared, diagram: &mut super::response::DiagramResponse,
+              deco: &mut dyn FnMut(&mut Ui, Slot)) {
         let mut rerun = false;
         // the system card sits in the block diagram (plant block); keep up with the shared model always
         self.sys.sync(&shared.registry, &mut shared.model);
+        // (the page may just have loaded another plant: its own inputs and outputs)
+        shared.pick.follow(&shared.registry, &shared.model);
         if self.sys.generation != self.seen_gen {
             self.seen_gen = self.sys.generation;
             self.on_plant(&shared.registry);
             rerun |= self.auto;
         }
         // WP2: the KinetusLab diagram as a whole (closed loop), unless Plant only is chosen
-        let whole = self.resp.available(shared);
-        if whole && self.resp.scope == super::response::Scope::Diagram {
-            if self.resp.ui(ui, shared, deco, &mut self.sys, &mut self.view) {
-                self.seen_gen = u64::MAX;
-            }
-            return;
+        if shared.pick.whole() {
+            self.whole = true;
+            return diagram.time_page(ui, shared, deco, &mut self.sys, &mut self.view);
         }
+        if std::mem::take(&mut self.whole) {
+            diagram.leave();
+            self.on_plant(&shared.registry);
+            rerun |= self.auto;
+        }
+        rerun |= self.io.take(&shared.pick.plant) && self.auto;
         if super::common::io_guard(ui, shared, &mut self.sys, false, deco) {
             return;
         }
@@ -572,9 +578,7 @@ impl TimeTab {
         controls_panel(ui, "work_controls", |ui| {
             deco(ui, Slot::Header);
             plant_changed = self.sys.ui(ui, &shared.registry, &mut shared.model);
-            super::response::scope_switch(ui, &mut self.resp.scope, whole);
-            let (i_in, i_out) = (self.io.i_in, self.io.i_out);
-            self.sys.mechanics_note(ui, &shared.registry, i_in, i_out);
+            self.sys.mechanics_note(ui, &shared.registry, shared.pick.whole_possible());
             small_hint(ui, "Click a block in the diagram (top right) to change the input or a disturbance.");
             ui.separator();
             rerun |= self.ic.ui(ui, "time", "Initial conditions") && self.auto;
@@ -596,6 +600,7 @@ impl TimeTab {
         });
 
         let mut changed = false;
+        let io0 = (self.io.i_in, self.io.i_out);
         self.spec.r_open = self.source_icon();
         let mut head_run = false;
         egui::CentralPanel::default().show(ui, |ui| {
@@ -698,6 +703,10 @@ impl TimeTab {
                     }
                 });
         });
+        // the plant block in the diagram picks the input and output too: for all pages
+        if (self.io.i_in, self.io.i_out) != io0 {
+            shared.pick.plant.choose(self.io.i_in, self.io.i_out);
+        }
         if plant_changed || self.sys.generation != self.seen_gen {
             self.seen_gen = self.sys.generation;
             self.on_plant(&shared.registry);
