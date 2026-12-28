@@ -984,6 +984,43 @@ pub struct Load {
     pub force: V3,
     /// the moment (a couple) beside the force
     pub moment: V3,
+    /// it acts in a hinge: a moment and never a force
+    pub turns: bool,
+}
+
+impl Load {
+    /// Springs and dampers belong in the diagram also when they give little or nothing.
+    pub fn always(&self) -> bool {
+        matches!(self.kind, LoadKind::Spring | LoadKind::Damper)
+    }
+    /// Why a spring or damper gives nothing at this moment, beside the largest load `big` of the run.
+    pub fn idle(&self, big: f64) -> Option<&'static str> {
+        if !self.always() || !nothing(norm(if self.turns { self.moment } else { self.force }), big) {
+            return None;
+        }
+        Some(match (self.kind, self.turns) {
+            (LoadKind::Damper, _) => "no speed",
+            (_, true) => "at rest angle",
+            _ => "at rest length",
+        })
+    }
+}
+
+/// Too small beside `big` to be anything but 0.
+fn nothing(size: f64, big: f64) -> bool {
+    size <= 1e-6 * big
+}
+
+/// How long the arrow of a force of `size` is, as a share of the arrow of the largest one, `big`; at least
+/// `least`, so that it can be seen. None: too small to draw. A spring or a damper (`always`) is never left
+/// out: one of 0 gets the length 0 (a label without an arrow).
+pub fn arrow_share(size: f64, big: f64, always: bool, least: f64) -> Option<f64> {
+    let x = size / big.max(1e-12);
+    match always {
+        true if nothing(size, big) => Some(0.0),
+        true => Some(x.max(least)),
+        false => (x >= 0.02).then_some(x.max(least)),
+    }
 }
 
 /// A part of the mechanism (a body with all that is fixed to it), cut free.
@@ -1170,7 +1207,7 @@ impl Mechanics {
                     // a positive force makes the tendon longer: it pushes its ends apart
                     for (i, s) in [(0, -1.0), (1, 1.0)] {
                         out.push(Extra { body: w[i].0, external: true, load: Load { kind: *kind, f_sym: format!("F_{{{sym}}}"), m_sym: String::new(), what: what.clone(),
-                                                                    at: w[i].1, force: mul(e, s * f), moment: [0.0; 3] } });
+                                                                    at: w[i].1, force: mul(e, s * f), moment: [0.0; 3], turns: false } });
                     }
                 }
             }
@@ -1186,7 +1223,7 @@ impl Mechanics {
             let n = m.name(ffi::mjtObj_::mjOBJ_ACTUATOR, a).unwrap_or_else(|| format!("actuator {a}"));
             let sym = tex::symbol(&n);
             let load = Load { kind: LoadKind::Input, f_sym: format!("F_{{{sym}}}"), m_sym: format!("\\tau_{{{sym}}}"), what: n,
-                              at: self.v3(|d| d.site_xpos, s), force: turn(&g[..3]), moment: turn(&g[3..]) };
+                              at: self.v3(|d| d.site_xpos, s), force: turn(&g[..3]), moment: turn(&g[3..]), turns: false };
             if rs >= 0 {
                 let back = Load { at: self.v3(|d| d.site_xpos, rs as usize), force: mul(load.force, -1.0), moment: mul(load.moment, -1.0), ..load.clone() };
                 out.push(Extra { body: site_body[rs as usize] as usize, external: false, load: back });
@@ -1198,7 +1235,7 @@ impl Mechanics {
         for b in (1..m.nbody()).filter(|&b| gc[b] != 0.0) {
             let w = mul(self.gravity(), -gc[b] * raw_f(r.body_mass, m.nbody())[b]);
             out.push(Extra { body: b, external: false, load: Load { kind: LoadKind::Other, f_sym: "F_{gc}".into(), m_sym: String::new(),
-                                                   what: "gravity compensation".into(), at: self.v3(|d| d.xipos, b), force: w, moment: [0.0; 3] } });
+                                                   what: "gravity compensation".into(), at: self.v3(|d| d.xipos, b), force: w, moment: [0.0; 3], turns: false } });
         }
         out
     }
@@ -1235,7 +1272,7 @@ impl Mechanics {
             let (a, b) = (m.geom_bodyid()[c.geom[0] as usize] as usize, m.geom_bodyid()[c.geom[1] as usize] as usize);
             for (on, from, s) in [(b, a, 1.0), (a, b, -1.0)] {
                 out.push((on, from, Load { kind: LoadKind::Contact, f_sym: "N".into(), m_sym: "M_{N}".into(), what: String::new(),
-                                           at: c.pos, force: mul(f, s), moment: mul(t, s) }));
+                                           at: c.pos, force: mul(f, s), moment: mul(t, s), turns: false }));
             }
         }
         let rows = self.rows();
@@ -1268,7 +1305,7 @@ impl Mechanics {
             let (a, b) = (side(o1[e], true), side(o2[e], false));
             for (on, from, s) in [(a, b, 1.0), (b, a, -1.0)] {
                 out.push((on.0, from.0, Load { kind: LoadKind::Pin, f_sym: format!("R_{{{}}}", tex::symbol(&name)), m_sym: String::new(),
-                                               what: format!("pin {name}"), at: on.1, force: mul(f, s), moment: [0.0; 3] }));
+                                               what: format!("pin {name}"), at: on.1, force: mul(f, s), moment: [0.0; 3], turns: false }));
             }
         }
         out
@@ -1375,7 +1412,7 @@ impl Mechanics {
                 let (force, moment) = if hinge { ([0.0; 3], w) } else { (w, [0.0; 3]) };
                 f = sub(f, force);
                 mo = sub(mo, add(moment, cross(point, force)));
-                out.push(Load { kind, f_sym: format!("F_{{{s}}}"), m_sym: format!("\\tau_{{{s}}}"), what, at: point, force, moment });
+                out.push(Load { kind, f_sym: format!("F_{{{s}}}"), m_sym: format!("\\tau_{{{s}}}"), what, at: point, force, moment, turns: hinge });
             }
         }
         // what is left: the forces in the bearings, the guides or the bolts
@@ -1386,7 +1423,7 @@ impl Mechanics {
             let list = joints.iter().map(|&j| jname(j)).collect::<Vec<_>>().join(", ");
             out.insert(0, Load { kind: LoadKind::Reaction, f_sym: format!("R_{{{s}}}"), m_sym: format!("M_{{{s}}}"),
                                  what: if joints.is_empty() { "fixed connection".into() } else { format!("reaction at {list}") },
-                                 at, force: f, moment: couple });
+                                 at, force: f, moment: couple, turns: false });
         }
         out
     }
@@ -1452,7 +1489,7 @@ impl Mechanics {
         }
 
         let mut loads = vec![Load { kind: LoadKind::Weight, f_sym: "W".into(), m_sym: String::new(), what: "weight m g".into(), at: com,
-                                    force: mul(g, total), moment: [0.0; 3] }];
+                                    force: mul(g, total), moment: [0.0; 3], turns: false }];
         let extra = self.extras();
         loads.extend(self.joint_loads(w, &extra).into_iter().map(|mut l| {
             if l.kind == LoadKind::Reaction {
@@ -1503,14 +1540,14 @@ impl Mechanics {
             let f = v.iter().fold([0.0; 3], |a, l| add(a, l.force));
             let mo = v.iter().fold([0.0; 3], |a, l| add(a, add(l.moment, cross(sub(l.at, at), l.force))));
             let n = v.len();
-            loads.push(Load { kind: LoadKind::Contact, f_sym: "N".into(), m_sym: "M_{N}".into(), at, force: f, moment: mo,
+            loads.push(Load { kind: LoadKind::Contact, f_sym: "N".into(), m_sym: "M_{N}".into(), at, force: f, moment: mo, turns: false,
                               what: format!("contact with {}{}", body_name(&m, from), if n > 1 { format!(" ({n} points)") } else { String::new() }) });
         }
         let big = loads.iter().map(|l| norm(l.force)).fold(1e-9, f64::max);
         let rest = sub(ext.1, cross(com, ext.0));
         if norm(ext.0) > 1e-7 * big || norm(rest) > 1e-7 * big {
             loads.push(Load { kind: LoadKind::Other, f_sym: "F_{o}".into(), m_sym: "M_{o}".into(), what: "cable or other constraint".into(), at: com,
-                              force: ext.0, moment: rest });
+                              force: ext.0, moment: rest, turns: false });
         }
         // what is nothing but rounding is nothing
         for l in &mut loads {

@@ -223,6 +223,48 @@ fn spring_and_guide_forces_of_the_mass() {
     assert!(r[0].abs() < 1e-9 && (r[2] + v("m") * p.model.raw().opt.gravity[2]).abs() < 1e-6, "{r:?}");
 }
 
+/// Springs and dampers are never left out of the diagram: at rest they are listed with 0 and the reason, and a
+/// small force gets an arrow that can be seen.
+#[test]
+fn springs_and_dampers_are_always_shown() {
+    let p = builtin("msd");
+    let mut m = Mechanics::new(&p);
+    let mut at = |q: f64, v: f64| {
+        m.set(&Moment { t: 0.0, q: vec![q], v: vec![v], act: vec![], u: vec![0.0] });
+        m.free_body(me::parts(&p.model)[0].0)
+    };
+    let get = |f: &me::FreeBody, k: LoadKind| f.loads.iter().find(|l| l.kind == k).unwrap_or_else(|| panic!("no {k:?}: {:?}", f.loads)).clone();
+    let f = at(0.0, 0.0);
+    let big = 10.0; // the largest force of a run
+    for (k, why) in [(LoadKind::Spring, "at rest length"), (LoadKind::Damper, "no speed")] {
+        let l = get(&f, k);
+        assert_eq!((me::norm(l.force), l.idle(big), l.always(), l.turns), (0.0, Some(why), true, false));
+    }
+    assert!(get(&f, LoadKind::Weight).idle(big).is_none() && !get(&f, LoadKind::Reaction).always());
+    // 1 mm of stretch, 1 mm/s
+    let f = at(1e-3, 1e-3);
+    assert!(get(&f, LoadKind::Spring).idle(big).is_none() && get(&f, LoadKind::Damper).idle(big).is_none());
+
+    // in a hinge they are moments
+    let xml = r#"<mujoco><worldbody><body name="b" pos="0 0 1"><joint name="th" type="hinge" axis="0 1 0" stiffness="2" damping=".1"/>
+        <geom size=".05" pos="0 0 -.5" mass="1"/></body></worldbody></mujoco>"#;
+    let p = Plant::new(xml, "hinge", None, None, None).unwrap();
+    let mut m = Mechanics::new(&p);
+    m.set(&Moment { t: 0.0, q: vec![0.0], v: vec![0.0], act: vec![], u: vec![] });
+    let f = m.free_body(1);
+    let (s, d) = (get(&f, LoadKind::Spring), get(&f, LoadKind::Damper));
+    assert!(s.turns && d.turns);
+    assert_eq!((s.idle(1.0), d.idle(1.0)), (Some("at rest angle"), Some("no speed")));
+
+    // the arrows: in scale, at least `least` for a spring or damper, and no arrow for 0
+    assert_eq!(me::arrow_share(5.0, 10.0, true, 0.3), Some(0.5));
+    assert_eq!(me::arrow_share(0.1, 10.0, true, 0.3), Some(0.3));
+    assert_eq!(me::arrow_share(0.0, 10.0, true, 0.3), Some(0.0));
+    assert_eq!(me::arrow_share(5.0, 10.0, false, 0.3), Some(0.5));
+    assert_eq!(me::arrow_share(1.0, 10.0, false, 0.3), Some(0.3));
+    assert_eq!(me::arrow_share(0.1, 10.0, false, 0.3), None);
+}
+
 /// A part on a slide takes the forces of its guide along: they act on the part where it is now, not where it started.
 #[test]
 fn forces_of_a_slide_move_with_the_part() {

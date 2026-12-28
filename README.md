@@ -453,7 +453,11 @@ the step against ControlSystemsBase on the same A, B, C, D (to 1e-12 on hand cas
 a body with all that is fixed to it. The picture shows the part alone with an arrow for each force and a curved arrow
 for each moment: the weight, the reaction in each joint, motors, springs, dampers, Coulomb friction, end stops,
 contacts and the pins of closed loops. The parts it carries push back with the opposite forces. The arrows keep one
-scale during a run and follow the replay slider. The tables list the same loads along the world's x, y, z and check
+scale during a run and follow the replay slider. A force that is small beside the largest one gets a
+short, thin arrow, longer than the scale says: read its value. Springs and dampers are always shown; one that gives
+nothing at that moment has a label with 0 and, in the table, the reason (*at rest length*, *no speed*). Other forces below
+2 % of the largest are left out of the picture, not of the table. A diagram that starts at rest may not move at all, because the controller blocks do not
+act here: the page then says so, and a start position or speed sets it in motion. The tables list the same loads along the world's x, y, z and check
 ΣF = m·a and ΣM = Iα + ω × Iω about the centre of mass G. The joint reactions come from MuJoCo
 (`mj_rnePostConstraint`), less what springs and motors at points give the parts directly. On a copy of the model the
 contacts are solved to a tolerance of 1e-15, so the sums also close with contacts. *File ▸ Export CSV* writes every

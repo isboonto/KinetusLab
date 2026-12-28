@@ -32,6 +32,8 @@ pub struct MechanicsTab {
     /// the largest force and moment on this part in the run: the arrows keep one scale
     scale: (f64, f64),
     scaled_for: Option<usize>,
+    /// nothing moves in the run
+    still: bool,
     diverged_at: Option<f64>,
     track_end: Option<String>,
     equations: Option<Result<Equations, String>>,
@@ -60,6 +62,7 @@ impl MechanicsTab {
             solver: None,
             scale: (1.0, 1.0),
             scaled_for: None,
+            still: false,
             diverged_at: None,
             track_end: None,
             equations: None,
@@ -121,6 +124,7 @@ impl MechanicsTab {
         let r = me::run(&p, &self.u0.repeat(n), n, &x0);
         self.view.set_trajectory(r.moments.iter().map(|m| m.t).collect(), r.moments.iter().flat_map(|m| m.q.iter().copied()).collect(), true);
         self.moments = r.moments;
+        self.still = self.moments.iter().flat_map(|m| &m.v).all(|v| v.abs() < 1e-6);
         self.diverged_at = r.diverged_at;
         self.track_end = r.track_end;
         self.scaled_for = None;
@@ -296,6 +300,10 @@ impl MechanicsTab {
                         draw(ui, part_view.rect(), &c, f, scale, motion);
                     }
                 });
+            }
+            if self.still && now.as_ref().is_some_and(|(f, _)| f.loads.iter().any(|l| l.always())) {
+                ui.label(RichText::new("Nothing moves in this run: a damper gives no force then, and a spring only if it is stretched or \
+                                        compressed. To see them work, set a start position or speed under Start of the run.").small().color(pal().warn));
             }
             if let Some(td) = self.diverged_at {
                 ui.label(RichText::new(core::diverged_text(td)).small().color(pal().bad));
@@ -542,8 +550,13 @@ fn load_table(ui: &mut Ui, id: &str, name: &str, unit: &str, rows: &[Row], max: 
 fn tables(ui: &mut Ui, f: &FreeBody, t: f64, scale: (f64, f64)) {
     show_info(ui, &[Item::H(format!("Forces on {} at t = {t:.3} s", f.name)),
                     Item::Note(format!("Mass {} kg. x, y, z are the world's axes, z is up.", core::fmt(f.mass)))], "mech_f");
-    let mut rows: Vec<Row> = f.loads.iter().filter(|l| me::norm(l.force) > 0.0 || l.kind == LoadKind::Reaction)
-        .map(|l| Row { what: l.what.clone(), sym: l.f_sym.clone(), v: l.force, color: Some(colour(l.kind)) }).collect();
+    // a spring or damper that gives nothing now is still listed, with the reason
+    let what = |l: &me::Load| match l.idle(if l.turns { scale.1 } else { scale.0 }) {
+        Some(why) => format!("{} ({why})", l.what),
+        None => l.what.clone(),
+    };
+    let mut rows: Vec<Row> = f.loads.iter().filter(|l| me::norm(l.force) > 0.0 || l.kind == LoadKind::Reaction || (l.always() && !l.turns))
+        .map(|l| Row { what: what(l), sym: l.f_sym.clone(), v: l.force, color: Some(colour(l.kind)) }).collect();
     rows.push(Row { what: "sum of the forces".into(), sym: "\\Sigma F".into(), v: f.sum_f, color: None });
     rows.push(Row { what: "mass × acceleration of G".into(), sym: "m\\,a".into(), v: f.ma(), color: Some(pal().heading) });
     load_table(ui, "mech_ft", "Force", "N", &rows, f.max_force().max(scale.0));
@@ -558,11 +571,11 @@ fn tables(ui: &mut Ui, f: &FreeBody, t: f64, scale: (f64, f64)) {
         std::array::from_fn(|k| l.moment[k] + c[k])
     };
     let big = f.loads.iter().map(|l| me::norm(about(l))).fold(me::norm(f.dh), f64::max);
-    let mut rows: Vec<Row> = f.loads.iter().filter(|l| me::norm(about(l)) > 1e-6 * big.max(1e-6)).map(|l| {
+    let mut rows: Vec<Row> = f.loads.iter().filter(|l| me::norm(about(l)) > 1e-6 * big.max(1e-6) || (l.always() && l.turns)).map(|l| {
         let neg = l.f_sym.starts_with('-');
         let arm = if neg { format!("r \\times ({})", l.f_sym) } else { format!("r \\times {}", l.f_sym) };
         let sym = if me::norm(l.force) == 0.0 { l.m_sym.clone() } else if me::norm(l.moment) == 0.0 { arm } else { format!("{} + {arm}", l.m_sym) };
-        Row { what: l.what.clone(), sym, v: about(l), color: Some(colour(l.kind)) }
+        Row { what: what(l), sym, v: about(l), color: Some(colour(l.kind)) }
     }).collect();
     let title = Item::H("Moments about the centre of mass G".into());
     if rows.is_empty() && me::norm(f.dh) < 1e-9 {
@@ -578,7 +591,7 @@ fn tables(ui: &mut Ui, f: &FreeBody, t: f64, scale: (f64, f64)) {
 }
 
 /// An arrow from `a` to `b` on the screen.
-fn arrow(p: &egui::Painter, a: Pos2, b: Pos2, c: Color32, dashed: bool) {
+fn arrow(p: &egui::Painter, a: Pos2, b: Pos2, c: Color32, dashed: bool, thick: f32) {
     let d = b - a;
     let l = d.length();
     if l < 2.0 {
@@ -590,7 +603,7 @@ fn arrow(p: &egui::Painter, a: Pos2, b: Pos2, c: Color32, dashed: bool) {
     let e = d / l;
     let head = 11.0f32.min(0.6 * l);
     let neck = b - e * head * 0.8;
-    let s = Stroke::new(2.6, c);
+    let s = Stroke::new(thick, c);
     if dashed {
         p.extend(Shape::dashed_line(&[a, neck], s, 7.0, 5.0));
     } else {
@@ -607,33 +620,52 @@ fn draw(ui: &Ui, rect: Rect, cam: &Projection, f: &FreeBody, scale: (f64, f64), 
     let height = cam.height();
     let mut taken: Vec<Rect> = vec![];
     let mut lines: Vec<(Pos2, Pos2)> = vec![];
+    let mut drawn: Vec<(Pos2, egui::Vec2, bool)> = vec![];
     let mut labels: Vec<(String, Pos2, egui::Vec2, Color32)> = vec![];
-    // the longest force of the run is a third of the picture
-    let len = |x: f64| 0.33 * height * x / scale.0.max(1e-12);
+    // the longest force of the run is a third of the picture; the shortest arrow, 26 points
+    let longest = 0.33 * height;
+    let least = 26.0 / (0.33 * rect.height() as f64).max(26.0);
     let g = cam.at(f.com);
-    let mut force = |sym: &str, at: [f64; 3], v: [f64; 3], c: Color32, dashed: bool| {
+    let mut force = |sym: &str, at: [f64; 3], v: [f64; 3], c: Color32, own: bool, dashed: bool| {
         let size = me::norm(v);
-        if size < 0.02 * scale.0 {
+        let Some(share) = me::arrow_share(size, scale.0, own, least) else { return };
+        if share == 0.0 {
+            // no arrow, but the spring or damper is named where it acts
+            if let Some(a) = cam.at(at) {
+                labels.push((format!("{sym}\\text{{: 0}}\\,\\text{{N}}"), a, vec2(0.7, 0.7), c));
+            }
             return;
         }
-        let l = len(size);
-        let end: [f64; 3] = std::array::from_fn(|k| at[k] + v[k] / size * l);
-        let (Some(a), Some(b)) = (cam.at(at), cam.at(end)) else { return };
-        arrow(&p, a, b, c, dashed);
-        lines.push((a, b));
+        let end: [f64; 3] = std::array::from_fn(|k| at[k] + v[k] / size * longest * share);
+        let (Some(mut a), Some(mut b)) = (cam.at(at), cam.at(end)) else { return };
         let d = b - a;
         let out = if d.length() > 1.0 { d.normalized() } else { vec2(1.0, 0.0) };
+        // a spring or damper beside a force along the same line: next to it, not under it
+        let same = drawn.iter().filter(|(p, e, o)| (own || *o) && p.distance(a) < 4.0 && e.dot(out) > 0.97).count();
+        drawn.push((a, out, own));
+        let side = vec2(-out.y, out.x) * 9.0 * same as f32;
+        (a, b) = (a + side, b + side);
+        // (thin where the arrow is longer than the scale says)
+        arrow(&p, a, b, c, dashed, if share > size / scale.0 * 1.001 { 1.6 } else { 2.6 });
+        lines.push((a, b));
         labels.push((format!("{sym}\\text{{: }}{}\\,\\text{{N}}", tex::num(size)), b, out, c));
     };
-    for l in &f.loads {
-        force(&l.f_sym, l.at, l.force, colour(l.kind), false);
+    for l in f.loads.iter().filter(|l| !(l.always() && l.turns)) {
+        force(&l.f_sym, l.at, l.force, colour(l.kind), l.always(), false);
     }
     if motion {
-        force("m\\,a", f.com, f.ma(), pal().heading, true);
+        force("m\\,a", f.com, f.ma(), pal().heading, false, true);
     }
     // moments: three quarters of a circle round the axis, by the right-hand rule
-    for (k, l) in f.loads.iter().filter(|l| me::norm(l.moment) > 0.01 * scale.1).enumerate() {
+    let shown = |l: &&me::Load| me::norm(l.moment) > 0.01 * scale.1 || (l.always() && l.turns);
+    for (k, l) in f.loads.iter().filter(shown).enumerate() {
         let size = me::norm(l.moment);
+        if l.idle(scale.1).is_some() {
+            if let Some(a) = cam.at(l.at) {
+                labels.push((format!("{}\\text{{: 0}}\\,\\text{{N m}}", l.m_sym), a, vec2(0.7, 0.7), colour(l.kind)));
+            }
+            continue;
+        }
         let e = l.moment.map(|x| x / size);
         let h = if (0..3).map(|k| e[k] * cam.up[k]).sum::<f64>().abs() < 0.9 { cam.up } else { cam.right };
         let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
