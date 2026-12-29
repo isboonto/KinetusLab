@@ -2,19 +2,19 @@
     "updates":  [
                     {
                         "part":  "KinetusLab",
-                        "version":  "1.0.0-beta.19",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.19/KinetusLab-1.0.0-beta.19.kinetusupdate",
-                        "sha256":  "f074355b9c4f0a4c8c986d41a9d3ac7883c7b3156f2d79901631f62f435ee7df",
-                        "size":  9037913,
+                        "version":  "1.0.0-beta.20",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.20/KinetusLab-1.0.0-beta.20.kinetusupdate",
+                        "sha256":  "b037c0d0818e028b7c59e7f40a735d9c2959f3edc74f0cd37a6fd014caa503cc",
+                        "size":  9106108,
                         "requires":  {
                                          "KinetusLab.jl":  "\u003e=1.0.0-beta.3"
                                      },
-                        "notes":  "One choice of input and output for all Analysis pages; the Analyse button; the value before a step corrected for signals that jump; springs and dampers always shown in the free-body diagram"
+                        "notes":  "A small picture of the diagram on every Analysis page, with the input and the output marked; the last Run beside the response, with the reasons why the two differ"
                     },
                     {
                         "part":  "Julia Editor",
                         "version":  "1.0.0-beta.5",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.19/Julia-Editor-1.0.0-beta.5.kinetusupdate",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.20/Julia-Editor-1.0.0-beta.5.kinetusupdate",
                         "sha256":  "ddabd8778703ca69729b7b6cf807c3f06b2dbf0a31c1469e9a933fe2dd503724",
                         "size":  4116064,
                         "requires":  {
@@ -25,15 +25,15 @@
                     {
                         "part":  "KinetusLab.jl",
                         "version":  "1.0.0-beta.3",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.19/KinetusLab.jl-1.0.0-beta.3.kinetusupdate",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.20/KinetusLab.jl-1.0.0-beta.3.kinetusupdate",
                         "sha256":  "27c5988f23f23db90407ec903eb19e8c18377e097a1fe7774c8cfb4e13fd87eb",
                         "size":  2434556,
                         "notes":  "Runs end at the end of the track; the plain examples look realistic; step keys in the Julia Editor are no longer lost"
                     }
                 ],
     "setup":  {
-                  "version":  "1.0.0-beta.19",
-                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.19/KinetusLab-1.0.0-beta.19-Setup.exe",
+                  "version":  "1.0.0-beta.20",
+                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.20/KinetusLab-1.0.0-beta.20-Setup.exe",
                   "notes":  "the full setup (a new Julia or MuJoCo needs it)"
               }
 }
