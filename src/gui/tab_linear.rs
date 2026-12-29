@@ -315,6 +315,7 @@ impl LinearTab {
             deco(ui, Slot::Header);
             self.sys.ui(ui, &shared.registry, &mut shared.model);
             self.sys.mechanics_note(ui, &shared.registry, shared.pick.whole_possible());
+            shared.pick.picture(ui, super::pick::PageUse::All);
             if self.sys.generation != self.seen_gen {
                 self.seen_gen = self.sys.generation;
                 if let Some(p) = self.sys.plant.clone() {

@@ -9,11 +9,13 @@
 //! The choices are kept by name while the diagram is edited. KinetusLab's canvas menu chooses them too
 //! (*Use as analysis input / output*), also a signal that is not on a Scope ([`Pick::use_outputs`]).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui::{self, RichText, Ui};
 
 use super::common::{clip_chars, IoSelect, Registry, SharedModel, SysSel};
+use super::diagram_pic::{Choice, Picture};
 use super::theme::pal;
 use crate::scape::{Diagram, PortRef};
 
@@ -27,7 +29,7 @@ pub enum Scope {
 }
 
 /// What a page does with the choice.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PageUse {
     /// Response, Frequency response, Linearisation: all of it
     All,
@@ -41,10 +43,15 @@ pub enum PageUse {
 pub struct DiagramIo {
     pub name: String,
     pub flat: Diagram,
+    /// the diagram as it is on the canvas, and where each block of `flat` is in it (block ids from the top)
+    pub model: Diagram,
+    pub origin: HashMap<u32, Vec<u32>>,
     /// (block id in `flat`, name) of each source block
     pub inputs: Vec<(u32, String)>,
     /// (name shown, name in the flat diagram, unit, a reference signal) of each Scope signal
     pub outputs: Vec<(String, String, String, bool)>,
+    /// the port of `flat` each of `outputs` comes from
+    pub out_ports: Vec<PortRef>,
     /// the outputs (names shown) that are on no Scope of the model: chosen on the canvas
     pub unscoped: Vec<String>,
     pub stop_time: f64,
@@ -75,6 +82,10 @@ pub struct Pick {
     /// the plant's input and output
     pub plant: IoSelect,
     builder: bool,
+    /// the picture of the choice on the diagram, drawn again when the choice changes
+    picture: Option<Picture>,
+    /// the Response page draws KinetusLab's last ▶ Run behind its curve
+    pub show_run: bool,
 }
 
 /// MUJOCO_LAB_RESPONSE_INPUTS=all ticks every input and output (screenshots)
@@ -86,7 +97,8 @@ impl Default for Pick {
     fn default() -> Self {
         // MUJOCO_LAB_ANALYSE=plant starts with Plant only (screenshots)
         let scope = if std::env::var("MUJOCO_LAB_ANALYSE").is_ok_and(|v| v == "plant") { Scope::Plant } else { Scope::Diagram };
-        Pick { scope, seen: u64::MAX, version: 0, probes: vec![], diagram: None, ins: vec![], outs: vec![], plant: IoSelect::default(), builder: false }
+        Pick { scope, seen: u64::MAX, version: 0, probes: vec![], diagram: None, ins: vec![], outs: vec![], plant: IoSelect::default(), builder: false,
+               picture: None, show_run: true }
     }
 }
 
@@ -122,14 +134,18 @@ impl Pick {
                     None => false,
                 }
             });
+            let model = d.clone();
             let d = &d.with_probes(&self.probes.iter().map(|p| (p.path.clone(), p.port.clone())).collect::<Vec<_>>());
             let flat = d.flat();
+            let origin = d.flatten().1;
             let (_, names) = d.flat_names();
-            let outputs = flat.scope_signals().into_iter().map(|(n, r)| {
+            let signals = flat.scope_signals();
+            let out_ports = signals.iter().map(|s| s.1.clone()).collect();
+            let outputs = signals.into_iter().map(|(n, r)| {
                 let unit = flat.port(&r).map(|p| p.unit).unwrap_or("").to_string();
                 (names.get(&n).cloned().unwrap_or_else(|| n.clone()), n, unit, flat.is_reference(&r))
             }).collect();
-            Arc::new(DiagramIo { name: name.clone(), inputs: flat.test_inputs(), outputs, unscoped, stop_time: d.stop_time, flat })
+            Arc::new(DiagramIo { name: name.clone(), inputs: flat.test_inputs(), outputs, out_ports, unscoped, stop_time: d.stop_time, flat, model, origin })
         });
         let Some(d) = &self.diagram else { return };
         self.ins.retain(|i| d.inputs.iter().any(|x| x.1 == *i));
@@ -257,6 +273,34 @@ impl Pick {
                 }
             }
         }
+    }
+
+    /// The picture of the KinetusLab diagram for the left column of a page: what is analysed on it.
+    pub fn picture(&mut self, ui: &mut Ui, page: PageUse) {
+        let whole = self.whole() && page == PageUse::All;
+        let possible = self.whole_possible();
+        let Some(p) = self.make_picture(page, whole) else { return };
+        ui.add_space(2.0);
+        if p.ui(ui, possible) {
+            super::common::ask_kinetuslab();
+        }
+    }
+
+    pub(super) fn make_picture(&mut self, page: PageUse, whole: bool) -> Option<&Picture> {
+        let d = self.diagram.as_ref().filter(|_| self.builder)?;
+        let (ins, outs) = if whole {
+            (self.ins.clone(), self.outs.clone())
+        } else if page == PageUse::All {
+            let (i, o) = self.plant.names();
+            (i.get(self.plant.i_in).cloned().into_iter().collect(), o.get(self.plant.i_out).cloned().into_iter().collect())
+        } else {
+            (vec![], vec![])
+        };
+        let c = Choice { version: self.version, page, whole, ins, outs };
+        if self.picture.as_ref().is_none_or(|p| p.choice != c) {
+            self.picture = Some(Picture::new(d, c));
+        }
+        self.picture.as_ref()
     }
 
     /// The strip: `model` is the system's name, `page` what the page shown does with the choice.
@@ -555,7 +599,8 @@ mod tests {
         p.outs = vec!["Other".into(), b.clone()];
         p.set_scope(Scope::Plant);
         assert_eq!(p.plant.out_name(), Some(b.as_str()));
-        p.diagram = Some(Arc::new(DiagramIo { name: "m".into(), flat: Diagram::default(), inputs: vec![], unscoped: vec![], stop_time: 1.0,
+        p.diagram = Some(Arc::new(DiagramIo { name: "m".into(), flat: Diagram::default(), model: Diagram::default(), origin: HashMap::new(),
+            out_ports: vec![], inputs: vec![], unscoped: vec![], stop_time: 1.0,
             outputs: vec![(a.clone(), a.clone(), String::new(), false), (b.clone(), b.clone(), String::new(), false)] }));
         p.set_scope(Scope::Diagram);
         assert_eq!(p.outs, ["Other".to_string(), b], "already chosen: the others stay");

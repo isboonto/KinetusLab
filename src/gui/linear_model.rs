@@ -715,6 +715,7 @@ impl DiagramLinear {
         controls_panel(ui, "lm_controls", |ui| {
             deco(ui, Slot::Header);
             sys.ui(ui, &shared.registry, &mut shared.model);
+            shared.pick.picture(ui, super::pick::PageUse::All);
             ui.separator();
             ch |= self.view.controls(ui, &self.names);
         });

@@ -72,6 +72,10 @@ pub struct Registry {
     /// counter that increments whenever it changes
     pub live_diagram: Option<crate::scape::Diagram>,
     pub live_diagram_version: u64,
+    /// the last finished ▶ Run of the KinetusLab diagram, and a counter that increments with it (the
+    /// Response page draws it behind its curve)
+    pub last_run: Option<std::sync::Arc<super::last_run::LastRun>>,
+    pub last_run_no: u64,
 }
 
 /// Folder for custom models:
@@ -94,7 +98,8 @@ impl Registry {
     /// An empty registry stored in `dir` (nothing is read).
     pub fn new(dir: PathBuf) -> Registry {
         Registry { dir, entries: vec![], version: 0, live: None, live_version: 0, live_controller: None, live_timing: None,
-                   live_signals: vec![], live_input_notes: vec![], live_diagram: None, live_diagram_version: 0 }
+                   live_signals: vec![], live_input_notes: vec![], live_diagram: None, live_diagram_version: 0,
+                   last_run: None, last_run_no: 0 }
     }
 
     /// Publish the Model Builder's model to the tabs that follow it. Returns true when the model
@@ -278,6 +283,11 @@ thread_local! {
 /// The SYSTEM card's (↩ Back to the KinetusLab diagram, Open KinetusLab ↗) clicks since the last call.
 pub fn take_link_actions() -> (bool, bool) {
     LINK_ACT.with(|a| a.replace((false, false)))
+}
+
+/// Bring KinetusLab to the front (as the SYSTEM card's Open KinetusLab ↗).
+pub fn ask_kinetuslab() {
+    LINK_ACT.with(|a| a.set((a.get().0, true)));
 }
 
 /// The system picked in the SYSTEM card's drop-down since the last call.
@@ -563,7 +573,8 @@ impl SystemPanel {
             self.sig_blocks = (self.generation, names);
         }
         let names = &self.sig_blocks.1;
-        if names.is_empty() || p.inputs.is_empty() {
+        // the KinetusLab diagram's picture says it (`super::pick::Pick::picture`)
+        if self.sel == SysSel::Builder || names.is_empty() || p.inputs.is_empty() {
             return;
         }
         let list = if names.len() > 4 { format!("{}, …", names[..4].join(", ")) } else { names.join(", ") };

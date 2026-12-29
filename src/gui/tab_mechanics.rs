@@ -196,6 +196,7 @@ impl MechanicsTab {
             deco(ui, Slot::Header);
             self.sys.ui(ui, &shared.registry, &mut shared.model);
             self.sys.mechanics_note(ui, &shared.registry, false);
+            shared.pick.picture(ui, super::pick::PageUse::Mechanism);
             if self.sys.generation != self.seen_gen {
                 self.seen_gen = self.sys.generation;
                 if let Some(p) = self.sys.plant.clone() {

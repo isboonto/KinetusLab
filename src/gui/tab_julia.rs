@@ -489,6 +489,7 @@ impl JuliaTab {
         controls_panel(ui, "work_controls", |ui| {
             deco(ui, Slot::Header);
             self.sys.ui(ui, &shared.registry, &mut shared.model);
+            shared.pick.picture(ui, super::pick::PageUse::Controller);
             ui.heading("⨍ Julia Editor script");
             small_hint(ui, "Run a Julia script that calls connect_lab(). Its runs appear here: in 3-D and in the plots below.");
             ui.add_space(4.0);

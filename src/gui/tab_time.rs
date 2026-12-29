@@ -19,6 +19,8 @@ const LIN_CHOICES: [&str; 3] = ["Analytical model", "MuJoCo linearisation", "Non
 struct Run {
     label: String,
     out_name: String,
+    /// the actuator driven
+    in_name: String,
     /// "name [unit]" of the output and of the input, for the axis labels
     y_label: String,
     u_label: String,
@@ -65,6 +67,10 @@ pub struct TimeTab {
     seen_rev: u64,
     /// the whole diagram was shown in the last frame
     whole: bool,
+    /// counts this page's runs
+    run_no: u64,
+    /// KinetusLab's last ▶ Run beside this page's
+    cmp: super::last_run::Compare,
 }
 
 impl TimeTab {
@@ -93,6 +99,8 @@ impl TimeTab {
             record_dt: 0.001,
             seen_rev: 0,
             whole: false,
+            run_no: 0,
+            cmp: Default::default(),
         }
     }
 
@@ -212,7 +220,8 @@ impl TimeTab {
         let k = ((self.record_dt / dt).round() as usize).max(1);
         let dec = |v: Vec<f64>| -> Vec<f64> { if k == 1 { v } else { v.into_iter().step_by(k).collect() } };
         let y_lin = y_lin.map(|(y, src)| (dec(y), src));
-        let run = Run { label, out_name: p.outputs[i_out].name.clone(), y_label: p.output_label(i_out),
+        self.run_no += 1;
+        let run = Run { label, in_name: p.inputs.get(i_in).cloned().unwrap_or_default(), out_name: p.outputs[i_out].name.clone(), y_label: p.output_label(i_out),
                         u_label: p.input_label(self.io.i_in), t: dec(t), u: dec(u), d: dec(d), y: dec(y), y_lin,
                         diverged: res.diverged_at, badctrl: res.badctrl, track_end: res.track_end };
         if let Some(prev) = self.cur.take() {
@@ -232,6 +241,28 @@ impl TimeTab {
         shared.status = format!("{}: simulated {} steps (h = {}, {}) in {:.0} ms", p.name, res.t.len(), super::common::fmt_time(dt),
                                 p.model.integrator_name(), elapsed * 1e3);
         self.cur = Some(run);
+    }
+
+    /// Why KinetusLab's last ▶ Run differs from this page's run (worked out once for each of them).
+    fn compare(&mut self, shared: &Shared, last: Option<&super::last_run::LastRun>) {
+        let key = vec![shared.registry.last_run_no, self.run_no, shared.registry.live_diagram_version, last.is_some() as u64];
+        if self.cmp.key == key {
+            return;
+        }
+        self.cmp = super::last_run::Compare { key, ..Default::default() };
+        let (Some(last), Some(r), Some(d)) = (last, &self.cur, &shared.registry.live_diagram) else { return };
+        // the start the diagram gives the joints
+        let mut there = StateTable::default();
+        if let Some(p) = &self.sys.plant {
+            there.sync(p);
+            there.seed_from_builder(p, &shared.registry, true);
+        }
+        let moved = |a: &[f64], b: &[f64]| a.iter().zip(b).any(|(a, b)| (a - b).abs() > 1e-9);
+        let other = moved(&there.q, &self.ic.q) || moved(&there.v, &self.ic.v);
+        let end = r.t.last().copied().unwrap_or(0.0);
+        let disturbed = r.d.iter().any(|v| *v != 0.0) || r.t.iter().any(|t| self.spec.d_out[0].value(*t) != 0.0);
+        self.cmp.why = last.why_plant(d, &r.in_name, other, disturbed, end);
+        self.cmp.measure(last, &[(r.out_name.as_str(), &r.t, &r.y)]);
     }
 
     /// The transfer function (minimal) from the selected input to output `out`: the analytical
@@ -574,11 +605,14 @@ impl TimeTab {
             self.record_dt = shared.timing.record_dt;
             rerun |= self.auto;
         }
+        let last = shared.registry.last_run.clone().filter(|_| self.sys.sel == super::common::SysSel::Builder);
+        self.compare(shared, last.as_deref());
         let mut plant_changed = false;
         controls_panel(ui, "work_controls", |ui| {
             deco(ui, Slot::Header);
             plant_changed = self.sys.ui(ui, &shared.registry, &mut shared.model);
             self.sys.mechanics_note(ui, &shared.registry, shared.pick.whole_possible());
+            shared.pick.picture(ui, super::pick::PageUse::All);
             small_hint(ui, "Click a block in the diagram (top right) to change the input or a disturbance.");
             ui.separator();
             rerun |= self.ic.ui(ui, "time", "Initial conditions") && self.auto;
@@ -597,7 +631,12 @@ impl TimeTab {
                 }
             });
             ui.checkbox(&mut self.auto, "Re-run on every change");
+            if self.sys.sel == super::common::SysSel::Builder {
+                ui.separator();
+                self.cmp.ui(ui, last.as_deref(), &mut shared.pick.show_run);
+            }
         });
+        let last = last.filter(|_| shared.pick.show_run);
 
         let mut changed = false;
         let io0 = (self.io.i_in, self.io.i_out);
@@ -663,10 +702,14 @@ impl TimeTab {
             if self.runs.is_empty() && !r.label.is_empty() {
                 ui.label(RichText::new(format!("MuJoCo run: {}", r.label)).small().weak());
             }
+            self.cmp.line(ui, last.as_deref());
             Plot::new("time_y").height(h_y).legend(plot_legend()).link_axis("time_link", [true, false])
                 .link_cursor("time_link", [true, false]).axes().pad_flat(&ys)
                 .x_axis_label("t [s]").y_axis_label(r.y_label.clone())
                 .show(ui, |pu| {
+                    if let Some(o) = last.as_ref().and_then(|x| x.signal(&r.out_name)) {
+                        super::last_run::draw(pu, o, &r.y, r.t.last().copied().unwrap_or(0.0));
+                    }
                     for (k, old) in self.runs.iter().enumerate() {
                         let c = pal().runs[k % pal().runs.len()];
                         pu.line(Line::new(old.label.clone(), pts(&old.t, &old.y)).color(c.gamma_multiply(0.75)).width(1.3));
@@ -694,6 +737,9 @@ impl TimeTab {
                 .link_cursor("time_link", [true, false]).axes().pad_flat(&[&r.u, &r.d]).include_y(0.0)
                 .x_axis_label("t [s]").y_axis_label(format!("u: {}", r.u_label))
                 .show(ui, |pu| {
+                    if let Some(o) = last.as_ref().and_then(|x| x.drive(&r.in_name)) {
+                        super::last_run::draw(pu, o, &r.u, r.t.last().copied().unwrap_or(0.0));
+                    }
                     pu.line(Line::new("input u", pts(&r.t, &r.u)).color(pal().u).width(1.8));
                     if r.d.iter().any(|v| *v != 0.0) {
                         pu.line(Line::new("disturbance d_in", pts(&r.t, &r.d)).color(pal().th).width(1.2));

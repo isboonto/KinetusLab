@@ -271,6 +271,21 @@ model, so there the signal still needs a Scope; the Julia commands say so). With
 the plant becomes the plant's output; any other signal switches to *Whole diagram*. These choices are not saved with
 the model.
 
+**The small picture.** Under the SYSTEM card, every page shows the KinetusLab diagram in small, with *in* on the input
+and *out* on the output. Filled blocks are what is analysed: for *Whole diagram* the way from the input to the output,
+loops included; for *Plant only*, *Mechanics* and *Control (Julia)* the mechanism. Outlined blocks are not part of it,
+and the line below says why (a source held at its value at t = 0, a block with no effect on this output, a Scope). When
+nothing leads from the input to the output, a warning says so. Point at the picture to see it large, with the blocks'
+names; click it to go to KinetusLab. A built-in system has no diagram, so no picture.
+
+**Compare with ▶ Run.** *Response* draws KinetusLab's last ▶ Run behind its curve, dotted (tick box *Show the last
+▶ Run*, on by default), and also the run's input when it is known. The two are often different, and the page says why:
+▶ Run follows the diagram's own sources from t = 0, the page steps one input and holds the others, after the diagram has
+settled. It also names what was changed in the model after that run, sources that moved in the run, and a signal the run
+did not record because it was on no Scope. With *Plant only*, the diagram drove the plant in the run, and here only u(t)
+does. When it is the same experiment the page says that the curves are the same. A run that goes far outside the page's
+curve is cut off at the edge, so it does not flatten the plot. Runs in Julia and on an Arduino are shown too.
+
 The choice is kept by name while the diagram is edited, and a signal that both sides have (a sensor that is also on a
 Scope) stays chosen when you switch. *Mechanics* always leaves the controller out, and *Control (Julia)* always runs
 your Julia controller on the plant alone: on these two pages the strip says so instead of offering a choice.
@@ -1396,7 +1411,7 @@ installation is never touched. *Julia ▸ Settings* in the IDE can still point b
 | `src/gui/block_help.rs` | Block help: a reference page per block (description, equation, ports, parameters, MuJoCo element, Simulink/Simscape match, models that use it) and its window |
 | `src/link.rs` | The link server: Julia drives the app over TCP |
 | `src/arduino.rs`, `arduino/KinetusLabIO/` | Arduino Connected IO: the serial protocol, the COM port, the pretend board for tests; the board's sketch |
-| `src/gui/` | `mod.rs` (window, menus, link), `common.rs` (shared widgets), `pick.rs` (what the Analysis pages analyse), `theme.rs`, `view3d.rs`, `tex.rs` (LaTeX), `jl_syntax.rs` (Julia editor), one `tab_*.rs` per page or window (`tab_scape.rs` KinetusLab, `tab_julia.rs` the Julia page; Builder and Editor are immediate viewports), `ide.rs` Julia Editor |
+| `src/gui/` | `mod.rs` (window, menus, link), `common.rs` (shared widgets), `pick.rs` (what the Analysis pages analyse), `diagram_pic.rs` (its small picture), `last_run.rs` (the last ▶ Run behind the Response), `theme.rs`, `view3d.rs`, `tex.rs` (LaTeX), `jl_syntax.rs` (Julia editor), one `tab_*.rs` per page or window (`tab_scape.rs` KinetusLab, `tab_julia.rs` the Julia page; Builder and Editor are immediate viewports), `ide.rs` Julia Editor |
 | `src/bin/julia_editor.rs` | The IDE's executable |
 | `assets/julia_ide_server.jl`, `assets/ide_examples/` | The IDE's Julia side and its examples (compiled into the IDE) |
 | `build.rs` | Links `third_party/mujoco-4.1.0/lib/mujoco.lib` and copies `mujoco.dll` next to the executable |
@@ -1500,6 +1515,7 @@ parameter dialog, its Mask Editor or looks under its mask; add `MUJOCO_LAB_SYSTE
 the Analysis window follow it. `MUJOCO_LAB_THEME=light|dark|contrast|sepia|midnight|colourblind` picks a theme and
 `MUJOCO_LAB_SIZE=1100x700` the initial window size. Use `MUJOCO_LAB_MODELS=<temp folder>` in tests so they do not touch your models and settings (the settings
 file and the Julia link files go to its `_settings` subfolder). `MUJOCO_LAB_PAGE=time|freq|linear|julia` opens an Analysis page,
+`MUJOCO_LAB_DIAGRAM_LARGE=1` shows the large picture of the diagram,
 `MUJOCO_LAB_SIM_TIME=<s>` sets the Analysis simulation time, `MUJOCO_LAB_TS=<s>` its sampling time and
 `MUJOCO_LAB_PHYSICS_DT=<s>` the Analysis physics step (not KinetusLab's Time step h). `MUJOCO_LAB_BLOCK=reference`
 selects the reference block.

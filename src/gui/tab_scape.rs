@@ -398,6 +398,8 @@ pub struct ScapeTab {
     cur_label: String,
     /// completed runs (numbers the runs in the legends)
     run_no: u32,
+    /// the run that ended (None: forget the last one), until [`ScapeTab::publish`] hands it over
+    run_out: Option<Option<std::sync::Arc<super::last_run::LastRun>>>,
     /// the (top-level) joints that close the mechanism's loops
     loops: Vec<String>,
     /// test hook MUJOCO_LAB_SCAPE_OVERLAY="Block.field=value": after the first run, set it and run again
@@ -739,6 +741,7 @@ impl ScapeTab {
             scroll_props: false,
             keep_runs: std::env::var_os("MUJOCO_LAB_SCAPE_OVERLAY").is_some(),
             prev_runs: vec![],
+            run_out: None,
             cur_label: "run 1".into(),
             run_no: 0,
             loops: vec![],
@@ -972,6 +975,7 @@ impl ScapeTab {
             }
         }
         self.out = Some(out);
+        self.hand_over_run(super::last_run::By::Julia);
     }
 
     /// What Display block `id` of the canvas shown shows: the value of the last run (at the time the
@@ -3149,6 +3153,7 @@ impl ScapeTab {
         self.view.stop();
         self.out = None;
         self.ran = None;
+        self.run_out = Some(None);
         self.prev_runs.clear();
         // another model's Scope of the same name opens as usual
         self.scope_closed.clear();
@@ -3383,11 +3388,22 @@ impl ScapeTab {
         }
     }
 
+    /// Hand the last finished run to the Analysis window.
+    fn hand_over_run(&mut self, by: super::last_run::By) {
+        let run = self.out.as_ref().zip(self.ran.as_ref())
+            .and_then(|(o, d)| super::last_run::LastRun::new(&self.cur_label, o, d, by));
+        self.run_out = Some(run.map(std::sync::Arc::new));
+    }
+
     /// Offer the current model to the main window ("⚙ Model Builder (live)") when it builds, with
     /// its controller (for Julia) and timing. Returns true when the model changed.
     pub fn publish(&mut self, reg: &mut Registry) -> bool {
         if self.dirty {
             self.rebuild();
+        }
+        if let Some(r) = self.run_out.take() {
+            reg.last_run = r;
+            reg.last_run_no += 1;
         }
         let Some(x) = &self.xml else { return false };
         let name = if builder::valid_name(&self.name) { self.name.as_str() } else { "model" };
@@ -3747,6 +3763,7 @@ impl ScapeTab {
                 }
                 self.out = Some(out);
                 self.ran = Some(job.ran);
+                self.hand_over_run(if was_hw { super::last_run::By::Arduino } else { super::last_run::By::KinetusLab });
                 // the Scopes draw the run as the 3-D view replays it, in step (1× real time, or ⏩ 10×)
                 // (a run on the Arduino was drawn as it ran: no replay of the Scopes)
                 self.reveal = if was_hw { None } else { Some(Instant::now()) };
@@ -8645,7 +8662,7 @@ fn lib_band(lib: &str) -> (Color32, &'static str, Option<usize>) {
 }
 
 /// The diagram without block positions (for "did the model change since the run?").
-fn normalized(d: &Diagram) -> Diagram {
+pub(super) fn normalized(d: &Diagram) -> Diagram {
     let mut d = d.clone();
     for b in d.blocks.iter_mut() {
         b.pos = [0.0, 0.0];
@@ -8674,7 +8691,7 @@ fn name_note(n: &super::code_names::Named, asked: &str) -> String {
     format!("The model's name is '{}' here, because {why}: each keeps its own Julia Function code", n.name)
 }
 
-fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
+pub(super) fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
@@ -8738,7 +8755,7 @@ fn gap_at_crossings(pts: &[Pos2], segs: &[(Pos2, Pos2)], half: f32) -> Vec<Vec<P
     out
 }
 
-fn halo_text(p: &egui::Painter, at: Pos2, align: Align2, text: impl ToString, font: FontId, color: Color32) -> Rect {
+pub(super) fn halo_text(p: &egui::Painter, at: Pos2, align: Align2, text: impl ToString, font: FontId, color: Color32) -> Rect {
     let g = p.layout_no_wrap(text.to_string(), font, color);
     let r = align.anchor_size(at, g.size());
     p.rect_filled(r.expand2(vec2(3.0, 0.0)), 3.0, pal().canvas.gamma_multiply(0.92));
@@ -8768,7 +8785,7 @@ fn dist_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     p.distance(a + ab * t)
 }
 
-fn arrow_head(p: &egui::Painter, from: Pos2, to: Pos2, c: Color32, size: f32) {
+pub(super) fn arrow_head(p: &egui::Painter, from: Pos2, to: Pos2, c: Color32, size: f32) {
     let d = (to - from).normalized();
     let n = vec2(-d.y, d.x);
     let base = to - d * size;
@@ -8948,7 +8965,7 @@ fn fmt_short(x: f64) -> String {
 
 /// A block's colour by its library: MuJoCo (physical) blue, Control (signals) green, Electrical
 /// orange, Subsystems purple.
-fn lib_colour(t: BType) -> Color32 {
+pub(super) fn lib_colour(t: BType) -> Color32 {
     if matches!(t, BType::Subsystem | BType::Inport | BType::Outport | BType::ConnPort) {
         sub_colour()
     } else if t.is_electrical() {
@@ -9975,7 +9992,7 @@ fn sub_colour() -> Color32 {
 }
 
 /// A block's outline: a triangle for a Gain, a circle for a Sum (as Simulink), else a rounded box.
-fn draw_body(p: &egui::Painter, r: Rect, t: BType, flip: bool, z: f32, fill: Color32, st: Stroke) {
+pub(super) fn draw_body(p: &egui::Painter, r: Rect, t: BType, flip: bool, z: f32, fill: Color32, st: Stroke) {
     match t {
         BType::Gain => {
             let (l, tip) = if flip { (r.right(), r.left()) } else { (r.left(), r.right()) };
@@ -9992,7 +10009,7 @@ fn draw_body(p: &egui::Painter, r: Rect, t: BType, flip: bool, z: f32, fill: Col
 }
 
 /// The picture inside a block.
-fn glyph(p: &egui::Painter, k: &BKind, r: Rect, z: f32, flip: bool) {
+pub(super) fn glyph(p: &egui::Painter, k: &BKind, r: Rect, z: f32, flip: bool) {
     let ink = pal().ink;
     let st = Stroke::new((1.6 * z).max(1.0), ink);
     let c = r.center();

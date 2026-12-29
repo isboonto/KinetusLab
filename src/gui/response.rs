@@ -23,7 +23,8 @@ use num_complex::Complex64;
 
 use super::Shared;
 use super::common::*;
-use super::pick::Pick;
+use super::last_run::{self, Compare, LastRun, Test};
+use super::pick::{PageUse, Pick};
 use super::view3d::View3D;
 use crate::core::{self, fmt};
 use crate::scape::{Diagram, LoopLinear};
@@ -154,6 +155,10 @@ pub struct DiagramResponse {
     bode: Bode,
     /// the page (0 Response, 1 Frequency response) whose 3-D view was set up last, and for which plant
     entered: (u8, u64),
+    /// counts the finished step runs
+    done_no: u64,
+    /// KinetusLab's last ▶ Run beside this page's
+    cmp: Compare,
 }
 
 fn bode_hook() -> bool {
@@ -165,7 +170,7 @@ impl DiagramResponse {
         DiagramResponse {
             setup: None, seen: u64::MAX, search: None, fresh: vec![], ins: vec![], outputs: vec![], duration: 5.0, auto: true,
             job: None, res: vec![], summary: vec![], julia: String::new(), julia_file: None, error: None, rerun: false,
-            entered: (u8::MAX, u64::MAX),
+            entered: (u8::MAX, u64::MAX), done_no: 0, cmp: Compare::default(),
             bode: Bode { lo: 0.1, hi: 100.0, n: 15, settle: 10.0, auto_range: true, lin: HashMap::new(), lin_seen: u64::MAX,
                          sweeps: vec![], job: None, summary: vec![], julia: String::new(), julia_file: None, array_phase: false,
                          entry: (String::new(), String::new()), stale: false },
@@ -460,6 +465,7 @@ impl DiagramResponse {
                 Err(e) => errs.push(e),
             }
         }
+        self.done_no += 1;
         self.error = (!errs.is_empty()).then(|| errs.join("; "));
         // the 3-D view replays the first input's run
         if let Some(r) = self.res.first() {
@@ -469,6 +475,26 @@ impl DiagramResponse {
             self.write_time_julia(&x, job.files);
         }
         self.summary = self.summary_items();
+    }
+
+    /// Why KinetusLab's last ▶ Run differs from the step response shown (worked out once for each of them).
+    fn compare(&mut self, pick: &Pick, run: Option<&LastRun>, run_no: u64) {
+        let on: u64 = self.outputs.iter().fold(7, |h, o| o.bytes().fold(h * 31 % 1_000_000_007, |h, b| (h * 257 + b as u64) % 1_000_000_007));
+        let key = vec![run_no, self.done_no, self.seen, on];
+        if self.cmp.key == key {
+            return;
+        }
+        self.cmp = Compare { key, ..Default::default() };
+        let (Some(run), Some(d)) = (run, &pick.diagram) else { return };
+        if self.res.is_empty() {
+            return;
+        }
+        let tests: Vec<Test> = self.res.iter().map(|r| Test { input: r.input.clone(), v0: r.v0, amp: r.amp, t0: r.t0 }).collect();
+        let end = self.res.iter().filter_map(|r| r.t.last()).fold(0.0f64, |a, t| a.max(*t));
+        self.cmp.why = run.why_whole(&d.model, &tests, end);
+        let outs: Vec<(&str, &[f64], &[f64])> = self.res.iter().flat_map(|r| r.traces.iter().filter(|t| self.outputs.contains(&t.0))
+            .map(|t| (t.0.as_str(), r.t.as_slice(), t.2.as_slice()))).collect();
+        self.cmp.measure(run, &outs);
     }
 
     fn summary_items(&self) -> Vec<Item> {
@@ -571,10 +597,13 @@ impl DiagramResponse {
         self.follow(&shared.pick);
         self.enter(0, sys, view);
         self.poll(ui.ctx(), view);
+        let run = shared.registry.last_run.clone();
+        self.compare(&shared.pick, run.as_deref(), shared.registry.last_run_no);
         let mut changed = false;
         controls_panel(ui, "resp_controls", |ui| {
             deco(ui, Slot::Header);
             sys.ui(ui, &shared.registry, &mut shared.model);
+            shared.pick.picture(ui, PageUse::All);
             ui.separator();
             ui.heading("Test step");
             small_hint(ui, "Each input chosen above becomes a step, one after the other; the other sources keep their value at t = 0. \
@@ -591,9 +620,11 @@ impl DiagramResponse {
                     ui.end_row();
                 }
             });
-            ui.separator();
             ui.checkbox(&mut self.auto, "Re-run on every change");
+            ui.separator();
+            self.cmp.ui(ui, run.as_deref(), &mut shared.pick.show_run);
         });
+        let run = run.filter(|_| shared.pick.show_run);
         let mut go = false;
         egui::CentralPanel::default().show(ui, |ui| {
             let right = |ui: &mut Ui| {
@@ -618,7 +649,10 @@ impl DiagramResponse {
                 }
             };
             top_split_w(ui, "resp", 0.45, 0.4, |ui, h| view.ui(ui, h, true), right);
-            self.plots(ui, view.time());
+            if !self.res.is_empty() {
+                self.cmp.line(ui, run.as_deref());
+            }
+            self.plots(ui, view.time(), run.as_deref());
         });
         if (changed && self.auto) || go || std::mem::take(&mut self.rerun) {
             self.start();
@@ -634,7 +668,7 @@ impl DiagramResponse {
         }
     }
 
-    fn plots(&self, ui: &mut Ui, cursor: Option<f64>) {
+    fn plots(&self, ui: &mut Ui, cursor: Option<f64>, run: Option<&LastRun>) {
         if self.res.is_empty() {
             if self.job.is_none() && self.error.is_none() && self.search.is_none() {
                 ui.label("Choose an input at the top and press ▶ Run.");
@@ -648,7 +682,7 @@ impl DiagramResponse {
             return;
         }
         if self.res.len() == 1 {
-            return self.plots_siso(ui, cursor, &self.res[0], &shown);
+            return self.plots_siso(ui, cursor, &self.res[0], &shown, run);
         }
         // the step array: rows = outputs, columns = inputs
         let ncol = self.res.len();
@@ -671,6 +705,9 @@ impl DiagramResponse {
                         p = p.x_axis_label(format!("from {}", r.input));
                     }
                     p.show(ui, |pu| {
+                        if let Some(o) = run.and_then(|x| x.signal(name)) {
+                            last_run::draw(pu, o, &y[..n], r.t[n - 1]);
+                        }
                         pu.line(Line::new(format!("{} → {name}", r.input), pts(&r.t[..n], &y[..n])).color(pal().mj).width(2.0));
                         pu.vline(VLine::new("step", r.t0).color(pal().reference).style(LineStyle::dashed_loose()).width(1.0));
                         if let Some(t) = cursor {
@@ -683,7 +720,8 @@ impl DiagramResponse {
         }
     }
 
-    fn plots_siso(&self, ui: &mut Ui, cursor: Option<f64>, r: &Res, shown: &[usize]) {
+    fn plots_siso(&self, ui: &mut Ui, cursor: Option<f64>, r: &Res, shown: &[usize], run: Option<&LastRun>) {
+        let end = r.t.last().copied().unwrap_or(0.0);
         let Some(s) = &self.setup else { return };
         let h = plot_height(ui, shown.len() + 1);
         for (k, &oi) in shown.iter().enumerate() {
@@ -695,6 +733,9 @@ impl DiagramResponse {
                 .link_cursor("resp_link", [true, false]).axes().pad_flat(&[&y[..n]])
                 .x_axis_label("t [s]").y_axis_label(label)
                 .show(ui, |pu| {
+                    if let Some(o) = run.and_then(|x| x.signal(name)) {
+                        last_run::draw(pu, o, &y[..n], end);
+                    }
                     pu.line(Line::new(format!("{name} (MuJoCo, whole diagram)"), pts(&r.t[..n], &y[..n])).color(pal().mj).width(2.2));
                     pu.vline(VLine::new("step", r.t0).color(pal().reference).style(LineStyle::dashed_loose()).width(1.0));
                     if let Some(t) = cursor {
@@ -708,6 +749,9 @@ impl DiagramResponse {
             .link_cursor("resp_link", [true, false]).axes().pad_flat(&[&u])
             .x_axis_label("t [s]").y_axis_label(format!("input: {}", r.input))
             .show(ui, |pu| {
+                if let Some((t, y)) = run.and_then(|x| x.source(&r.input)) {
+                    last_run::draw(pu, (&t, &y), &u, end);
+                }
                 pu.line(Line::new(format!("test step on {}", r.input), pts(&r.t, &u)).color(pal().u).width(1.8));
                 if let Some(t) = cursor {
                     pu.vline(VLine::new("", t).color(pal().cursor).width(1.0));
@@ -1160,6 +1204,7 @@ impl DiagramResponse {
         controls_panel(ui, "resp_controls", |ui| {
             deco(ui, Slot::Header);
             sys.ui(ui, &shared.registry, &mut shared.model);
+            shared.pick.picture(ui, PageUse::All);
             ui.separator();
             ui.heading("Sine sweep");
             small_hint(ui, "Each input chosen above becomes a sine about its value at t = 0, one after the other; the other sources \
@@ -1717,6 +1762,72 @@ mod tests {
             assert!((me.settling_time.unwrap() - 0.2 * 50f64.ln()).abs() < 0.01, "{:?}", me.settling_time);
             assert!(!r.summary_items().is_empty());
         }
+    }
+
+    /// KinetusLab's last ▶ Run behind the step response: the same experiment gives the same curve and says so;
+    /// another gain, another source that moves, and another time of the step are named.
+    #[test]
+    fn the_last_run_beside_the_response() {
+        use super::super::last_run::By;
+        let mut d = model(1);
+        d.stop_time = 2.0;
+        let (mut reg, mut m, mut pick) = (Registry::new(std::env::temp_dir()), SharedModel::new(), Pick::default());
+        let mut r = DiagramResponse::new();
+        show(&mut r, &mut pick, &mut reg, &mut m, &d);
+        let run_page = |r: &mut DiagramResponse| {
+            r.start();
+            r.res = r.job.take().unwrap().rx.recv().unwrap().into_iter().map(|x| x.unwrap().0).collect();
+            r.done_no += 1;
+        };
+        let ran = |d: &Diagram| {
+            let out = d.simulate("m").unwrap();
+            LastRun::new("run 1", &out, &super::super::tab_scape::normalized(d), By::KinetusLab).unwrap()
+        };
+        run_page(&mut r);
+        let run = ran(&d);
+        r.compare(&pick, Some(&run), 1);
+        assert!(r.cmp.why.is_empty() && r.cmp.missing.is_empty(), "{:?}", r.cmp.why);
+        assert!(r.cmp.gap.unwrap() < 1e-9, "the same experiment: {:?}", r.cmp.gap);
+        assert!(r.cmp.lines(&run)[0].contains("the same curve: the same model and the same input"));
+        // the step comes later here: 1 - e^(-t/0.2) apart, up to 1 - e^(-0.5/0.2) = 91.8 %
+        r.ins[0].t0 = 0.6;
+        run_page(&mut r);
+        r.compare(&pick, Some(&run), 1);
+        assert_eq!(r.cmp.why, ["Input: in ▶ Run, Ref steps from 0 to 1 at t = 0.1 s; here it steps from 0 to 1 at t = 0.6 s."]);
+        assert!((r.cmp.gap.unwrap() - 0.918).abs() < 0.01, "{:?}", r.cmp.gap);
+        // the model of the run had another time constant, and a second source that moved
+        r.ins[0].t0 = 0.1;
+        run_page(&mut r);
+        let mut old = d.clone();
+        let g = old.by_name("Lag0").unwrap().id;
+        old.block_mut(g).unwrap().kind = BKind::Gain { k: 3.0 };
+        let mut other = ran(&old);
+        r.compare(&pick, Some(&other), 2);
+        assert!(r.cmp.why == ["Blocks or wires were changed after that run."] && r.cmp.gap.unwrap() > 1.0, "{:?} {:?}", r.cmp.why, r.cmp.gap);
+        let mut two = d.clone();
+        two.add_named("Wind", BKind::Sine { amp: 1.0, freq: 1.0, phase: 0.0, bias: 0.0 }, [0.0, 300.0]);
+        show(&mut r, &mut pick, &mut reg, &mut m, &two);
+        run_page(&mut r);
+        other = ran(&two);
+        r.compare(&pick, Some(&other), 3);
+        assert_eq!(r.cmp.why, ["Wind moved in ▶ Run; here it keeps its value at t = 0."]);
+        assert!(r.cmp.gap.unwrap() < 1e-9 && r.cmp.lines(&other).len() == 1, "Wind acts on nothing: the same curve");
+        // the page's step is longer than the run
+        two.stop_time = 1.0;
+        other = ran(&two);
+        r.compare(&pick, Some(&other), 4);
+        assert_eq!(r.cmp.why.last().unwrap(), "That run ended at t = 1 s.");
+        // an output that was on no Scope
+        two.blocks.retain(|b| b.name != "Scope");
+        let s = two.add_named("Scope", BKind::Scope { n: 1 }, [400.0, 0.0]);
+        two.wires.retain(|w| w.b.port != "in1");
+        two.wires.push(Wire::new(PortRef::new(two.by_name("Ref").unwrap().id, "y"), PortRef::new(s, "in1")));
+        other = ran(&two);
+        r.compare(&pick, Some(&other), 5);
+        assert!(r.cmp.missing == ["Lag0"] && r.cmp.gap.is_none() && r.cmp.lines(&other)[0].contains("did not record Lag0"));
+        // no run
+        r.compare(&pick, None, 6);
+        assert!(r.cmp.why.is_empty() && r.cmp.gap.is_none());
     }
 
     /// Gains only: no states, a flat response (A2).

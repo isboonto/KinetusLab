@@ -961,6 +961,43 @@ fn a_toolbox_is_saved_to_where_it_is() {
     assert!(r.t.tools.user.join("Other/blocks/Second.kinetus").is_file());
 }
 
+/// A finished ▶ Run goes to the Analysis window with its signals; a second one replaces it, another model
+/// takes it away.
+#[test]
+fn a_run_goes_to_the_analysis_window() {
+    let mut r = Rig::new();
+    let run = |r: &mut Rig| {
+        r.t.run_requested = true;
+        r.n(2);
+        for _ in 0..500 {
+            if !r.t.running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            r.n(1);
+        }
+        r.n(2);
+    };
+    r.t.load(logged(5.0, "Scope", 0.1));
+    r.n(3);
+    assert!(r.s.registry.last_run.is_none());
+    run(&mut r);
+    let first = r.s.registry.last_run.clone().expect("handed over");
+    let (t, y) = first.signal("Src").unwrap();
+    assert!((t.last().unwrap() - 0.1).abs() < 1e-9 && y.iter().all(|v| *v == 5.0) && first.label == "run 1");
+    let no = r.s.registry.last_run_no;
+    let a = r.t.diagram.by_name("Src").unwrap().id;
+    r.t.diagram.block_mut(a).unwrap().kind = BKind::Constant { v: 6.0 };
+    r.t.dirty = true;
+    r.n(2);
+    run(&mut r);
+    let second = r.s.registry.last_run.clone().unwrap();
+    assert!(r.s.registry.last_run_no == no + 1 && second.signal("Src").unwrap().1[0] == 6.0 && second.label.starts_with("run 2 · Src"), "{}", second.label);
+    r.t.load(gain("G"));
+    r.n(3);
+    assert!(r.s.registry.last_run.is_none(), "the run was the other model's");
+}
+
 /// 📈 Analyse ▾ opens the Analysis window on the page chosen, for this diagram; the canvas menu's *Use as
 /// analysis input / output* choose the signals, without a change of the model.
 #[test]
