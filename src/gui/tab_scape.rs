@@ -4945,7 +4945,7 @@ impl ScapeTab {
                     self.show_keys = true;
                 }
                 ui.separator();
-                super::view_menu_extras(ui);
+                super::view_menu_extras(ui, false);
             });
             bar_menu(ui, "Diagram", |ui| {
                 if mi(ui, n_sel > 0 && ed, "Create subsystem from selection", "Ctrl+G") { act = Some(MenuAct::Group); }

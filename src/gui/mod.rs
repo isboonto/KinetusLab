@@ -1732,7 +1732,7 @@ impl App {
                 });
                 // the same order as KinetusLab's menus: File · View · Windows · Help
                 ui.menu_button("View", |ui| {
-                    view_menu_extras(ui);
+                    view_menu_extras(ui, true);
                     ui.separator();
                     if ui.button("Reset pane sizes").on_hover_text("Undo all dragged dividers").clicked() {
                         ui.ctx().data_mut(|d| d.clear());
@@ -1890,7 +1890,7 @@ const GUIDE: &[(&str, &str)] = &[
     ("5 · Mechanics: the equations of motion",
      "The nonlinear equations of the model, read from MuJoCo without a small-angle approximation: one for each joint, then the matrices M(q), h(q, q̇), D, s(q), g(q) and B.\nThe coefficients are numbers for the present parameters: change a mass or a length and they change. A built-in system also has its hand derivation with letters below: put the numbers in and compare.\n📋 LaTeX copies them for a report. 📋 Julia copies functions that give the accelerations qdd(q, v, u).\n∂ Linearise opens the Linearisation page: the same model for small motions about a point.\nA free or ball joint has no equations of this form; its free-body diagram works."),
     ("KinetusLab ▸ Blocks",
-     "KinetusLab's diagram is Simscape and Simulink style. Drag blocks from the Library onto the canvas, or click them.\nThe MuJoCo library (physical blocks, as Simscape Multibody): World Frame, Rigid Transform, Solid, the joints, Spring-Damper, External Force and Transform Sensor.\nThe Control library (signals, as Simulink): sources (Signal Generator: sine, square, sawtooth or triangle), Sum, Gain, Integrator, Transfer Fcn and Saturation.\nSinks: Scope, Display (the value on the block), To File (a CSV file after each run) and To Workspace (simout.time and simout.data in Julia Editor after each run).\nControllers: PID, Lead-Lag, State Feedback (with ⚙ Design K (LQR)…), MPC Controller and Relay.\nThe Electrical library (circuits, as Simscape Electrical): Resistor, Capacitor, Inductor, Electrical Reference, voltage and current sources (from an input signal or a constant), voltage and current sensors and the Electromechanical Converter (a DC motor's coupling to a joint). Terminals join into nodes without a direction; click a circuit block for the circuit's equations.\nThe Arduino library (a real board, as Simulink's Arduino Connected IO): Analog Input, Digital Input, Encoder, Digital Output and PWM read and write the board's pins every sample time Ts while ▶ Run runs the model in real time.\n⚡ Build & run in the toolbar checks the board, uploads the sketch if it is missing, then runs. Model settings shows whether the board is connected and ready, what to do next, its port and Ts. Every output switches off when the run ends. Four examples to start from are in New ▸ Arduino (Connected IO).\nEvery block has a help page (as Simulink's block reference): ? Help in its panel, F1, right-click ▸ Help (also on a Library block) or Help ▸ Block reference. It gives the equation, the ports and parameters, the MuJoCo element, the matching Simulink or Simscape block and models that use it.\nA Solid with mass 0 is look-only. A model of signal blocks only needs no World Frame.\nNumber fields take expressions such as 2*pi or 9.81*0.3^2.\nModel parameters (click the background ▸ Model settings) are names such as b = 150 that every field can use, e.g. b/2.237."),
+     "KinetusLab's diagram is Simscape and Simulink style. Drag blocks from the Library onto the canvas, or click them.\nThe MuJoCo library (physical blocks, as Simscape Multibody): World Frame, Rigid Transform, Solid, the joints, Spring-Damper, External Force and Transform Sensor.\nThe Control library (signals, as Simulink): sources (Signal Generator: sine, square, sawtooth or triangle), Sum, Gain, Integrator, Transfer Fcn and Saturation.\nSinks: Scope, Display (the value on the block), To File (a CSV file after each run), To Workspace (simout.time and simout.data in Julia Editor after each run) and Stop Simulation (ends the run).\nControllers: PID, Lead-Lag, State Feedback (with ⚙ Design K (LQR)…), MPC Controller, State MPC, Relay and Julia Function (your own code).\nThe Electrical library (circuits, as Simscape Electrical): Resistor, Capacitor, Inductor, Electrical Reference, voltage and current sources (from an input signal or a constant), voltage and current sensors and the Electromechanical Converter (a DC motor's coupling to a joint). Terminals join into nodes without a direction; click a circuit block for the circuit's equations.\nThe Arduino library (a real board, as Simulink's Arduino Connected IO): Analog Input, Digital Input, Encoder, IMU, Digital Output, PWM and Motor Driver read and write the board's pins every sample time Ts while ▶ Run runs the model in real time.\n⚡ Build & run in the toolbar checks the board, uploads the sketch if it is missing, then runs. Model settings shows whether the board is connected and ready, what to do next, its port and Ts. Every output switches off when the run ends. Nine examples to start from are in New ▸ Examples… ▸ Arduino (Connected IO).\nEvery block has a help page (as Simulink's block reference): ? Help in its panel, F1, right-click ▸ Help (also on a Library block) or Help ▸ Block reference. It gives the equation, the ports and parameters, the MuJoCo element, the matching Simulink or Simscape block and models that use it.\nA Solid with mass 0 is look-only. A model of signal blocks only needs no World Frame.\nNumber fields take expressions such as 2*pi or 9.81*0.3^2.\nModel parameters (click the background ▸ Model settings) are names such as b = 150 that every field can use, e.g. b/2.237."),
     ("KinetusLab ▸ Two models at once",
      "File ▸ Open in new window… (Ctrl+Shift+O) opens a second model beside this one; File ▸ New model in new window (Ctrl+Shift+N) starts a new one.\nTo build a new model from parts of an old one: select the blocks in the old model, Ctrl+C, then Ctrl+V in the new one. Windows key + ← / → puts the two windows side by side.\nThe wires among the blocks and the model parameters they use come along. If the new model already has a parameter with that name, its value there is kept, and a message tells you when the two values differ.\nA model can have several World Frames: they are all the same frame. Parts copied without their World need a wire to one. A Rigid Transform after the World moves a pasted mechanism aside.\nJulia and Julia Editor work with the window you opened first."),
     ("KinetusLab ▸ Wiring",
@@ -1911,7 +1911,7 @@ const GUIDE: &[(&str, &str)] = &[
     ("Layout and themes",
      "Drag the dividers between the panels to resize them; double-click a divider to reset it.\n\
       View ▸ Theme: Light, Dark, High contrast (for projectors), Sepia (low glare), Midnight blue and Colour-blind safe.\n\
-      View ▸ Zoom (Ctrl + / Ctrl − / Ctrl 0) zooms every window. Every window opens full screen.\n\
+      View ▸ Zoom zooms every window. In the Analysis window the keys are Ctrl + / Ctrl − / Ctrl 0; in KinetusLab these keys zoom only the diagram. Every window opens full screen.\n\
       Help ▸ Keyboard shortcuts lists every key. F5 runs the page shown; Ctrl+1 … Ctrl+5 open the page tabs."),
     ("Mouse in the 3-D view",
      "Left-drag rotates, right-drag pans, the wheel zooms, double-click resets the camera."),
@@ -2588,7 +2588,7 @@ pub(super) fn window_menus(ui: &mut Ui, file: impl FnOnce(&mut Ui)) -> Option<&'
                 egui::Popup::open_id(ui.ctx(), id);
             }
         }
-        ui.menu_button("View", |ui| view_menu_extras(ui));
+        ui.menu_button("View", |ui| view_menu_extras(ui, false));
         ui.menu_button("Windows", |ui| {
             if let Some(r) = program_menu(ui, &WINDOWS) {
                 out = Some(r);
@@ -2613,8 +2613,9 @@ pub(super) fn window_menus(ui: &mut Ui, file: impl FnOnce(&mut Ui)) -> Option<&'
     out
 }
 
-/// View menu items every window shares: the theme, the splash screen and the zoom.
-pub(super) fn view_menu_extras(ui: &mut Ui) {
+/// View menu items every window shares: the theme, the splash screen and the zoom. `keys`: the window
+/// zooms with Ctrl + / Ctrl − / Ctrl 0 (in KinetusLab these keys zoom the diagram, so they are not shown).
+pub(super) fn view_menu_extras(ui: &mut Ui, keys: bool) {
     ui.label(RichText::new("Theme").strong());
     let cur = theme::current();
     for t in theme::Theme::ALL {
@@ -2631,13 +2632,17 @@ pub(super) fn view_menu_extras(ui: &mut Ui) {
     }
     ui.separator();
     ui.label(RichText::new(format!("Zoom ({:.0} %)", ui.ctx().zoom_factor() * 100.0)).strong());
-    if ui.button("Zoom in            Ctrl +").clicked() {
+    let item = |text: &'static str, key: &'static str| {
+        let b = egui::Button::new(text);
+        if keys { b.shortcut_text(RichText::new(key).weak()) } else { b }
+    };
+    if ui.add(item("Zoom in", "Ctrl +")).clicked() {
         zoom_step(ui.ctx(), 1);
     }
-    if ui.button("Zoom out          Ctrl −").clicked() {
+    if ui.add(item("Zoom out", "Ctrl −")).clicked() {
         zoom_step(ui.ctx(), -1);
     }
-    if ui.button("Actual size       Ctrl 0").clicked() {
+    if ui.add(item("Actual size", "Ctrl 0")).clicked() {
         zoom_step(ui.ctx(), 0);
         ui.close();
     }

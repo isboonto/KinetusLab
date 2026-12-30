@@ -29,7 +29,7 @@ KinetusLab's Rust edition (an earlier Python/PyQt6 version is not part of this r
 > `<name>.kinetuslab.xml`. The first start moves `%APPDATA%\MuJoCo Lab` (your models, settings, Julia caches) to
 > `%APPDATA%\KinetusLab`; `Documents\MuJoCo Lab` (your scripts) stays where it is and is still used. The setup removes
 > an installed MuJoCo Lab first and installs KinetusLab in its own folder. Test hooks keep their `MUJOCO_LAB_*` names.
-The same analyses, the same six built-in systems plus a Furuta pendulum, as one native executable —
+The same analyses, the same built-in systems and more (eight in all), as one native executable —
 plus **Julia Editor**, a MATLAB-style Julia IDE (`julia_editor.exe`) that drives the app: students write and
 run Julia there (editor, command window, workspace, Pluto notebooks), and KinetusLab is the
 simulator, 3-D viewer and plotter.
@@ -517,17 +517,17 @@ and frequency f [Hz] about a bias: y = A·w(f t) + bias. Each wave starts as MAT
 (the square at +A, the sawtooth and the triangle, `sawtooth(·, 0.5)`, at −A). A square wave drives a loop between two
 set points, a triangle is a ramp up and down; both are inputs for the Response page and for exported Julia code.
 
-**Three libraries.** As Simscape Multibody, Simscape Electrical and Simulink are separate, the Library has three parts,
+**Libraries.** As Simscape Multibody, Simscape Electrical and Simulink are separate, the Library has separate parts,
 each under its own band, Control first: **Control** (green, signal blocks: Sources, Math, Controllers, Sinks; they
 connect by signals, triangles), **MuJoCo** (blue, physical blocks that MuJoCo simulates: Frames & Transforms, Body
 Elements, Joints, Forces & Sensors; they connect by frames, blue squares) and **Electrical** (orange, circuits:
 Electrical Elements, Sources, Sensors, Electromechanical; they connect by terminals, orange circles; see *Electrical
-circuits* below). Under Control, *Connections to MuJoCo* repeats External Force (a signal
+circuits* below). **Arduino** has the pins of a real board and **Toolboxes** holds ready-made blocks and your own. Under Control, *Connections to MuJoCo* repeats External Force (a signal
 into a force) and Transform Sensor (a position out as signals), the blocks that link the two. Subsystems belong to
 both and are purple. On the canvas every block has its library's colour (MuJoCo blue, Control green, Electrical
 orange, Subsystems purple), a Gain is a triangle with its value inside and a Sum a circle with its signs next to the inputs (as
 Simulink). A selected block has a small square handle at its bottom-right corner: drag it to resize the block (the
-size is saved with the model; *Default size* in its parameters undoes it). The arrow keys move the selected blocks one grid step (Shift: five), each press one undo step. *All · Control · MuJoCo · Electrical · Subsys.* under the Library's search box shows
+size is saved with the model; *Default size* in its parameters undoes it). The arrow keys move the selected blocks one grid step (Shift: five), each press one undo step. *All · Control · MuJoCo · Electrical · Arduino · Subsys. · Toolboxes* under the Library's search box shows
 one library at a time, and the blocks sit in two columns when the Library is wide enough. On an empty canvas the
 lines *A mechanism …* and *A control loop …* are links: a click puts those blocks on the canvas in a row, to connect; ▶ Run always
 starts over: a run in progress stops, the Scopes are cleared (unless *Keep previous runs* is on) and the 3-D view
@@ -538,7 +538,8 @@ block-diagram-only examples) has no 3-D replay: its Scopes draw the whole run in
 opens with) is a blank canvas named my_model, which shows both ways to start (a mechanism, a control loop) instead of
 an error. *📄 New ▾* on the toolbar has *New model…* (Ctrl+N, File ▸ New…) and *Examples…*: both open the **New model or example** window, like Simulink's
 Start Page: sections on the left (New model: blank and templates · Control basics · Process control · Vehicle
-control (MPC) · Mechanisms (MuJoCo) · Virtual controls lab) and a card per model with a drawing of it, a *MuJoCo* or *Control only* tag and what
+control (MPC) · Electrical circuits · Closed mechanisms (linkages) · Mechanisms (MuJoCo) · Virtual controls lab ·
+Arduino (Connected IO) · the toolboxes) and a card per model with a drawing of it, a *MuJoCo* or *Control only* tag and what
 it shows (all of it on hover); a click opens the model.
 
 **Arduino (Connected IO)** (Arduino library, magenta; as Simulink's Arduino support package in Connected IO mode). The
@@ -557,7 +558,7 @@ The pins, PWM and encoder blocks use raw counts, as in Simulink: a Gain turns th
 2π/(4·lines)). The pins offered are the Uno's, or the Mega's when *Model settings ▸ Arduino ▸ Board* is the Mega 2560.
 
 **MinSeg kits with a Mega 2560** (pins from the maker's pinout sheets). On a real MinSegMega V4 the
-connection, the motion sensor and the motor test work; balancing does not yet (below), and the M2V5 is not tried:
+connection, the motion sensor and the motor test work; the robot balances but shakes (below), and the M2V5 is not tried:
 
 | Kit | Motor 1 (A, B) | Encoder 1 (A, B) | Motion sensor |
 |---|---|---|---|
@@ -848,7 +849,7 @@ Problems are listed on the right (no World Frame, a floating Solid, a joint that
 an algebraic loop, an unconnected input…); click one to select its block.
 
 Templates (*📄 New*): pendulum with PID, free pendulum, mass-spring-damper, double pendulum, cart-pole balanced by
-PID, Furuta pendulum, empty, and the controller templates **MPC position control of a mass-spring-damper** (model
+PID, Furuta pendulum, *Blank model*, and the controller templates **MPC position control of a mass-spring-damper** (model
 1/(s²+2s+20), force limited to ±10 N, 0.2 m step), **LQR state feedback on a cart-pole** (K and N from the block's
 LQR design with Q = diag(10, 50, 1, 1), R = 0.1, equal to ControlSystemsBase's `lqr` to 1e-6; force limit ±30 N;
 the cart moves 0.5 m while the pole stays up, and it balances from 0.1 rad) and **relay on-off control** of the
@@ -1063,7 +1064,7 @@ Play replays the run; `show!(lab, simulate(…))` sends a finished result, `lab_
 the app shows (every page runs it) and `show_model!(lab, m)` makes the app show another one (listed as *Custom:
 name (Julia)* for this session; `clear = false` keeps the plotted curves).
 
-**Comparing runs:** tick *Keep previous runs (max 4)* in the left column: each new run from Julia keeps the one
+**Comparing runs:** tick *Keep previous runs* (at most 4) in the left column: each new run from Julia keeps the one
 before it, renamed *x (run 1)*, *x (run 2)*, … (unticking removes them). From a script,
 `show!(lab, r2; label = "kd = 3", color = :red, clear = false)` adds a run whose curves are named *theta (kd = 3)*
 and drawn in one colour (its reference dashed in the reference colour), next to the earlier ones;
@@ -1196,7 +1197,7 @@ the root locus, pole–zero map and Nyquist plot have their legend as a row abov
 second signal of the same unit is dashed (traces on top of each other stay visible), the time axis starts at
 0, the cursor's time is written at the bottom edge, and stacked Scopes share one left edge.
 The Scopes' toolbar is one row (two in a narrow window): *▶ Run*, *■ Stop*, the mouse mode, zoom, cursors,
-replay, the window buttons and *⋯ More*. *⋯ More ▸ Keep previous runs (max 8)* keeps runs (earlier runs drawn thinner, paler and
+replay, the window buttons and *⋯ More*. *⋯ More ▸ Keep previous runs* (at most 8) keeps runs (earlier runs drawn thinner, paler and
 dotted, the current run solid; each run is named by what changed, *run 2 · Kd: k 0 → 0.05*, and only the
 traces that changed carry the name); *⋯ More* also has *💾 Export CSV…* (columns `t [s]`, then `Scope: signal [unit]` for each Scope's
 signals in port order) and, with kept runs, *💾 Export all runs…* (one file, a first column `run` with each run's
@@ -1250,20 +1251,20 @@ come from Windows' Cambria Math font.
 `kinetuslab_settings.json` next to the custom-model folder, together with the window's size, position
 and maximised state, but every window now opens full screen and these are no longer read. Every pane can be resized: drag the
 dividers between the controls, the 3-D view, the equations and the plots (double-click a divider to
-reset it, or use *View ▸ Reset pane sizes*). *View ▸ Zoom* (Ctrl + / Ctrl − / Ctrl 0) zooms every window; the zoom is saved.
+reset it, or use *View ▸ Reset pane sizes*). *View ▸ Zoom* zooms every window (in the Analysis window also Ctrl + / Ctrl − / Ctrl 0); the zoom is saved.
 The left column and the right pane show solid scroll bars whenever there is more to see.
 
 **Keyboard.** *Help ▸ Keyboard shortcuts* lists them all (also *⌨ Keys* in KinetusLab and *Help* in Julia
-Lab). Main window: **F5** runs the page shown (▶ Run, ∂ Linearise or ▶ Run in Julia), **Ctrl+1 … Ctrl+5** open the
+Editor). Analysis window: **F5** runs the page shown (▶ Run, ∂ Linearise or ▶ Run in Julia), **Ctrl+1 … Ctrl+5** open the
 five page tabs. KinetusLab: F5 or Ctrl+T run, Esc stops, Ctrl+A selects every block, **Space** fits the diagram
 (Space+F the selection; not while a text field is being typed in), Ctrl + / Ctrl − zoom and Ctrl+0 is 100 %, Ctrl+O / Ctrl+S open and save, Ctrl+Z / Ctrl+Y undo and redo,
 Ctrl+G groups, Ctrl+M masks.
 
-**KinetusLab menu bar.** As in Simulink, the Builder window has *File* (New, Examples and labs, Open…, Open in new window…, New model in new window, Save…, Add
-to system list, Show in Analysis, the MJCF in the Model Editor), *Edit* (Undo, Redo, Cut, Copy, Paste, Duplicate,
-Delete, Select all, Flip), *View* (Fit to view, Arrange, Scopes, Keyboard shortcuts), *Diagram* (Create subsystem,
+**KinetusLab menu bar.** As in Simulink, KinetusLab's window has *File* (New…, Examples…, Open…, Open in new window…, New model in new window, Save, Save as…, Add
+to system list, Show in the Analysis window, Open the MJCF in the Model Editor, Export as Julia code…), *Edit* (Undo, Redo, Cut, Copy, Paste, Duplicate,
+Delete, Select all, Flip), *View* (Fit to view, Arrange the blocks, Show the Scopes, the theme and the zoom), *Diagram* (Create subsystem,
 Ungroup, Create/Edit mask, Look under mask, Block parameters…, Model settings…), *Simulation* (Run, Stop, stop time
-and solver) and *Analyse* (the pages of the Analysis window), each with its shortcut; commands that need a selection are greyed without one.
+and solver), *Analyse* (the pages of the Analysis window), *Windows* and *Help*, each with its shortcut; commands that need a selection are greyed without one.
 
 3-D view: left-drag rotates, right-drag pans, the wheel zooms, double-click resets the camera.
 
@@ -1283,7 +1284,7 @@ and the IDE find the package by themselves: they use `julia` from PATH with the 
 also set the project with `MUJOCO_LAB_JULIA_PROJECT`.
 
 **The KinetusLab.jl manual.** *Help ▸ KinetusLab.jl manual* (in every window, and in Julia Editor) opens
-the package's manual in the browser: 12 chapters from the first script to identification and the app link,
+the package's manual in the browser: 13 chapters from the first script to identification and the app link,
 plus a function reference built from the docstrings. It is one HTML file, with a PDF beside it
 (`KinetusLab.jl/docs/KinetusLab.jl-manual.html` and `.pdf`; the installer puts them in
 `KinetusLab.jl\docs`). `julia --project=examples docs/make.jl` in KinetusLab.jl rebuilds both, and runs every
@@ -1335,8 +1336,8 @@ plot), **Model Editor** (orange MJCF page) and **Scopes** (scope screen); Julia 
 (drawn by `assets/icons`, also its desktop and Start-menu shortcut); the **Apps** menu has them too, plus the Analysis
 pages (Response, Frequency response, Linearisation, Control (Julia)) and Pluto. When KinetusLab
 is running the window comes to the front (Julia Editor sends `SHOW main`, `SHOW analysis` … on the app's link; `builder`
-still means the main window); when it is not, Julia Editor starts it (`kinetuslab.exe --show analysis`). Each Lab has its own **splash screen**: MuJoCo
-Lab's is blue with its pendulum icon (*Loading the models…*, shown while the app loads), Julia Editor's purple with its
+still means the main window); when it is not, Julia Editor starts it (`kinetuslab.exe --show analysis`). Each program has its own **splash screen**:
+KinetusLab's is blue with its pendulum icon (*Loading the models…*, shown while the app loads), Julia Editor's purple with its
 command-window icon (*Starting Julia…*, until Julia is ready, 30 s at most). A click or Esc skips it, and
 *View ▸ Show the splash screen at start* in each program turns it off.
 **Aa** (toolbar) and *View* set the **code font** of the editor and command window (the monospace fonts installed on
@@ -1404,7 +1405,7 @@ installation is never touched. *Julia ▸ Settings* in the IDE can still point b
 |---|---|
 | `src/mj.rs` | Safe wrapper over the MuJoCo C API: `Model`, `Data`, `GlScene` (rendering). The only file that calls `ffi` |
 | `src/ffi.rs` | Generated MuJoCo C bindings (structs, enums, functions). Do not edit; see below |
-| `src/models.rs` | The seven built-in systems: parameters, MJCF generator, analytical state-space model |
+| `src/models.rs` | The eight built-in systems: parameters, MJCF generator, analytical state-space model |
 | `src/scape.rs` | KinetusLab (Simscape style): blocks, ports, frame network → MJCF, signal-block simulation loop, templates, files, conversion of old designs |
 | `src/toolbox.rs`, `toolboxes/` | Toolboxes: folders of blocks and examples (read, check, save); `toolboxes/` has the ones that come with the program, compiled into it |
 | `src/builder.rs` | The earlier System Builder's designs (still read: saved models, conversion): parts, MJCF generator, equations of motion and linear model |

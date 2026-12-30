@@ -19,6 +19,72 @@ pub const STATE_ACT: i32 = mjtState_::mjSTATE_ACT;
 
 static CWD_LOCK: Mutex<()> = Mutex::new(());
 
+/// How often a warning of MuJoCo is passed on when it repeats, and how many in all.
+const SAME_WARNING: u32 = 3;
+const ALL_WARNINGS: usize = 200;
+
+/// Whether to pass on a warning: the first few of each text.
+fn pass_warning(seen: &mut std::collections::HashMap<String, u32>, text: &str) -> bool {
+    if let Some(n) = seen.get_mut(text) {
+        *n += 1;
+        return *n <= SAME_WARNING;
+    }
+    let new = seen.len() < ALL_WARNINGS;
+    if new {
+        seen.insert(text.to_string(), 1);
+    }
+    new
+}
+
+type LogHandler = Option<unsafe extern "C" fn(*const ffi::mjLogMessage)>;
+unsafe extern "C" {
+    /// (not in the generated bindings: they leave out functions that take a callback)
+    fn mju_setLogHandler(handler: LogHandler) -> LogHandler;
+}
+
+/// MuJoCo writes every warning on the console and into MUJOCO_LOG.TXT, opening the file each time
+/// (about 13 ms). Its solver can warn at every iteration, thousands of times for one page, and the
+/// program then seems to hang. So the first ones of each text are passed on, the rest are dropped. (The
+/// warnings a run reports come from `mjData.warning`, not from here.) Errors go on as before.
+fn quiet_warnings() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    static SEEN: Mutex<Option<std::collections::HashMap<String, u32>>> = Mutex::new(None);
+    unsafe extern "C" fn handler(m: *const ffi::mjLogMessage) {
+        let Some(m) = (unsafe { m.as_ref() }) else { return };
+        // (MuJoCo's own handler leaves out the information and debug messages too, unless asked for)
+        let (kind, error) = match m.level {
+            ffi::mjtLogLevel_::mjLOG_ERROR => ("ERROR", true),
+            ffi::mjtLogLevel_::mjLOG_WARNING => ("WARNING", false),
+            _ => return,
+        };
+        let text = c_message(&m.subject);
+        if !error && !pass_warning(SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default(), &text) {
+            return;
+        }
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "{kind}: {text}");
+        if let (Ok(k), Ok(t)) = (CString::new(kind), CString::new(text)) {
+            unsafe { ffi::mju_writeLog(k.as_ptr(), t.as_ptr()) };
+        }
+    }
+    ONCE.call_once(|| unsafe {
+        mju_setLogHandler(Some(handler));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_repeated_warning_is_passed_on_a_few_times() {
+        let mut seen = Default::default();
+        let n = (0..1000).filter(|_| super::pass_warning(&mut seen, "Linesearch objective is not convex")).count();
+        assert_eq!(n as u32, super::SAME_WARNING);
+        assert!(super::pass_warning(&mut seen, "another"));
+        let n = (0..1000).filter(|i| super::pass_warning(&mut seen, &format!("Time = {i}"))).count();
+        assert_eq!(n, super::ALL_WARNINGS - 2);
+    }
+}
+
 /// A compiled MuJoCo model (owns its `mjModel*`). MuJoCo never mutates `mjModel`
 /// during simulation, so sharing it read-only between threads is safe.
 pub struct Model {
@@ -45,6 +111,7 @@ impl Model {
     /// resolved from `base_dir`.
     pub fn from_xml(xml: &str, base_dir: Option<&Path>) -> Result<Arc<Model>, String> {
         let cxml = CString::new(xml).map_err(|_| "XML contains a NUL byte".to_string())?;
+        quiet_warnings();
         let _g = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let old = std::env::current_dir().ok();
         if let Some(d) = base_dir {

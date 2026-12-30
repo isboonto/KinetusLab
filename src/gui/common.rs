@@ -1204,7 +1204,7 @@ pub fn null_state(a: &nalgebra::DMatrix<f64>, names: &[String]) -> Option<String
     if a.nrows() == 0 || names.len() != a.nrows() {
         return None;
     }
-    let svd = a.clone().svd(false, true);
+    let svd = crate::linalg::svd(a.clone(), false, true);
     let vt = svd.v_t?;
     let k = svd.singular_values.iter().enumerate().min_by(|x, y| x.1.total_cmp(y.1))?.0;
     let row = vt.row(k);
@@ -1260,7 +1260,7 @@ pub fn stability_summary_loop(g: &crate::lti::Lti, owner: &[String], what: &str)
         let li = nalgebra::DMatrix::<Complex64>::from_fn(n, n, |i, j| {
             Complex64::new(if i == j { l.re } else { 0.0 }, if i == j { l.im } else { 0.0 }) - g.a[(i, j)]
         });
-        let svd = li.svd(false, true);
+        let svd = crate::linalg::svd(li, false, true);
         let Some(vt) = svd.v_t else { return "a block".into() };
         // (a repeated hidden pole: the nth mode takes the nth smallest singular vector)
         let mut order: Vec<usize> = (0..svd.singular_values.len()).collect();
@@ -2230,7 +2230,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     ("Julia Editor", &[
         ("F5", "Save and run the file"),
         ("Ctrl+Enter", "Run the ## section the cursor is in"),
-        ("F9", "Run the selection"),
+        ("F9", "Run the selection, or the current line"),
         ("F12", "Red dot (breakpoint) on or off at the cursor's line"),
         ("F5 / F10 / F11 / Shift+F11 / Shift+F5", "While paused: continue / step / step in / step out / stop"),
         ("Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+W", "New, open, save, close a script"),

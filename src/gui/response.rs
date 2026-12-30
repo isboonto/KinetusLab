@@ -1057,7 +1057,7 @@ impl DiagramResponse {
             for &w in &ws {
                 let cols: Vec<Vec<Complex64>> = lins.iter().map(|(_, l)| l.freq(w)).collect();
                 let g = nalgebra::DMatrix::<Complex64>::from_fn(shown.len(), on.len(), |r, c| cols[c][shown[r]]);
-                let mut s: Vec<f64> = g.singular_values().iter().cloned().collect();
+                let mut s: Vec<f64> = crate::linalg::svd(g, false, false).singular_values.iter().cloned().collect();
                 s.sort_by(|a, b| b.total_cmp(a));
                 for (k, v) in s.iter().enumerate().take(sv.len()) {
                     sv[k].push(db(*v));
@@ -1084,7 +1084,7 @@ impl DiagramResponse {
                     }
                 }
                 if ok {
-                    let mut s: Vec<f64> = g.singular_values().iter().map(|v| db(*v)).collect();
+                    let mut s: Vec<f64> = crate::linalg::svd(g, false, false).singular_values.iter().map(|v| db(*v)).collect();
                     s.sort_by(|a, b| b.total_cmp(a));
                     meas.push((w, s));
                 }

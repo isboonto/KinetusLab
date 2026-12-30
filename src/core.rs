@@ -934,8 +934,8 @@ pub fn defective_marginal(a: &crate::linalg::Mat) -> Option<(Complex64, usize)> 
             Complex64::new(if i == j { l.re } else { 0.0 }, if i == j { l.im } else { 0.0 }) - a[(i, j)]
         });
         let s1 = scale.max(l.norm());
-        let nullity1 = li.singular_values().iter().filter(|v| **v <= 1e-7 * s1).count();
-        let nullity2 = (&li * &li).singular_values().iter().filter(|v| **v <= 1e-7 * s1 * s1).count();
+        let nullity1 = linalg::svd(li.clone(), false, false).singular_values.iter().filter(|v| **v <= 1e-7 * s1).count();
+        let nullity2 = linalg::svd(&li * &li, false, false).singular_values.iter().filter(|v| **v <= 1e-7 * s1 * s1).count();
         if nullity2 > nullity1 {
             return Some((l, nullity2));
         }

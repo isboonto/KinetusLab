@@ -79,7 +79,7 @@ impl Lti {
 
     /// The singular values of the frequency response at ω, largest first (the σ plot).
     pub fn sigma(&self, w: f64) -> Vec<f64> {
-        let mut s: Vec<f64> = self.freq(w).singular_values().iter().cloned().collect();
+        let mut s: Vec<f64> = linalg::svd(self.freq(w), false, false).singular_values.iter().cloned().collect();
         s.sort_by(|a, b| b.total_cmp(a));
         s
     }
@@ -124,7 +124,7 @@ impl Lti {
             return self.d.clone();
         }
         let m = Mat::from_fn(n, n, |i, j| if i == j { s0.re } else { 0.0 }) - &self.a;
-        let sv = m.clone().svd(false, false).singular_values;
+        let sv = linalg::svd(m.clone(), false, false).singular_values;
         let (smin, smax) = (sv.iter().cloned().fold(f64::MAX, f64::min), sv.iter().cloned().fold(0.0, f64::max));
         if smin > 1e-9 * smax.max(1e-300) {
             let g = self.eval(s0);
@@ -167,7 +167,7 @@ impl Lti {
             let mut po = CMat::zeros(n + self.ny(), n);
             po.view_mut((0, 0), (n, n)).copy_from(&li);
             po.view_mut((n, 0), (self.ny(), n)).copy_from(&cm(&self.c));
-            let smin = |m: CMat| m.singular_values().iter().cloned().fold(f64::MAX, f64::min);
+            let smin = |m: CMat| linalg::svd(m, false, false).singular_values.iter().cloned().fold(f64::MAX, f64::min);
             // rank n ⇔ the n-th singular value is not ~0 (pc is n × (n + m): n singular values)
             for i in 0..n {
                 pc.row_mut(i).scale_mut(1.0 / row[i]);
@@ -245,7 +245,7 @@ impl Lti {
             bk = &nn * bk;
             ck = ck * &nn;
         }
-        let rank = |x: &CMat, s: f64| x.singular_values().iter().filter(|v| **v > 1e-6 * s).count();
+        let rank = |x: &CMat, s: f64| linalg::svd(x.clone(), false, false).singular_values.iter().filter(|v| **v > 1e-6 * s).count();
         let (sb, sc) = (self.b.abs().max().max(1e-12), self.c.abs().max().max(1e-12));
         Some((rank(&(&oo * &cc), sb * sc), rank(&cc, sb), rank(&oo, sc)))
     }

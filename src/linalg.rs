@@ -5,12 +5,81 @@ use num_complex::Complex64;
 
 pub type Mat = DMatrix<f64>;
 
-/// Eigenvalues of a real square matrix (complex in general).
+/// Eigenvalues of a real square matrix (complex in general). Not-a-number for a matrix with entries
+/// that are no numbers.
+///
+/// nalgebra's `complex_eigenvalues` has no limit on its iterations and does not balance the matrix: with
+/// entries of very different sizes (a PID with Kd = 1e5 on a small mass) it never ended. The same steps are
+/// tried first, with a limit; then the balanced matrix (as MATLAB's `eig`), then a coarser tolerance.
 pub fn eig(a: &Mat) -> Vec<Complex64> {
-    if a.nrows() == 0 {
+    let n = a.nrows();
+    if n == 0 {
         return vec![];
     }
-    a.clone().complex_eigenvalues().iter().copied().collect()
+    let none = || vec![Complex64::new(f64::NAN, f64::NAN); n];
+    if a.iter().any(|v| !v.is_finite()) {
+        return none();
+    }
+    let limit = 100 * n;
+    let of = |m: Mat, eps: f64| nalgebra::Schur::try_new(m, eps, limit).map(|s| s.complex_eigenvalues().iter().copied().collect::<Vec<_>>())
+        .filter(|v| v.iter().all(|z| z.is_finite()));
+    if let Some(v) = of(a.clone(), f64::EPSILON) {
+        return v;
+    }
+    let b = balanced(a);
+    [f64::EPSILON, 1e-14, 1e-12, 1e-10].into_iter().find_map(|eps| of(b.clone(), eps)).unwrap_or_else(none)
+}
+
+/// The singular value decomposition with a limit on its iterations: nalgebra's `svd` has none, and a
+/// mechanism with a part 1e9 m away never ended. The same numbers as `svd` where that one ends; else a
+/// coarser tolerance, and not-a-number for a matrix with entries that are no numbers.
+pub fn svd<T: nalgebra::ComplexField<RealField = f64>>(m: DMatrix<T>, u: bool, v: bool) -> nalgebra::SVD<T, nalgebra::Dyn, nalgebra::Dyn> {
+    let (r, c) = m.shape();
+    let k = r.min(c);
+    if k > 0 && m.iter().all(|x| x.is_finite()) {
+        for eps in [5.0 * f64::EPSILON, 1e-13, 1e-11, 1e-9] {
+            if let Some(s) = nalgebra::SVD::try_new(m.clone(), u, v, eps, 200 * (r + c)) {
+                return s;
+            }
+        }
+    }
+    nalgebra::SVD {
+        u: u.then(|| DMatrix::zeros(r, k)),
+        v_t: v.then(|| DMatrix::zeros(k, c)),
+        singular_values: DVector::from_element(k, f64::NAN),
+    }
+}
+
+/// D⁻¹ A D with a diagonal D of powers of 2, so that each row and its column have about the same size
+/// (Parlett and Reinsch 1969): the same eigenvalues, found with less rounding.
+fn balanced(a: &Mat) -> Mat {
+    let n = a.nrows();
+    let mut b = a.clone();
+    for _ in 0..200 {
+        let mut done = true;
+        for i in 0..n {
+            let c: f64 = (0..n).filter(|&j| j != i).map(|j| b[(j, i)].abs()).sum();
+            let r: f64 = (0..n).filter(|&j| j != i).map(|j| b[(i, j)].abs()).sum();
+            if !(c > 0.0 && r > 0.0 && (c * r).is_finite()) {
+                continue;
+            }
+            // the power of 2 nearest to √(r/c)
+            let f = 2f64.powi((0.5 * (r / c).log2()).round() as i32);
+            if f.is_finite() && f > 0.0 && c * f + r / f < 0.95 * (c + r) {
+                done = false;
+                for j in 0..n {
+                    b[(i, j)] /= f;
+                }
+                for j in 0..n {
+                    b[(j, i)] *= f;
+                }
+            }
+        }
+        if done {
+            break;
+        }
+    }
+    b
 }
 
 /// Polynomial (highest power first) with the given roots.
@@ -234,7 +303,7 @@ pub fn expm(m: &Mat) -> Mat {
 
 /// Least squares solve X b = y.
 pub fn lstsq(x: &Mat, y: &DVector<f64>) -> DVector<f64> {
-    let svd = x.clone().svd(true, true);
+    let svd = svd(x.clone(), true, true);
     svd.solve(y, 1e-12).unwrap_or_else(|_| DVector::zeros(x.ncols()))
 }
 
@@ -242,7 +311,7 @@ pub fn rank(m: &Mat) -> usize {
     if m.nrows() == 0 || m.ncols() == 0 {
         return 0;
     }
-    let s = m.clone().svd(false, false).singular_values;
+    let s = svd(m.clone(), false, false).singular_values;
     let smax = s.iter().cloned().fold(0.0, f64::max);
     s.iter().filter(|&&v| v > 1e-8 * smax.max(1.0)).count()
 }
@@ -300,7 +369,7 @@ pub fn care(a: &Mat, b: &Mat, q: &Mat, r: &Mat) -> Option<Mat> {
     let mut rhs = Mat::zeros(2 * n, n);
     rhs.view_mut((0, 0), (n, n)).copy_from(&(-(z.view((0, 0), (n, n)) + &i)));
     rhs.view_mut((n, 0), (n, n)).copy_from(&(-z.view((n, 0), (n, n))));
-    let mut p = lhs.svd(true, true).solve(&rhs, 1e-14).ok()?;
+    let mut p = svd(lhs, true, true).solve(&rhs, 1e-14).ok()?;
     p = (&p + p.transpose()) * 0.5;
     // Newton–Kleinman polish
     for _ in 0..6 {
@@ -344,6 +413,33 @@ mod tests {
         let a = Mat::from_row_slice(3, 3, &[0.0, 1.0, 0.0, -20.0, -2.0, 5.0, 0.0, 0.0, -20.0]) * 0.01;
         let l = logm(&expm(&a)).unwrap();
         assert!((l - a).abs().max() < 1e-10);
+    }
+
+    /// Matrices with entries of very different sizes: the plain method never ended for some of them (a
+    /// quadrotor whose PID has Kd = 1e5 froze ▶ Run).
+    #[test]
+    fn eigenvalues_of_badly_scaled_matrices_end() {
+        // T diag(p) T⁻¹ with T = diag(10^k) (I + N): the eigenvalues are p
+        let p = [-1.0, -2.0, -30.0, -400.0, -5.0, -7.0];
+        let n = p.len();
+        for spread in [0.0, 4.0, 8.0, 12.0] {
+            let up = Mat::from_fn(n, n, |i, j| if i == j { 1.0 } else if j > i { 0.3 } else { 0.0 });
+            let a = &up * Mat::from_diagonal(&DVector::from_column_slice(&p)) * up.clone().try_inverse().unwrap();
+            let s = |i: usize| 10f64.powf(spread * (i % 3) as f64 - spread);
+            let a = Mat::from_fn(n, n, |i, j| a[(i, j)] * s(i) / s(j));
+            let mut z = eig(&a);
+            z.sort_by(|x, y| y.re.total_cmp(&x.re));
+            let mut want = p;
+            want.sort_by(|x, y| y.total_cmp(x));
+            for (z, w) in z.iter().zip(want) {
+                assert!((z.re - w).abs() < 1e-6 * w.abs() && z.im.abs() < 1e-6 * w.abs(), "spread {spread}: {z} is not {w}");
+            }
+        }
+        // no number in, no number out, and an end
+        assert!(svd(Mat::from_element(4, 3, f64::NAN), true, true).singular_values.iter().all(|v| v.is_nan()));
+        assert_eq!(svd(Mat::zeros(0, 3), false, false).singular_values.len(), 0);
+        assert!(eig(&Mat::from_element(4, 4, f64::NAN)).iter().all(|z| z.re.is_nan()));
+        assert!(eig(&Mat::from_element(3, 3, 1e300)).len() == 3);
     }
 
     #[test]

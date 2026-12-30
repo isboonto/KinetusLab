@@ -4884,7 +4884,7 @@ fn steady_state(ad: &nalgebra::DMatrix<f64>, bd: &nalgebra::DMatrix<f64>) -> (Ve
         (false, true) => f64::from(u8::from(j == 0)),
         (false, false) => 0.0,
     });
-    let sv = m.clone().svd(false, false).singular_values;
+    let sv = crate::linalg::svd(m.clone(), false, false).singular_values;
     let rhs = nalgebra::DVector::<f64>::from_fn(n + 1, |i, _| f64::from(u8::from(i == n)));
     match (sv.min() > 1e-12 * sv.max()).then(|| m.lu().solve(&rhs)).flatten() {
         Some(x) => (x.iter().take(n).copied().collect(), x[n]),
@@ -10327,7 +10327,7 @@ pub fn lab_vehicle_model() -> Diagram {
     d.wire(u, "y", g, "u");
     d.wire(car, "v", sc, "in1");
     d.wire(g, "y", sc, "in2");
-    hardware(&mut d, &["TractionStep", "G_vehicle", "Scope"], "Car", "Car\n(MuJoCo)", "The car: a 1000 kg body on a straight road with rolling and drag friction b = 150 N·s/m (MuJoCo), the traction limit 0…14800 N and the hill (−1500 N from t = 40 s); its cabin, wheels and road are look only.",
+    hardware(&mut d, &["TractionStep", "G_vehicle", "Scope"], "Car", "Car\n(MuJoCo)", "The car: a 1000 kg body on a straight road with rolling and drag friction b = 150 N·s/m (MuJoCo); its cabin, wheels and road are look only.",
              &[("Car.f", "Force"), ("Car.v", "Speed")], [320.0, 200.0]);
     car_param(&mut d);
     if let Some(g) = d.blocks.iter_mut().find(|b| b.name == "G_vehicle") {
@@ -13827,7 +13827,7 @@ impl Diagram {
                                if unseen.is_empty() { String::new() } else { format!(" ({})", unseen.join(", ")) }, crate::core::fmt(w)));
             (ar, br, cr)
         };
-        let sv = cr.clone().svd(false, false).singular_values;
+        let sv = crate::linalg::svd(cr.clone(), false, false).singular_values;
         if !(sv.min() > 1e-9 * sv.max()) {
             return Err(if m < n { missing() } else {
                 format!("x1 … x{m} are not {m} independent states (one of them follows from the others): wire each position and speed once")
@@ -13908,7 +13908,7 @@ fn slow_part(a: &crate::linalg::Mat, b: &crate::linalg::Mat, c: &crate::linalg::
     // the orthogonal complement: the other modes' subspace on the other side
     let complement = |v: &Mat| -> Mat {
         let p = Mat::identity(n, n) - v * v.transpose();
-        let svd = p.svd(true, false);
+        let svd = crate::linalg::svd(p, true, false);
         let u = svd.u.unwrap();
         let mut idx: Vec<usize> = (0..n).collect();
         idx.sort_by(|&i, &j| svd.singular_values[j].total_cmp(&svd.singular_values[i]));
