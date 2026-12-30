@@ -2,38 +2,38 @@
     "updates":  [
                     {
                         "part":  "KinetusLab",
-                        "version":  "1.0.0-beta.20",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.20/KinetusLab-1.0.0-beta.20.kinetusupdate",
-                        "sha256":  "b037c0d0818e028b7c59e7f40a735d9c2959f3edc74f0cd37a6fd014caa503cc",
-                        "size":  9106108,
+                        "version":  "1.0.0-beta.21",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.21/KinetusLab-1.0.0-beta.21.kinetusupdate",
+                        "sha256":  "09cad79b275713ee45cbeb869a0d0d17a2c6c3a4af5bca3d4e5c0a221895c712",
+                        "size":  9156438,
                         "requires":  {
-                                         "KinetusLab.jl":  "\u003e=1.0.0-beta.3"
+                                         "KinetusLab.jl":  "\u003e=1.0.0-beta.4"
                                      },
-                        "notes":  "A small picture of the diagram on every Analysis page, with the input and the output marked; the last Run beside the response, with the reasons why the two differ"
+                        "notes":  "Many bugs fixed in the diagram, Mechanics, Analysis and the Julia Editor; about a third of the memory with every page open; discrete transfer functions keep their slow poles"
                     },
                     {
                         "part":  "Julia Editor",
-                        "version":  "1.0.0-beta.5",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.20/Julia-Editor-1.0.0-beta.5.kinetusupdate",
-                        "sha256":  "ddabd8778703ca69729b7b6cf807c3f06b2dbf0a31c1469e9a933fe2dd503724",
-                        "size":  4116064,
+                        "version":  "1.0.0-beta.6",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.21/Julia-Editor-1.0.0-beta.6.kinetusupdate",
+                        "sha256":  "5604b07c2ee46cedff96c76bce838b9232c8b9bdd13fa0aaeabe8b6e25eaa204",
+                        "size":  4125363,
                         "requires":  {
-                                         "KinetusLab.jl":  "\u003e=1.0.0-beta.3"
+                                         "KinetusLab.jl":  "\u003e=1.0.0-beta.4"
                                      },
-                        "notes":  "Runs end at the end of the track; the plain examples look realistic; step keys in the Julia Editor are no longer lost"
+                        "notes":  "Many bugs fixed in the diagram, Mechanics, Analysis and the Julia Editor; about a third of the memory with every page open; discrete transfer functions keep their slow poles"
                     },
                     {
                         "part":  "KinetusLab.jl",
-                        "version":  "1.0.0-beta.3",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.20/KinetusLab.jl-1.0.0-beta.3.kinetusupdate",
-                        "sha256":  "27c5988f23f23db90407ec903eb19e8c18377e097a1fe7774c8cfb4e13fd87eb",
-                        "size":  2434556,
-                        "notes":  "Runs end at the end of the track; the plain examples look realistic; step keys in the Julia Editor are no longer lost"
+                        "version":  "1.0.0-beta.4",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.21/KinetusLab.jl-1.0.0-beta.4.kinetusupdate",
+                        "sha256":  "c19ee38b069be4c7f24c7ba54fe79d2980680a56643082e7c76f9d7c2d407959",
+                        "size":  2433756,
+                        "notes":  "Many bugs fixed in the diagram, Mechanics, Analysis and the Julia Editor; about a third of the memory with every page open; discrete transfer functions keep their slow poles"
                     }
                 ],
     "setup":  {
-                  "version":  "1.0.0-beta.20",
-                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.20/KinetusLab-1.0.0-beta.20-Setup.exe",
+                  "version":  "1.0.0-beta.21",
+                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.21/KinetusLab-1.0.0-beta.21-Setup.exe",
                   "notes":  "the full setup (a new Julia or MuJoCo needs it)"
               }
 }
