@@ -1100,3 +1100,16 @@ fn rest_search_is_capped() {
     assert!(r.is_err(), "a falling body never rests");
     assert!(t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
 }
+
+/// Every 3-D view gets its graphics memory from these numbers: no off-screen buffer (never used,
+/// 170 MB a view) and a shadow map of 2048 at most; a model's own smaller size is kept.
+#[test]
+fn views_reserve_little_graphics_memory() {
+    for (asked, shadow) in [("", 2048), ("<quality shadowsize=\"4096\" offsamples=\"8\"/>", 2048), ("<quality shadowsize=\"512\"/>", 512), ("<quality shadowsize=\"0\"/>", 0)] {
+        let xml = format!("<mujoco><visual><global offwidth=\"2048\" offheight=\"2048\"/>{asked}</visual><worldbody><body><joint/><geom size=\".1\"/></body></worldbody></mujoco>");
+        let m = kinetuslab::mj::Model::from_xml(&xml, None).unwrap();
+        let v = &m.raw().vis;
+        assert_eq!((v.global.offwidth, v.global.offheight, v.quality.offsamples), (0, 0, 0));
+        assert_eq!(v.quality.shadowsize, shadow, "{asked}");
+    }
+}

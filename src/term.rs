@@ -382,7 +382,10 @@ impl Term {
             0x1b => self.state = State::Esc,
             b'\r' => (self.cx, self.wrap_next) = (0, false),
             b'\n' | 0x0b | 0x0c => self.line_feed(),
-            0x08 => (self.cx, self.wrap_next) = (self.cx.saturating_sub(1), false),
+            // (after a full row Windows' console counts the cursor as past the last column, so its
+            // backspace means the last column itself: one more would write over the character there)
+            0x08 if self.wrap_next => self.wrap_next = false,
+            0x08 => self.cx = self.cx.saturating_sub(1),
             b'\t' => (self.cx, self.wrap_next) = (((self.cx / 8 + 1) * 8).min(self.cols - 1), false),
             0x20..=0x7e => self.put(b as char),
             _ => {}
@@ -701,6 +704,16 @@ mod tests {
         // marks count as columns where a line wraps, as in Windows' console
         assert_eq!(all(&term(4, 3, "x\u{302}x\u{302}x\u{302}\r\nb")), ["x\u{302}x\u{302}x\u{302}", "b"]);
         assert_eq!(term(4, 3, "x\u{302}x\u{302}x\u{302}").cy, 1);
+    }
+
+    /// Windows' console fills a row, goes back to its last column and goes on writing there.
+    #[test]
+    fn backspace_after_a_full_row_stays_in_the_last_column() {
+        let mut t = term(5, 4, "abc  \x08e");
+        assert_eq!(all(&t), ["abc e"]);
+        t.feed(b"\r\n\x1b[1;5Hend");
+        assert_eq!(all(&t), ["abc end"]);
+        assert_eq!(all(&term(5, 4, "abc\x08\x08x")), ["axc"]);
     }
 
     /// A wrapped line whose start has scrolled away: the screen keeps the rows Windows' console has, so its

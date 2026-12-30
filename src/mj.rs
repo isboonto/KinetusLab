@@ -27,6 +27,9 @@ pub struct Model {
 unsafe impl Send for Model {}
 unsafe impl Sync for Model {}
 
+/// The largest shadow map of a 3-D view [pixels]; a model may ask for a smaller one (0: no shadows).
+const MAX_SHADOW: i32 = 2048;
+
 impl Drop for Model {
     fn drop(&mut self) {
         unsafe { ffi::mj_deleteModel(self.raw) }
@@ -69,9 +72,13 @@ impl Model {
         }
         let raw = res.map_err(|e| if e.is_empty() { "unknown MuJoCo error".into() } else { e })?;
         unsafe {
-            // large offscreen buffer for crisp shadows in the embedded view
-            (*raw).vis.global.offwidth = (*raw).vis.global.offwidth.max(2048);
-            (*raw).vis.global.offheight = (*raw).vis.global.offheight.max(2048);
+            // The 3-D views draw into the window, so MuJoCo's off-screen buffer is never used: at
+            // 2048 × 2048 with 4 samples it took about 170 MB in every view.
+            (*raw).vis.global.offwidth = 0;
+            (*raw).vis.global.offheight = 0;
+            (*raw).vis.quality.offsamples = 0;
+            // the shadow map takes 160 MB in every view at 4096 (MuJoCo's default), 40 MB at 2048
+            (*raw).vis.quality.shadowsize = (*raw).vis.quality.shadowsize.min(MAX_SHADOW);
         }
         Ok(Arc::new(Model { raw }))
     }
