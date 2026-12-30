@@ -356,7 +356,9 @@ diagram as ▶ Run simulates it, so a closed loop stays closed:
 - **Input**: one of the diagram's source blocks (Constant, Step, Sine, Ramp, Signal Generator, a constant Voltage or Current Source) becomes a test step from its value at
   t = 0; the other sources hold their value at t = 0. The default step is a Step block's own step, else 10 % of the
   source's value (0.1 when it is 0), so the response stays near the operating point; when the diagram is not
-  at rest at t = 0, the step comes after it has settled. The step's size and time are in the left column.
+  at rest at t = 0, the step comes after it has settled. The step's size and time are in the left column:
+  what you type there stays when the diagram changes, the rest follows the diagram. A step typed before the diagram has
+  settled gives a warning.
 - **Outputs**: the signals on the diagram's Scopes (one or more).
 - **Results**: per output the value before the step, the end value, overshoot, rise time (10–90 %) and settling time
   (2 %), as MATLAB's `stepinfo(y, t)` (the last sample is the final value). When the output still changes by more
@@ -488,8 +490,9 @@ derivation with letters below.
 
 Limits: the coefficients are numbers, not letters. A free or ball joint has no such equations (the free-body diagram
 works). Springs between two points of turning parts have no simple formula and stay as Qᵢ. A closed loop adds Jᵀλ.
-The equations hold while nothing touches. Mechanisms with more than five hinges show only the matrices at the moment
-shown. The page runs the mechanism alone: controller blocks do not act here.
+The equations hold while nothing touches and no motor is at its force limit. Mechanisms with more than five hinges
+show only the matrices at the moment shown, up to eight joints. In the free-body diagram the motors, spring and damping
+of a Spherical or 6-DOF joint are loads of their own. The page runs the mechanism alone: controller blocks do not act here.
 
 ### Control (the PID page was removed)
 
@@ -1312,7 +1315,8 @@ thread, and a first figure is compiled, while you work (about 20 s; the status b
 GLMakie sooner waits for it. The prompt itself waits only for the last part of GLMakie, about 1.5 s, because its window
 library must start on the first thread.
 **Debugger.** A click left of a line number (or F12) sets a red dot. ▶ Run then pauses before that line: the line is highlighted,
-the workspace shows the function's own variables, and the `debug>` prompt evaluates Julia there (`b = 3` changes `b`).
+the workspace shows the function's own variables, and the `debug>` prompt evaluates Julia there (`b = 3` changes `b`); F9 runs the
+selected lines there too.
 *Continue* F5, *Step* F10, *Step in* F11, *Step out* Shift+F11, *Stop* Shift+F5, or MATLAB's `dbstep`, `dbcont`, `dbstack`,
 `dbquit`. Red dots work in scripts, sections, included files, functions called from the prompt, and in a controller that
 `simulate` calls. JuliaInterpreter (bundled) interprets the student's code only (`assets/julia_ide_debug.jl`); MuJoCo

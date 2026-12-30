@@ -986,6 +986,8 @@ pub struct StateTable {
     pub v: Vec<f64>,
     /// the values came from the KinetusLab diagram's joints (said under the table)
     pub from_diagram: bool,
+    /// the diagram's start values taken last
+    taken: Vec<(String, f64, f64)>,
 }
 
 impl StateTable {
@@ -1001,9 +1003,22 @@ impl StateTable {
     /// For the KinetusLab diagram's model (`builder`): start at its joints' initial positions and speeds,
     /// as ▶ Run does (Dyad review M1: an upright pendulum was linearised hanging). Call when the plant changes.
     pub fn seed_from_builder(&mut self, p: &Plant, reg: &Registry, builder: bool) {
-        self.from_diagram = false;
-        let (true, Some(d), Some((name, _))) = (builder, &reg.live_diagram, &reg.live) else { return };
+        (self.from_diagram, self.taken) = (false, vec![]);
+        if builder {
+            self.seed_if_new(p, reg);
+        }
+    }
+
+    /// The same when a page shows the plant of the diagram again: what was typed on it stays, unless the
+    /// diagram starts elsewhere now.
+    pub fn seed_if_new(&mut self, p: &Plant, reg: &Registry) {
+        let (Some(d), Some((name, _))) = (&reg.live_diagram, &reg.live) else { return };
         let Ok(ph) = d.physics(name) else { return };
+        let start: Vec<(String, f64, f64)> = ph.joints.iter().map(|(_, jn, q0, v0)| (jn.clone(), *q0, *v0)).collect();
+        if start == self.taken {
+            return;
+        }
+        (self.from_diagram, self.taken) = (false, start);
         self.sync(p);
         for (_, jn, q0, v0) in &ph.joints {
             if let Some(i) = self.names.iter().position(|n| n == jn) {
@@ -1577,6 +1592,27 @@ const Y_TICK_PX: f64 = 19.0;
 /// egui hides y labels closer than 20 points and fades them up to 30: show them from 14 to 19
 /// (it also skips a label taller than the spacing, ~18 points for the body font)
 /// (call before `y_axis_label`, which this resets).
+/// The y label of a plot `h` points high: a long signal name loses its middle, so the labels of stacked plots
+/// do not run into each other. `tail` (the unit) always stays.
+pub fn y_name(name: &str, tail: &str, h: f32) -> String {
+    let (chars, room) = (name.chars().collect::<Vec<_>>(), (h / 7.0) as usize);
+    let keep = room.saturating_sub(tail.chars().count()).max(7);
+    if chars.len() <= keep {
+        return format!("{name}{tail}");
+    }
+    let end = (keep - 1) / 2;
+    let start = keep - 1 - end;
+    format!("{}…{}{tail}", chars[..start].iter().collect::<String>(), chars[chars.len() - end..].iter().collect::<String>())
+}
+
+#[test]
+fn a_long_name_fits_its_plot() {
+    assert_eq!(y_name("Scope.x", " [m]", 90.0), "Scope.x [m]");
+    let s = y_name("Pendulum on a cart.angle of the pole", " [rad]", 91.0);
+    assert_eq!(s, "Pen…ole [rad]");
+    assert_eq!(s.chars().count(), 13);
+}
+
 fn y_hints(p: Plot<'_>) -> Plot<'_> {
     p.custom_y_axes(vec![egui_plot::AxisHints::new_y().label_spacing(egui::Rangef::new(14.0, 19.0))])
 }

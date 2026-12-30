@@ -1031,7 +1031,7 @@ pub struct Block {
     pub flip: bool,
     /// the expression typed into a field (field label → text, e.g. "2*pi"), kept beside its value
     /// so it can be edited again; dropped when the value is changed another way
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "read_exprs")]
     pub exprs: BTreeMap<String, String>,
     /// the unit of the block's output, for the kinds of [`has_source_unit`] (one of [`SOURCE_UNITS`]);
     /// it labels the Scopes' y axis (F215)
@@ -1053,6 +1053,23 @@ pub fn has_source_unit(k: &BKind) -> bool {
     matches!(k, BKind::Constant { .. } | BKind::Step { .. } | BKind::Sine { .. } | BKind::SigGen { .. } | BKind::Gain { .. }
         | BKind::Pid { .. } | BKind::Sum { .. } | BKind::Saturation { .. } | BKind::LeadLag { .. } | BKind::StateFeedback { .. }
         | BKind::Mpc(_) | BKind::StateMpc(_) | BKind::Relay { .. })
+}
+
+/// The key an expression typed into the panel's field `label` is stored under: the field's label in
+/// [`mask_fields`]. (Up to 1.0.0-beta.20 these fields stored it under the panel's longer text, where nothing
+/// evaluated it again when a model parameter changed.)
+pub fn expr_key(label: &str) -> &str {
+    match label {
+        "Frequency f" => "Frequency",
+        "Output lower limit (equal = off)" => "Output lower limit",
+        "Output upper limit (equal = off)" => "Output upper limit",
+        "Rest length (0 = initial)" | "Rest length (0 = at q = 0)" => "Rest length",
+        l => l,
+    }
+}
+
+fn read_exprs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    Ok(BTreeMap::<String, String>::deserialize(d)?.into_iter().map(|(k, v)| (expr_key(&k).to_string(), v)).collect())
 }
 
 /// A field's label as the panel and the run tags show it: "Gain K" (as on the canvas, "K = 100")
@@ -1378,9 +1395,6 @@ pub struct Diagram {
     /// (`b/2.237`). `targets` is unused here. Left out of the file when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<MaskParam>,
-    /// set by [`flatten`](Self::flatten): the model parameters its masks may use
-    #[serde(skip)]
-    pub outer_vars: Vec<(String, f64)>,
     /// set by [`flatten`](Self::flatten): the MuJoCo name of a sensor output or actuator input that
     /// was wired straight to a subsystem's port, as the parent sees it ((block, port) → "Arm.Q1")
     #[serde(skip)]
@@ -1480,6 +1494,21 @@ impl ScopeStyle {
     }
 }
 
+/// A Scope's name in a run, and the name of the signal at each of its wired ports.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlotNames {
+    pub scope: String,
+    pub signals: Vec<(String, String)>,
+}
+
+impl PlotNames {
+    /// What signal `name` of this Scope is called in `now`, the same Scope after a change of names.
+    pub fn renamed(&self, now: &PlotNames, name: &str) -> String {
+        self.signals.iter().find(|s| s.1 == name).and_then(|s| now.signals.iter().find(|n| n.0 == s.0))
+            .map_or_else(|| name.to_string(), |n| n.1.clone())
+    }
+}
+
 /// One signal's look in a Scope: its name in the legend, line style and colour.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TraceStyle {
@@ -1530,7 +1559,7 @@ fn card(goal: &str, change: &str, observe: &str, expect: &str) -> Option<LabCard
 impl Default for Diagram {
     fn default() -> Self {
         Diagram { blocks: vec![], wires: vec![], next_id: 1, gravity: [0.0, 0.0, -9.81], stop_time: 10.0, timestep: 0.001,
-                  integrator: Integrator::ImplicitFast, card: None, params: vec![], outer_vars: vec![], io_names: BTreeMap::new(),
+                  integrator: Integrator::ImplicitFast, card: None, params: vec![], io_names: BTreeMap::new(),
                   scope_styles: BTreeMap::new(), arduino: ArduinoCfg::default() }
     }
 }
@@ -1980,16 +2009,14 @@ impl Diagram {
     /// and for each block of the result the path of block ids it came from.
     pub fn flatten(&self) -> (Diagram, HashMap<u32, Vec<u32>>) {
         let mut d = self.clone();
-        // the model parameters go into every expression that uses them (F225); the masks then see
-        // them as outer names when they are expanded
-        let outer = d.param_vars();
+        // the parameters of the model and of the masks go into every field that uses them (F225): here, where
+        // the names of the masks further out are known too
         d.apply_params();
         d.params.clear();
-        d.outer_vars = outer;
         let mut origin: HashMap<u32, Vec<u32>> = d.blocks.iter().map(|b| (b.id, vec![b.id])).collect();
         while let Some(s) = d.blocks.iter().find(|b| matches!(b.kind, BKind::Subsystem { .. })).map(|b| b.id) {
             let base = origin.get(&s).cloned().unwrap_or_default();
-            for (old, new) in d.expand(s, true) {
+            for (old, new) in d.unpack(s, true) {
                 let mut p = base.clone();
                 p.push(old);
                 origin.insert(new, p);
@@ -2093,12 +2120,17 @@ impl Diagram {
     /// wires through its ports join their two sides. Names get the subsystem's name in front when
     /// `prefix` (or when taken). Returns (id inside the subsystem, new id) of each block.
     pub fn expand(&mut self, s: u32, prefix: bool) -> Vec<(u32, u32)> {
-        let Some(sb) = self.block(s).cloned() else { return vec![] };
-        let BKind::Subsystem { mut inner, mask } = sb.kind else { return vec![] };
-        // a mask's parameter values go into the blocks they are promoted to
-        if let Some(m) = &mask {
-            m.apply_split_with(&mut inner, &self.outer_vars);
+        // a mask's parameter values go into the blocks under it, which then stand on their own
+        if let Some(BKind::Subsystem { inner, mask: Some(m) }) = self.block_mut(s).map(|b| &mut b.kind) {
+            m.release(inner);
         }
+        self.unpack(s, prefix)
+    }
+
+    /// [`expand`](Self::expand) with the blocks as they are: the masks' values are in them already.
+    fn unpack(&mut self, s: u32, prefix: bool) -> Vec<(u32, u32)> {
+        let Some(sb) = self.block(s).cloned() else { return vec![] };
+        let BKind::Subsystem { inner, .. } = sb.kind else { return vec![] };
         let (mut minx, mut miny) = (f32::MAX, f32::MAX);
         for b in inner.blocks.iter().filter(|b| !b.kind.is_port()) {
             minx = minx.min(b.pos[0]);
@@ -2125,7 +2157,7 @@ impl Diagram {
             }
             let nid = self.add_named(&name, b.kind.clone(), [b.pos[0] + off[0], b.pos[1] + off[1]]);
             if let Some(nb) = self.block_mut(nid) {
-                (nb.exprs, nb.flip, nb.unit) = (b.exprs.clone(), b.flip, b.unit.clone());
+                (nb.exprs, nb.flip, nb.unit, nb.size) = (b.exprs.clone(), b.flip, b.unit.clone(), b.size);
             }
             idmap.insert(b.id, nid);
             out.push((b.id, nid));
@@ -2137,35 +2169,65 @@ impl Diagram {
                 new_wires.push(w.moved(a, b, off));
             }
         }
-        let outside_dests = |name: &str| -> Vec<PortRef> {
-            self.wires.iter().filter(|w| w.a == PortRef::new(s, name)).map(|w| w.b.clone()).collect()
-        };
-        for p in inner.blocks.iter().filter(|b| b.kind == BKind::Inport) {
-            let Some(src) = self.wires.iter().find(|w| w.b == PortRef::new(s, &p.name)).map(|w| w.a.clone()) else { continue };
-            for w in inner.wires.iter().filter(|w| w.a == PortRef::new(p.id, "y")) {
-                if let Some(dst) = map(&w.b) {
-                    new_wires.push(Wire::new(src.clone(), dst));
-                } else if let Some(o) = inner.block(w.b.block).filter(|b| b.kind == BKind::Outport) {
-                    // straight through: the outside source drives the outside destinations
-                    for dst in outside_dests(&o.name) {
-                        new_wires.push(Wire::new(src.clone(), dst));
+        // The block output that drives a port, followed through ports wired straight to each other and through
+        // wires from the subsystem's own outputs back to its inputs (a feedback around it).
+        let port_in = |name: &str| self.wires.iter().find(|w| w.b.block == s && w.b.port == name).map(|w| &w.a);
+        let source = |start: &PortRef| -> Option<PortRef> {
+            // (a source outside, or the port `u` of an Outport or `y` of an Inport inside)
+            let (mut r, mut inside) = (start.clone(), true);
+            for _ in 0..=2 * inner.blocks.len() + 1 {
+                if inside {
+                    if let Some(m) = map(&r) {
+                        return Some(m);
                     }
+                    let p = inner.block(r.block).filter(|b| b.kind == BKind::Inport)?;
+                    (r, inside) = (port_in(&p.name)?.clone(), false);
+                } else if r.block != s {
+                    return Some(r);
+                } else {
+                    let o = inner.blocks.iter().find(|b| b.kind == BKind::Outport && b.name == r.port)?;
+                    (r, inside) = (inner.source_of(&PortRef::new(o.id, "u"))?.clone(), true);
                 }
             }
-        }
-        for p in inner.blocks.iter().filter(|b| b.kind == BKind::Outport) {
-            let Some(src) = inner.wires.iter().find(|w| w.b == PortRef::new(p.id, "u")).and_then(|w| map(&w.a)) else { continue };
-            for dst in outside_dests(&p.name) {
+            None // ports that only feed each other
+        };
+        for p in inner.blocks.iter().filter(|b| b.kind == BKind::Inport) {
+            let me = PortRef::new(p.id, "y");
+            let Some(src) = source(&me) else { continue };
+            for dst in inner.wires.iter().filter(|w| w.a == me).filter_map(|w| map(&w.b)) {
                 new_wires.push(Wire::new(src.clone(), dst));
             }
         }
-        for p in inner.blocks.iter().filter(|b| matches!(b.kind, BKind::ConnPort { .. })) {
-            let (me, outer) = (PortRef::new(p.id, "F"), PortRef::new(s, &p.name));
-            let mut ends: Vec<PortRef> = inner.wires.iter()
-                .filter_map(|w| if w.a == me { map(&w.b) } else if w.b == me { map(&w.a) } else { None }).collect();
-            ends.extend(self.wires.iter()
-                .filter_map(|w| if w.a == outer { Some(w.b.clone()) } else if w.b == outer { Some(w.a.clone()) } else { None }));
-            // the frames meeting at the port coincide: join them all to the first
+        for p in inner.blocks.iter().filter(|b| b.kind == BKind::Outport) {
+            let Some(src) = inner.source_of(&PortRef::new(p.id, "u")).and_then(&source) else { continue };
+            for w in self.wires.iter().filter(|w| w.a.block == s && w.a.port == p.name && w.b.block != s) {
+                new_wires.push(Wire::new(src.clone(), w.b.clone()));
+            }
+        }
+        // what meets at a Connection Port coincides, also across ports wired to each other inside or outside
+        let conn: Vec<&Block> = inner.blocks.iter().filter(|b| matches!(b.kind, BKind::ConnPort { .. })).collect();
+        let mut seen = vec![false; conn.len()];
+        for first in 0..conn.len() {
+            let (mut ends, mut todo) = (Vec::<PortRef>::new(), vec![first]);
+            while let Some(k) = todo.pop() {
+                if std::mem::replace(&mut seen[k], true) {
+                    continue;
+                }
+                let (me, outer) = (PortRef::new(conn[k].id, "F"), PortRef::new(s, &conn[k].name));
+                for r in inner.wires.iter().filter_map(|w| if w.a == me { Some(&w.b) } else if w.b == me { Some(&w.a) } else { None }) {
+                    match conn.iter().position(|c| c.id == r.block) {
+                        Some(j) => todo.push(j),
+                        None => ends.extend(map(r)),
+                    }
+                }
+                for r in self.wires.iter().filter_map(|w| if w.a == outer { Some(&w.b) } else if w.b == outer { Some(&w.a) } else { None }) {
+                    match conn.iter().position(|c| r.block == s && c.name == r.port) {
+                        Some(j) => todo.push(j),
+                        None => ends.push(r.clone()),
+                    }
+                }
+            }
+            // join them all to the first
             if let Some((first, rest)) = ends.split_first() {
                 for e in rest {
                     new_wires.push(Wire::new(first.clone(), e.clone()));
@@ -2205,14 +2267,14 @@ impl Diagram {
         let shift = [180.0 - lo[0], 60.0 - lo[1]];
         let mut inner = Diagram { blocks: vec![], wires: vec![], next_id: 1, gravity: self.gravity,
                                   stop_time: self.stop_time, timestep: self.timestep, integrator: self.integrator, card: None,
-                                  params: vec![], outer_vars: vec![], io_names: BTreeMap::new(), scope_styles: BTreeMap::new(),
+                                  params: vec![], io_names: BTreeMap::new(), scope_styles: BTreeMap::new(),
                                   arduino: ArduinoCfg::default() };
         let mut idmap: HashMap<u32, u32> = HashMap::new();
         for b in self.blocks.iter().filter(|b| set.contains(&b.id)) {
             let nid = inner.add_named(&b.name, b.kind.clone(), [b.pos[0] + shift[0], b.pos[1] + shift[1]]);
             // the typed expressions and the mirroring go along
             let nb = inner.block_mut(nid).unwrap();
-            (nb.exprs, nb.flip, nb.unit) = (b.exprs.clone(), b.flip, b.unit.clone());
+            (nb.exprs, nb.flip, nb.unit, nb.size) = (b.exprs.clone(), b.flip, b.unit.clone(), b.size);
             idmap.insert(b.id, nid);
         }
         let m = |r: &PortRef| PortRef::new(idmap[&r.block], &r.port);
@@ -2740,6 +2802,24 @@ impl Mask {
             }
         }
         (errors, problems)
+    }
+
+    /// Before the mask goes away (Ungroup, Remove mask): the blocks under it keep its values, and the
+    /// expressions that use its parameters go, or a model parameter of the same name would change them.
+    pub fn release(&self, inner: &mut Diagram) {
+        fn drop_exprs(d: &mut Diagram, names: &[&str]) {
+            for b in d.blocks.iter_mut() {
+                b.exprs.retain(|_, e| !expr_names(e).iter().any(|n| names.contains(&n.as_str())));
+                if let BKind::Subsystem { inner, mask } = &mut b.kind {
+                    // (a mask further in with a parameter of that name keeps its own)
+                    let own: Vec<&str> = mask.iter().flat_map(|m| &m.params).map(|p| p.name.as_str()).collect();
+                    let left: Vec<&str> = names.iter().copied().filter(|n| !own.contains(n)).collect();
+                    drop_exprs(inner, &left);
+                }
+            }
+        }
+        self.apply(inner);
+        drop_exprs(inner, &self.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>());
     }
 
     /// The problems [`apply`](Self::apply) would report, and invalid or repeated names.
@@ -6834,7 +6914,7 @@ impl Diagram {
         if !probes.is_empty() {
             s += "        # the Scope and sink signals\n";
             for (k, (_, r)) in probes.iter().enumerate() {
-                s += &format!("        pr[{}] = {}\n", k + 1, var[r]);
+                s += &format!("        pr[{}] = {}\n", k + 1, var.get(r).map_or("0.0", |v| v.as_str()));
             }
         }
         s += "        # the plant inputs\n        u = zeros(nu)\n";
@@ -7592,6 +7672,35 @@ impl Diagram {
             let reference = srcs.iter().map(|r| self.is_reference(r)).collect();
             ScopeData { block: b.id, name: b.name.clone(), traces, reference }
         }).collect()
+    }
+
+    /// Every Scope of the model by its path of block ids: its name in a run and its signals' names by port.
+    pub fn plot_names(&self) -> HashMap<Vec<u32>, PlotNames> {
+        let (flat, origin) = self.flatten();
+        let names = self.flat_names().1;
+        flat.blocks.iter().filter(|b| b.kind.btype() == BType::Scope).filter_map(|b| {
+            let signals = b.kind.ports().into_iter().filter_map(|p| {
+                let n = flat.signal_name(flat.source_of(&PortRef::new(b.id, &p.name))?);
+                Some((p.name, names.get(&n).cloned().unwrap_or(n)))
+            }).collect();
+            Some((origin.get(&b.id)?.clone(), PlotNames { scope: b.name.clone(), signals }))
+        }).collect()
+    }
+
+    /// The Edit plot settings are kept by name: after a rename, Group or Ungroup they follow their Scope and
+    /// signals. `before`: [`plot_names`](Self::plot_names) before it; `moved`: where the block at a path is
+    /// now. Returns what has another name: (before, now).
+    pub fn carry_styles(&mut self, before: &HashMap<Vec<u32>, PlotNames>, moved: impl Fn(&[u32]) -> Vec<u32>) -> Vec<(PlotNames, PlotNames)> {
+        let now = self.plot_names();
+        let pairs: Vec<(PlotNames, PlotNames)> = before.iter().filter_map(|(p, b)| Some((b.clone(), now.get(&moved(p))?.clone())))
+            .filter(|(b, n)| b != n).collect();
+        let taken: Vec<Option<ScopeStyle>> = pairs.iter().map(|(b, _)| self.scope_styles.remove(&b.scope)).collect();
+        for ((b, n), st) in pairs.iter().zip(taken) {
+            let Some(mut st) = st else { continue };
+            st.traces = st.traces.into_iter().map(|(k, v)| (b.renamed(n, &k), v)).collect();
+            self.scope_styles.insert(n.scope.clone(), st);
+        }
+        pairs
     }
 
     /// This level's wired Display, To File and To Workspace blocks, without values, and their sources.

@@ -1114,6 +1114,7 @@ impl ScapeTab {
                 let Some(l) = self.lqr.as_mut().filter(|l| l.block == id) else { return false };
                 if l.q.len() != n {
                     l.q.resize(n, 1.0);
+                    l.track = l.track.filter(|i| *i < n);
                     l.result = None;
                 }
                 let name = |i: usize| inputs.get(i).cloned().flatten().unwrap_or_else(|| "not connected".into());
@@ -1872,12 +1873,45 @@ impl ScapeTab {
         None
     }
 
+    /// The names of the Scopes and their signals, when the model has Edit plot settings (kept by these names).
+    fn styled_plots(&self) -> Option<std::collections::HashMap<Vec<u32>, scape::PlotNames>> {
+        (!self.diagram.scope_styles.is_empty()).then(|| self.diagram.plot_names())
+    }
+
+    /// After a rename, Group or Ungroup: the Edit plot settings follow their Scopes, and so do the names of the
+    /// run on show.
+    fn carry_plots(&mut self, before: Option<std::collections::HashMap<Vec<u32>, scape::PlotNames>>, moved: impl Fn(&[u32]) -> Vec<u32>) {
+        let Some(before) = before else { return };
+        let pairs = self.diagram.carry_styles(&before, moved);
+        let runs = self.out.iter_mut().map(|o| &mut o.scopes).chain(self.prev_runs.iter_mut().map(|p| &mut p.scopes));
+        for sd in runs.flatten() {
+            if let Some((b, n)) = pairs.iter().find(|(b, _)| b.scope == sd.name) {
+                sd.name = n.scope.clone();
+                for t in sd.traces.iter_mut() {
+                    t.0 = b.renamed(n, &t.0);
+                }
+            }
+        }
+    }
+
     /// ⧉ Group: the selected blocks become a subsystem (wires through its boundary become its ports).
     fn group_selected(&mut self) {
         let ids = self.selected_ids();
         let n = ids.len();
+        let plots = self.styled_plots();
+        let was: Vec<(u32, String)> = self.cur().blocks.iter().filter(|b| ids.contains(&b.id)).map(|b| (b.id, b.name.clone())).collect();
         self.msg = Some(match self.cur_mut().group(&ids) {
             Ok(sid) => {
+                let k = self.path.len();
+                let mut inside = self.path.clone();
+                inside.push(sid);
+                let new: std::collections::HashMap<u32, u32> = self.diagram.at_path(&inside).map(|d| was.iter()
+                    .filter_map(|(id, n)| Some((*id, d.by_name(n)?.id))).collect()).unwrap_or_default();
+                let at = self.path.clone();
+                self.carry_plots(plots, |p| match p.get(k).and_then(|id| new.get(id)).filter(|_| p.starts_with(&at)) {
+                    Some(id) => [&inside[..], &[*id], &p[k + 1..]].concat(),
+                    None => p.to_vec(),
+                });
                 self.multi.clear();
                 self.sel = Some(Sel::Block(sid));
                 self.dirty = true;
@@ -1895,7 +1929,13 @@ impl ScapeTab {
             return;
         }
         let name = self.cur().block(id).unwrap().name.clone();
+        let plots = self.styled_plots();
         let new = self.cur_mut().expand(id, false);
+        let (at, k) = (self.path.clone(), self.path.len());
+        self.carry_plots(plots, |p| match p.get(k + 1).and_then(|i| new.iter().find(|n| n.0 == *i)).filter(|_| p.starts_with(&at) && p[k] == id) {
+            Some(n) => [&at[..], &[n.1], &p[k + 2..]].concat(),
+            None => p.to_vec(),
+        });
         self.multi = new.iter().map(|x| x.1).collect();
         self.sel = self.multi.first().map(|&b| Sel::Block(b));
         self.dirty = true;
@@ -2417,9 +2457,19 @@ impl ScapeTab {
             }
             if act == 4 {
                 if let (Some((_, orig)), Some(blk)) = (self.mask_orig.take(), self.diagram.at_path_mut(&path).and_then(|d| d.block_mut(id))) {
-                    if blk.kind != orig {
-                        blk.kind = orig;
-                        self.dirty = true;
+                    if let (BKind::Subsystem { mask: Some(was), .. }, BKind::Subsystem { mask: Some(m), inner }) = (orig, &mut blk.kind) {
+                        // the parameters only: a block under the mask may have been edited in its own tab
+                        let mut back = false;
+                        for p in m.params.iter_mut() {
+                            if let Some(w) = was.params.iter().find(|w| w.name == p.name && (w.value != p.value || w.expr != p.expr)) {
+                                (p.value, p.expr) = (w.value, w.expr.clone());
+                                back = true;
+                            }
+                        }
+                        if back {
+                            m.apply(inner);
+                            self.dirty = true;
+                        }
                     }
                 }
                 self.mask_dialog = None;
@@ -2568,8 +2618,8 @@ impl ScapeTab {
                     if act == 1 {
                         m.apply(inner);
                         *mask = Some(m);
-                    } else {
-                        *mask = None;
+                    } else if let Some(old) = mask.take() {
+                        old.release(inner);
                     }
                 }
                 self.dirty = true;
@@ -3165,11 +3215,18 @@ impl ScapeTab {
                  load_notes: self.load_notes.clone(), code_open: self.code_open }
     }
 
+    /// The windows about one block of the model that goes: Save to Library, the masks, Design K. (Ids start
+    /// at 1 in every model, so they would change another block of the next one.)
+    fn close_block_windows(&mut self) {
+        self.tools.save = None;
+        (self.mask_dialog, self.mask_orig, self.mask_edit) = (None, None, None);
+        (self.lqr, self.design_msg) = (None, None);
+    }
+
     /// Replace the diagram by another model's. The caller sets its name and file after this.
     fn load(&mut self, d: Diagram) {
         self.drop_run();
-        // the Save to Library window was for a block of the model that goes (ids start at 1 in every model)
-        self.tools.save = None;
+        self.close_block_windows();
         self.history.commit(&self.diagram);
         // an undo can come back to this model: with its own name and file, so that Ctrl+S never
         // writes it over the next one's file
@@ -3949,7 +4006,7 @@ impl ScapeTab {
         if to == from {
             return;
         }
-        self.tools.save = None;
+        self.close_block_windows();
         self.docs.insert(from, self.doc_ctx());
         let Some(c) = self.docs.remove(&to) else { return };
         self.drop_run();
@@ -5261,7 +5318,16 @@ impl ScapeTab {
             if r.changed() {
                 let unique = self.cur().blocks.iter().all(|o| o.id == id || o.name != text);
                 if builder::valid_name(&text) && unique {
+                    let plots = self.styled_plots();
                     let old = std::mem::replace(&mut self.cur_mut().block_mut(id).unwrap().name, text.clone());
+                    // the mask around it finds the fields it sets by the block's name
+                    if let Some((sid, up)) = self.path.clone().split_last() {
+                        if let Some(BKind::Subsystem { mask: Some(m), .. }) = self.diagram.at_path_mut(up).and_then(|d| d.block_mut(*sid)).map(|b| &mut b.kind) {
+                            for t in m.params.iter_mut().flat_map(|p| &mut p.targets).filter(|t| t.block == old) {
+                                t.block = text.clone();
+                            }
+                        }
+                    }
                     if b.kind.is_port() && !self.path.is_empty() {
                         let (up, sid) = (self.path[..self.path.len() - 1].to_vec(), *self.path.last().unwrap());
                         if let Some(parent) = self.diagram.at_path_mut(&up) {
@@ -5274,6 +5340,7 @@ impl ScapeTab {
                             }
                         }
                     }
+                    self.carry_plots(plots, |p| p.to_vec());
                     changed = true;
                 }
             }
@@ -5358,7 +5425,7 @@ impl ScapeTab {
         egui::Grid::new(("scape_props", id)).num_columns(2).spacing([10.0, 6.0]).max_col_width(col_w).show(ui, |ui| {
             let mut n = |ui: &mut Ui, label: &str, v: &mut f64, speed: f64, unit: &str| {
                 ui.label(scape::shown_label(label));
-                let r = expr_drag(ui, v, speed, unit, label, &mut exprs, &mut expr_err, &vars);
+                let r = expr_drag(ui, v, speed, unit, scape::expr_key(label), &mut exprs, &mut expr_err, &vars);
                 ui.end_row();
                 r
             };
@@ -5492,7 +5559,7 @@ impl ScapeTab {
                 BKind::SpringDamper { k, c, l0 } => {
                     changed |= n(ui, "Stiffness", k, 0.5, "N/m");
                     changed |= n(ui, "Damping", c, 0.05, "N·s/m");
-                    changed |= n(ui, "Rest length (0 = initial)", l0, 0.01, "m");
+                    changed |= n(ui, "Rest length (0 = at q = 0)", l0, 0.01, "m");
                 }
                 BKind::Force { dir, body, torque } => {
                     ui.label("Applies");
@@ -10425,6 +10492,66 @@ mod tests {
     }
 
     use super::*;
+
+    /// An expression is stored under the name of its field in `mask_fields`, where a changed model parameter
+    /// finds it (the frequency of a Sine and the limits of a PID did not follow theirs).
+    #[test]
+    fn every_number_of_the_panel_follows_its_expression() {
+        let known: std::collections::HashSet<String> = scape::LIBRARY.iter().flat_map(|g| g.1.iter())
+            .map(|t| t.default_kind()).map(|mut k| {
+                // the fields shown only when they are on
+                match &mut k {
+                    BKind::Solid { inertia, .. } => *inertia = scape::Inertia::Custom([1.0; 3]),
+                    BKind::Revolute(j) | BKind::Prismatic(j) => (j.limited, j.actuated, j.force_limit) = (true, true, Some(1.0)),
+                    _ => (),
+                }
+                k
+            }).flat_map(|k| scape::mask_fields(&k)).map(|f| f.label.to_string()).collect();
+        let src = include_str!("tab_scape.rs");
+        let a = src.find("let r = expr_drag(ui, v, speed, unit, scape::expr_key(label)").unwrap();
+        let src = &src[a..a + src[a..].find("\n    fn ").unwrap()];
+        let labels: Vec<&str> = src.split("n(ui, \"").skip(1).map(|s| &s[..s.find('"').unwrap()]).collect();
+        assert!(labels.len() > 60, "{labels:?}");
+        let lost: Vec<&&str> = labels.iter().filter(|l| !known.contains(scape::expr_key(l))).collect();
+        assert!(lost.is_empty(), "{lost:?}\nknown: {known:?}");
+    }
+
+    /// A rename, Group and Ungroup keep the Edit plot settings with their Scope and signal.
+    #[test]
+    fn plot_settings_follow_their_scope() {
+        let mut t = ScapeTab::new();
+        let mut d = Diagram::default();
+        let s = d.add_named("Sine1", BKind::Constant { v: 1.0 }, [0.0, 0.0]);
+        let g = d.add_named("Twice", BKind::Gain { k: 2.0 }, [100.0, 0.0]);
+        let sc = d.add_named("Scope", BKind::Scope { n: 1 }, [200.0, 0.0]);
+        d.connect(PortRef::new(s, "y"), PortRef::new(g, "u")).unwrap();
+        d.connect(PortRef::new(g, "y"), PortRef::new(sc, "in1")).unwrap();
+        let name = |t: &ScapeTab| { let v: Vec<_> = t.diagram.plot_names().into_values().collect(); assert_eq!(v.len(), 1); v[0].clone() };
+        t.diagram = d;
+        let n0 = name(&t);
+        let mut st = scape::ScopeStyle { title: "My plot".into(), ..Default::default() };
+        st.traces.insert(n0.signals[0].1.clone(), Default::default());
+        t.diagram.scope_styles.insert(n0.scope.clone(), st);
+        let check = |t: &ScapeTab, what: &str| {
+            let (n, all) = (name(t), &t.diagram.scope_styles);
+            assert!(all.len() == 1 && all.get(&n.scope).is_some_and(|s| s.title == "My plot" && s.traces.contains_key(&n.signals[0].1)), "{what}: {n:?} {all:?}");
+        };
+        let p = t.styled_plots();
+        t.diagram.block_mut(g).unwrap().name = "Double".into();
+        t.diagram.block_mut(sc).unwrap().name = "Speed".into();
+        t.carry_plots(p, |p| p.to_vec());
+        assert_eq!(name(&t).scope, "Speed");
+        check(&t, "renamed");
+        t.multi = vec![g, sc];
+        t.group_selected();
+        assert!(t.diagram.has_subsystems());
+        check(&t, "grouped");
+        let sub = t.diagram.blocks.iter().find(|b| matches!(b.kind, BKind::Subsystem { .. })).unwrap().id;
+        t.sel = Some(Sel::Block(sub));
+        t.ungroup_selected();
+        assert!(!t.diagram.has_subsystems());
+        check(&t, "ungrouped");
+    }
 
     /// A run in Julia (a model with a Julia Function block) fills the Displays while it runs and writes
     /// the To File blocks once when it ends.

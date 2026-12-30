@@ -477,7 +477,8 @@ impl LtiView {
         if self.discrete {
             j += &format!("sysd = c2d(sys, {:?}, :{})   # the discrete model\n", self.ts, match self.method { Method::Zoh => "zoh", Method::Tustin => "tustin" });
             j += "println(\"poles in z: \", round.(poles(sysd), digits = 4))\n";
-            j += "display(minreal(tf(sysd), 1e-4))\n";
+            // (a tolerance for z, where all slow poles are near 1)
+            j += &format!("display(minreal(tf(sysd), {:?}))\n", Lti { ts: Some(self.ts), ..g.clone() }.cancel_tol());
         }
         let (i, e) = self.entry;
         j += &format!("\nusing GLMakie\nset_theme!(theme_latexfonts())\n(i, j) = ({}, {})   # the plotted entry: output i, input j\n", i + 1, e + 1);

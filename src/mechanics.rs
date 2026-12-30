@@ -81,11 +81,13 @@ fn combine(parts: &[(f64, &Expr)], drop: f64) -> Expr {
     map.into_iter().filter(|(_, c)| c.abs() > drop).map(|((pow, k, sin), c)| Term { c, pow, k, sin }).collect()
 }
 
-/// The grid on which MuJoCo is evaluated: 5 angles for a hinge, 3 positions (−a, 0, a) for a slide.
+/// The grid on which MuJoCo is evaluated: 5 angles for a hinge, 3 positions (−a, 0, a) for a slide, about `mid`.
 struct Grid {
     hinge: Vec<bool>,
     /// half the range of the slides
     a: f64,
+    /// the middle of that range, in units of a
+    mid: f64,
 }
 
 impl Grid {
@@ -96,7 +98,7 @@ impl Grid {
         if self.hinge[j] { 5 } else { 3 }
     }
     fn at(&self, j: usize, i: usize) -> f64 {
-        if self.hinge[j] { 2.0 * PI * (i as f64 - 2.0) / 5.0 } else { self.a * (i as f64 - 1.0) }
+        if self.hinge[j] { 2.0 * PI * (i as f64 - 2.0) / 5.0 } else { self.a * (self.mid + i as f64 - 1.0) }
     }
     /// Values on the grid (last joint fastest) → the formula. `scale`: what counts as large.
     fn expr(&self, mut f: Vec<f64>, scale: f64) -> Expr {
@@ -112,7 +114,9 @@ impl Grid {
                     vec![sum(&|_| 0.2), sum(&|x| 0.4 * x.cos()), sum(&|x| 0.4 * x.sin()),
                          sum(&|x| 0.4 * (2.0 * x).cos()), sum(&|x| 0.4 * (2.0 * x).sin())]
                 } else {
-                    vec![v[1], (v[2] - v[0]) / 2.0, (v[2] + v[0]) / 2.0 - v[1]]
+                    // in powers of (q/a − mid), then of q/a
+                    let (c0, c1, c2) = (v[1], (v[2] - v[0]) / 2.0, (v[2] + v[0]) / 2.0 - v[1]);
+                    vec![c0 - c1 * self.mid + c2 * self.mid * self.mid, c1 - 2.0 * c2 * self.mid, c2]
                 };
                 for (i, x) in c.into_iter().enumerate() {
                     f[start + i * stride] = x;
@@ -345,7 +349,27 @@ pub struct Equations {
     pub closed: bool,
     /// bodies can touch: the equations hold while they do not
     pub touch: bool,
+    /// a motor or a joint has a force limit, which is not in the equations
+    pub limited: bool,
 }
+
+/// Take the force limits of the actuators, joints and tendons out of `copy`; whether it had any.
+fn force_limits(copy: &Model) -> bool {
+    let r = copy.raw();
+    let mut any = false;
+    for (p, n) in [(r.actuator_forcelimited, r.nu), (r.jnt_actfrclimited, r.njnt), (r.tendon_actfrclimited, r.ntendon)] {
+        for i in 0..n as usize {
+            unsafe {
+                any |= *p.add(i) != 0;
+                *p.add(i) = 0;
+            }
+        }
+    }
+    any
+}
+
+/// The page shows the matrices of a model with at most this many joints.
+pub const MAX_MATRIX: usize = 8;
 
 /// A small deterministic random sequence in (−1, 1).
 struct Rand(u64);
@@ -361,6 +385,15 @@ fn raw_f(p: *const f64, n: usize) -> Vec<f64> {
 }
 fn raw_i(p: *const i32, n: usize) -> Vec<i32> {
     if n == 0 || p.is_null() { vec![] } else { unsafe { std::slice::from_raw_parts(p, n) }.to_vec() }
+}
+
+/// The lengths of the springs and dampers between points, at the reference position.
+fn point_tendons(m: &Model) -> Vec<f64> {
+    let r = m.raw();
+    let nt = r.ntendon as usize;
+    let (adr, num, wrap) = (raw_i(r.tendon_adr, nt), raw_i(r.tendon_num, nt), raw_i(r.wrap_type, r.nwrap as usize));
+    let len = raw_f(r.tendon_length0, nt);
+    (0..nt).filter(|&t| wrap[adr[t] as usize..(adr[t] + num[t]) as usize].contains(&ffi::mjtWrap_::mjWRAP_SITE)).map(|t| len[t]).collect()
 }
 
 /// The model evaluated for the formulas.
@@ -429,11 +462,16 @@ impl Equations {
         let hinge: Vec<bool> = p.joints.iter().map(|j| j.hinge).collect();
         let size = Grid::count(&hinge);
         if size > MAX_GRID {
-            return Err(format!("The model has {n} joints. Its equations would fill many pages, so only the matrices at the shown \
-                                moment are given."));
+            return Err(format!("The model has {n} joints. Its equations would fill many pages{}", if n <= MAX_MATRIX {
+                ", so only the matrices at the shown moment are given."
+            } else {
+                ". The free-body diagram works."
+            }));
         }
         let nu = m.nu();
         let copy: Arc<Model> = m.linearization_copy();
+        // (a private copy) the formulas are those of the motors below their force limits
+        let limited = force_limits(&copy);
         let range = m.ctrl_range();
         let ub: Vec<f64> = range.iter().map(|(lo, hi)| 0f64.clamp(lo.min(*hi), *hi)).collect();
         let du: Vec<f64> = range.iter().zip(&ub).map(|((lo, hi), u)| {
@@ -445,7 +483,7 @@ impl Equations {
         let zero = vec![0.0; n];
 
         // M and g on the grid
-        let grid = Grid { hinge: hinge.clone(), a: 1.0 };
+        let grid = Grid { hinge: hinge.clone(), a: 1.0, mid: 0.0 };
         let point = |g: &Grid, mut i: usize| -> Vec<f64> {
             let mut q = vec![0.0; n];
             for j in (0..n).rev() {
@@ -470,9 +508,11 @@ impl Equations {
             // the size of a coupling term is judged by the inertias it couples
             grid.expr(std::mem::take(&mut ms[i * n + j]), (diag[i] * diag[j]).sqrt().max(1e-300))
         }).collect()).collect();
+        let total: f64 = raw_f(m.raw().body_mass, m.nbody()).iter().sum();
         let weight = m.raw().opt.gravity.iter().map(|g| g * g).sum::<f64>().sqrt();
         let ge: Vec<Expr> = (0..n).map(|i| {
-            let s = peak(&gs[i]).max(1e-6 * weight * diag[i]).max(1e-300);
+            // (a joint that gravity cannot turn has rounding only: judged by the weight of the parts)
+            let s = peak(&gs[i]).max(1e-6 * weight * diag[i]).max(1e-3 * weight * (diag[i] * total).sqrt()).max(1e-300);
             grid.expr(std::mem::take(&mut gs[i]), s)
         }).collect();
 
@@ -506,6 +546,7 @@ impl Equations {
             actuator_feedback: raw_i(m.raw().actuator_biastype, nu).iter().any(|b| *b != 0),
             closed: crate::closed::is_closed(m),
             touch: can_touch(m),
+            limited,
         };
         eq.forces(&mut pr);
         eq.error = eq.check(&mut pr);
@@ -516,7 +557,12 @@ impl Equations {
     fn forces(&mut self, pr: &mut Probe) {
         let (n, nu) = (self.joints.len(), self.inputs.len());
         // near the reference position: a spring's length is √(…) far away
-        let small = Grid { hinge: self.hinge.clone(), a: (0.02 * pr.p.model.stat_extent()).clamp(1e-3, 0.05) };
+        let mut small = Grid { hinge: self.hinge.clone(), a: (0.02 * pr.p.model.stat_extent()).clamp(1e-3, 0.05), mid: 0.0 };
+        // a spring between two points turns round when its ends pass each other: stay on one side
+        let slides = self.hinge.iter().filter(|h| !**h).count().max(1) as f64;
+        for l in point_tendons(&pr.p.model) {
+            if l > 1e-9 { small.a = small.a.min(l / (4.0 * slides)) } else { small.mid = 1.5 }
+        }
         let size = Grid::count(&self.hinge);
         let zero = vec![0.0; n];
         let ub = pr.ub.clone();
@@ -905,6 +951,9 @@ const fn ffi_dynprm() -> usize {
 /// Can two parts of the model touch?
 fn can_touch(m: &Model) -> bool {
     let r = m.raw();
+    if r.opt.disableflags & ffi::mjtDisableBit_::mjDSBL_CONTACT != 0 {
+        return false; // Contacts are off in the model's settings
+    }
     let ng = m.ngeom().min(400);
     let (ct, ca) = (raw_i(r.geom_contype, m.ngeom()), raw_i(r.geom_conaffinity, m.ngeom()));
     let parent = raw_i(r.body_parentid, m.nbody());
@@ -1415,15 +1464,85 @@ impl Mechanics {
                 out.push(Load { kind, f_sym: format!("F_{{{s}}}"), m_sym: format!("\\tau_{{{s}}}"), what, at: point, force, moment, turns: hinge });
             }
         }
+        // a ball or free joint: its motors, spring and damping turn (and push) the part in every direction
+        for &j in joints.iter().filter(|&&j| !hs(j)) {
+            for (kind, s, what, force, moment) in self.round_loads(j, &jname(j)) {
+                f = sub(f, force);
+                mo = sub(mo, add(moment, cross(at, force)));
+                let turns = m.jnt_type()[j] == ffi::mjtJoint_::mjJNT_BALL;
+                out.push(Load { kind, f_sym: format!("F_{{{s}}}"), m_sym: format!("\\tau_{{{s}}}"), what, at, force, moment, turns });
+            }
+        }
         // what is left: the forces in the bearings, the guides or the bolts
         let couple = sub(mo, cross(at, f));
-        // (a free body has no connection: what is left there is the solver's tolerance)
-        if !joints.iter().any(|&j| m.jnt_type()[j] == ffi::mjtJoint_::mjJNT_FREE) {
+        if joints.iter().any(|&j| m.jnt_type()[j] == ffi::mjtJoint_::mjJNT_FREE) {
+            // a free body has no connection: what is left there is the solver's tolerance, or the drag of the air
+            if norm(f) > 1e-6 * scale || norm(couple) > 1e-6 * scale {
+                out.push(Load { kind: LoadKind::Other, f_sym: "F_{o}".into(), m_sym: "M_{o}".into(), what: "drag or another force on the free part".into(),
+                                at, force: f, moment: couple, turns: false });
+            }
+        } else {
             let s = match joints.first() { Some(&j) => tex::symbol(&jname(j)), None => tex::symbol(&body_name(&m, w)) };
             let list = joints.iter().map(|&j| jname(j)).collect::<Vec<_>>().join(", ");
             out.insert(0, Load { kind: LoadKind::Reaction, f_sym: format!("R_{{{s}}}"), m_sym: format!("M_{{{s}}}"),
                                  what: if joints.is_empty() { "fixed connection".into() } else { format!("reaction at {list}") },
                                  at, force: f, moment: couple, turns: false });
+        }
+        out
+    }
+
+    /// The motors, spring and damping of the ball or free joint `j`, along the world's axes: (kind, symbol, what,
+    /// force on the part's origin, moment). MuJoCo keeps a free joint's force along the world's axes and the
+    /// moments of both along the part's.
+    fn round_loads(&mut self, j: usize, name: &str) -> Vec<(LoadKind, String, String, V3, V3)> {
+        let m = self.d.model.clone();
+        let r = m.raw();
+        let free = m.jnt_type()[j] == ffi::mjtJoint_::mjJNT_FREE;
+        let (b, dof, qadr) = (m.jnt_bodyid()[j] as usize, m.jnt_dofadr()[j] as usize, m.jnt_qposadr()[j] as usize);
+        let x = self.m9(|d| d.xmat, b);
+        let world = |v: V3| -> V3 { std::array::from_fn(|i| (0..3).map(|k| x[3 * i + k] * v[k]).sum()) };
+        let split = |v: &[f64]| -> (V3, V3) {
+            if free { ([v[0], v[1], v[2]], world([v[3], v[4], v[5]])) } else { ([0.0; 3], world([v[0], v[1], v[2]])) }
+        };
+        let mut out = vec![];
+        let force = self.d.actuator_force().to_vec();
+        for i in 0..m.nu() {
+            let t = m.actuator_trntype()[i];
+            let parent = t == ffi::mjtTrn_::mjTRN_JOINTINPARENT;
+            if !(parent || t == ffi::mjtTrn_::mjTRN_JOINT) || m.actuator_trnid()[2 * i] as usize != j {
+                continue;
+            }
+            let mut g: Vec<f64> = m.actuator_gear()[6 * i..6 * i + 6].iter().map(|g| g * force[i]).collect();
+            if parent {
+                // the moment is given along the axes before the joint turned
+                let (k, qa) = if free { (3, qadr + 3) } else { (0, qadr) };
+                let q: [f64; 4] = std::array::from_fn(|n| self.d.qpos()[qa + n]);
+                let (back, v) = ([q[0], -q[1], -q[2], -q[3]], [g[k], g[k + 1], g[k + 2]]);
+                unsafe { ffi::mju_rotVecQuat(g.as_mut_ptr().add(k), v.as_ptr(), back.as_ptr()) };
+            }
+            let n = m.name(ffi::mjtObj_::mjOBJ_ACTUATOR, i).unwrap_or_else(|| format!("actuator {i}"));
+            let (f, t) = split(&g);
+            out.push((LoadKind::Input, tex::symbol(&n), n, f, t));
+        }
+        let k = raw_f(r.jnt_stiffness, m.njnt())[j];
+        if k != 0.0 {
+            let (rest, q) = (raw_f(r.qpos_spring, m.nq()), self.d.qpos().to_vec());
+            let (mut v, qa) = (vec![], if free { qadr + 3 } else { qadr });
+            if free {
+                v.extend((0..3).map(|i| -k * (q[qadr + i] - rest[qadr + i])));
+            }
+            let mut turn = [0.0; 3];
+            unsafe { ffi::mju_subQuat(turn.as_mut_ptr(), q[qa..].as_ptr(), rest[qa..].as_ptr()) };
+            v.extend(turn.iter().map(|t| -k * t));
+            let (f, t) = split(&v);
+            out.push((LoadKind::Spring, "k".into(), format!("spring at {name}"), f, t));
+        }
+        let n = if free { 6 } else { 3 };
+        let c = raw_f(r.dof_damping, m.nv())[dof..dof + n].to_vec();
+        if c.iter().any(|c| *c != 0.0) {
+            let v: Vec<f64> = (0..n).map(|i| -c[i] * self.d.qvel()[dof + i]).collect();
+            let (f, t) = split(&v);
+            out.push((LoadKind::Damper, "c".into(), format!("damping at {name}"), f, t));
         }
         out
     }

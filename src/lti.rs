@@ -89,7 +89,29 @@ impl Lti {
     pub fn tf(&self, i: usize, j: usize) -> (Vec<f64>, Vec<f64>) {
         let b = DVector::from_column_slice(self.b.column(j).as_slice());
         let c = DVector::from_iterator(self.n(), self.c.row(i).iter().cloned());
-        linalg::ss2tf_min(&self.a, &b, &c, self.d[(i, j)])
+        let Some(ts) = self.ts else { return linalg::ss2tf_min(&self.a, &b, &c, self.d[(i, j)]) };
+        // In z every slow pole lies near 1 (z ≈ 1 + s Ts), where a zero 0.1 rad/s away from a pole would seem to
+        // cancel it. So the cancelling is done in δ = (z − 1)/Ts, where slow poles lie as they do in s.
+        let a = (&self.a - Mat::identity(self.a.nrows(), self.a.nrows())) / ts;
+        let (num, den) = linalg::ss2tf_raw(&a, &(b / ts), &c, self.d[(i, j)]);
+        let (num, den) = linalg::cancel(&num, &den, linalg::MINREAL_TOL);
+        let n = den.len() - 1;
+        let to_z = |p: &[f64]| {
+            let (mut out, mut power) = (vec![0.0], vec![1.0]); // (z − 1)^k
+            for (k, c) in p.iter().rev().enumerate() {
+                out = linalg::polyadd(&out, &linalg::polyscale(&power, c * ts.powi(n as i32 - k as i32)));
+                power = linalg::polymul(&power, &[1.0, -1.0]);
+            }
+            out
+        };
+        let (num, den) = (to_z(&num), to_z(&den));
+        (linalg::clean_num(&num, &den), den)
+    }
+
+    /// How near a zero must be to a pole for `minreal` in Julia to cancel it: in z the distance that counts is Ts
+    /// times smaller (never below what rounding leaves of a double pole).
+    pub fn cancel_tol(&self) -> f64 {
+        self.ts.map_or(linalg::MINREAL_TOL, |ts| (linalg::MINREAL_TOL * ts).clamp(2e-8, linalg::MINREAL_TOL))
     }
 
     /// The steady-state gain, entry by entry: G(0) for a continuous model, G(1) for a discrete
@@ -362,6 +384,45 @@ impl Lti {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// G(z) keeps its slow poles and zeros at a small step: in z they all lie near 1. A PI loop,
+    /// L = (s + 0.1)/(s (s + 1)), closed: G(1) = 1 (it was 0.51: its zero had cancelled a pole).
+    #[test]
+    fn a_discrete_transfer_function_keeps_its_slow_poles() {
+        // x1' = −x1 + u, x2' = r − x1, u = (r − x1) + 0.1 x2
+        let g = Lti::new(Mat::from_row_slice(2, 2, &[-2.0, 0.1, -1.0, 0.0]), Mat::from_row_slice(2, 1, &[1.0, 1.0]),
+                         Mat::from_row_slice(1, 2, &[1.0, 0.0]), Mat::zeros(1, 1));
+        for ts in [0.1, 0.01, 0.001, 1e-4] {
+            for m in [Method::Zoh, Method::Tustin] {
+                let (n, d) = g.c2d(ts, m).tf(0, 0);
+                assert_eq!(d.len(), 3, "{ts} {m:?}: {n:?} {d:?}");
+                let z = Complex64::from_polar(1.0, 0.3 * ts);
+                let s = Complex64::new(0.0, 0.3);
+                let want = (s + 0.1) / (s * s + 2.0 * s + 0.1);
+                let got = linalg::polyval_c(&n, z) / linalg::polyval_c(&d, z);
+                assert!((got - want).norm() < 0.2 * ts + 2e-4, "{ts} {m:?}: {got} {want}");
+            }
+        }
+        // the zeros that sampling adds stay: 1/(s + 1)⁴ has (z³ + 11 z² + 11 z + 1) Ts⁴/24 for a small Ts
+        let mut a = -Mat::identity(4, 4);
+        for k in 0..3 {
+            a[(k, k + 1)] = 1.0;
+        }
+        let g = Lti::new(a, Mat::from_row_slice(4, 1, &[0.0, 0.0, 0.0, 1.0]), Mat::from_row_slice(1, 4, &[1.0, 0.0, 0.0, 0.0]), Mat::zeros(1, 1));
+        for ts in [0.01, 0.001] {
+            let (n, d) = g.c2d(ts, Method::Zoh).tf(0, 0);
+            assert!(n.len() == 4 && d.len() == 5, "{ts}: {n:?} {d:?}");
+            for (c, want) in n.iter().zip([1.0, 11.0, 11.0, 1.0]) {
+                assert!((c / (ts.powi(4) / 24.0) / want - 1.0).abs() < 0.05, "{ts}: {n:?}");
+            }
+        }
+        // a hidden double integrator still goes: x1'' = u seen through x3' = −x3 + u
+        let g = Lti::new(Mat::from_row_slice(3, 3, &[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0]), Mat::from_row_slice(3, 1, &[0.0, 1.0, 1.0]),
+                         Mat::from_row_slice(1, 3, &[0.0, 0.0, 1.0]), Mat::zeros(1, 1));
+        for ts in [0.1, 0.001, 1e-4] {
+            assert_eq!(g.c2d(ts, Method::Zoh).tf(0, 0).1.len(), 2, "{ts}");
+        }
+    }
 
     /// A model without states (gains only) answers every question a page asks (bug hunt A2).
     #[test]

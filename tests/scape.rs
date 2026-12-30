@@ -3,7 +3,7 @@
 
 use kinetuslab::builder;
 use kinetuslab::core::{self, Plant};
-use kinetuslab::scape::{self, Axis, BKind, Diagram, Inertia, JointSpec, PortRef, Shape};
+use kinetuslab::scape::{self, Axis, BKind, BType, Diagram, Inertia, JointSpec, PortRef, Shape};
 
 fn run(d: &Diagram) -> scape::SimOut {
     d.simulate("test").unwrap_or_else(|e| panic!("{e:?}\n{}", d.physics("test").map(|p| p.xml).unwrap_or_default()))
@@ -3956,4 +3956,119 @@ fn the_cart_rigs_end_a_run_at_the_end_of_the_track() {
         let far = (0..r.t.len()).map(|k| r.qpos[k * r.nq + q].abs()).fold(0.0, f64::max);
         assert!(r.t.len() < n && far <= end && far > end - 0.02 && r.track_end.is_some(), "{name}: {far}");
     }
+}
+
+/// Bug hunt 2026-12-30: a wire from a subsystem's output back to its own input closes the loop, as the same blocks do
+/// without the subsystem: x' = 1 − x from x(0) = 0.
+#[test]
+fn a_wire_around_a_subsystem_closes_the_loop() {
+    let mut d = Diagram { stop_time: 2.0, ..Default::default() };
+    let r = d.add_named("Ref", BKind::Constant { v: 1.0 }, [0.0, 0.0]);
+    let s = d.add_named("Sum", BKind::Sum { signs: "+-".into() }, [100.0, 0.0]);
+    let i = d.add_named("Int", BKind::Integrator { x0: 0.0 }, [200.0, 0.0]);
+    let sc = d.add_named("Scope", BKind::Scope { n: 1 }, [300.0, 0.0]);
+    d.connect(PortRef::new(r, "y"), PortRef::new(s, "in1")).unwrap();
+    d.connect(PortRef::new(s, "y"), PortRef::new(i, "u")).unwrap();
+    d.connect(PortRef::new(i, "y"), PortRef::new(s, "in2")).unwrap();
+    d.connect(PortRef::new(i, "y"), PortRef::new(sc, "in1")).unwrap();
+    let last = |d: &Diagram| *run(d).scopes[0].traces[0].2.last().unwrap();
+    let want = 1.0 - (-2.0f64).exp();
+    assert!((last(&d) - want).abs() < 2e-3);
+    // the feedback wire outside: Sum and Int with their own Inports and Outport
+    let mut inner = Diagram::default();
+    let a = inner.add_named("r", BKind::Inport, [0.0, 0.0]);
+    let b = inner.add_named("fb", BKind::Inport, [0.0, 80.0]);
+    let s = inner.add_named("Sum", BKind::Sum { signs: "+-".into() }, [100.0, 0.0]);
+    let i = inner.add_named("Int", BKind::Integrator { x0: 0.0 }, [200.0, 0.0]);
+    let o = inner.add_named("y", BKind::Outport, [300.0, 0.0]);
+    let straight = inner.add_named("copy", BKind::Outport, [300.0, 80.0]);
+    inner.connect(PortRef::new(a, "y"), PortRef::new(s, "in1")).unwrap();
+    inner.connect(PortRef::new(b, "y"), PortRef::new(s, "in2")).unwrap();
+    inner.connect(PortRef::new(s, "y"), PortRef::new(i, "u")).unwrap();
+    inner.connect(PortRef::new(i, "y"), PortRef::new(o, "u")).unwrap();
+    // the feedback also passes straight through the subsystem
+    inner.connect(PortRef::new(b, "y"), PortRef::new(straight, "u")).unwrap();
+    let mut d = Diagram { stop_time: 2.0, ..Default::default() };
+    let r = d.add_named("Ref", BKind::Constant { v: 1.0 }, [0.0, 0.0]);
+    let sub = d.add_named("S", BKind::Subsystem { inner, mask: None }, [100.0, 0.0]);
+    let sc = d.add_named("Scope", BKind::Scope { n: 2 }, [300.0, 0.0]);
+    d.connect(PortRef::new(r, "y"), PortRef::new(sub, "r")).unwrap();
+    d.connect(PortRef::new(sub, "y"), PortRef::new(sub, "fb")).unwrap();
+    d.connect(PortRef::new(sub, "y"), PortRef::new(sc, "in1")).unwrap();
+    d.connect(PortRef::new(sub, "copy"), PortRef::new(sc, "in2")).unwrap();
+    let out = run(&d);
+    for k in 0..2 {
+        assert!((out.scopes[0].traces[k].2.last().unwrap() - want).abs() < 2e-3, "signal {k}");
+    }
+    assert!(d.julia_controller("m").unwrap().contains("Int"));
+    d.expand(sub, false);
+    assert!((last(&d) - want).abs() < 2e-3, "ungrouped");
+}
+
+/// Two Connection Ports of a subsystem wired to each other (inside, or outside) join what is at both.
+#[test]
+fn connection_ports_wired_to_each_other_join() {
+    let port = |d: &mut Diagram, n: &str, y: f32| d.add_named(n, BType::ConnPort.default_kind(), [0.0, y]);
+    let mut inner = Diagram::default();
+    let (a, b) = (port(&mut inner, "A", 0.0), port(&mut inner, "B", 80.0));
+    inner.wires.push(scape::Wire::new(PortRef::new(a, "F"), PortRef::new(b, "F")));
+    let mut d = Diagram::default();
+    let w = d.add_named("World", BKind::World, [0.0, 0.0]);
+    let sub = d.add_named("S", BKind::Subsystem { inner, mask: None }, [100.0, 0.0]);
+    let h = d.add_named("Hinge", BKind::Revolute(JointSpec::new(Axis::Y)), [200.0, 0.0]);
+    let r = d.add_named("Rod", BKind::Solid { shape: Shape::Box, size: [0.1, 0.1, 0.5], mass: 1.0, inertia: Inertia::FromShape, color: [1.0; 3] }, [300.0, 0.0]);
+    d.wires.push(scape::Wire::new(PortRef::new(w, "F"), PortRef::new(sub, "A")));
+    d.wires.push(scape::Wire::new(PortRef::new(sub, "B"), PortRef::new(h, "B")));
+    d.connect(PortRef::new(h, "F"), PortRef::new(r, "R")).unwrap();
+    let ph = d.physics("m").unwrap();
+    assert!(ph.xml.contains("Hinge") && ph.warnings.is_empty(), "{:?}", ph.warnings);
+}
+
+/// Masks in masks: the nearest name wins, a model parameter of the same name does not; Ungroup keeps the values, a
+/// dragged block its size.
+#[test]
+fn the_mask_wins_over_a_model_parameter_and_ungroup_keeps_values() {
+    let mut inner = Diagram::default();
+    let i = inner.add_named("u", BKind::Inport, [0.0, 0.0]);
+    let g = inner.add_named("G", BKind::Gain { k: 1.0 }, [100.0, 0.0]);
+    let o = inner.add_named("y", BKind::Outport, [200.0, 0.0]);
+    inner.connect(PortRef::new(i, "y"), PortRef::new(g, "u")).unwrap();
+    inner.connect(PortRef::new(g, "y"), PortRef::new(o, "u")).unwrap();
+    inner.block_mut(g).unwrap().size = Some([90.0, 70.0]);
+    inner.block_mut(g).unwrap().exprs.insert("Gain k".into(), "2*K".into());
+    let mut d = Diagram { stop_time: 0.1, ..Default::default() };
+    let c = d.add_named("One", BKind::Constant { v: 1.0 }, [0.0, 0.0]);
+    let sub = d.add_named("S", BKind::Subsystem { inner, mask: None }, [100.0, 0.0]);
+    let sc = d.add_named("Scope", BKind::Scope { n: 1 }, [300.0, 0.0]);
+    d.connect(PortRef::new(c, "y"), PortRef::new(sub, "u")).unwrap();
+    d.connect(PortRef::new(sub, "y"), PortRef::new(sc, "in1")).unwrap();
+    d.params.push(scape::MaskParam { name: "K".into(), value: 100.0, ..Default::default() });
+    // S inside Outer; Outer's mask has the K
+    let outer = d.group(&[sub]).unwrap();
+    if let BKind::Subsystem { mask, .. } = &mut d.block_mut(outer).unwrap().kind {
+        *mask = Some(scape::Mask { params: vec![scape::MaskParam { name: "K".into(), value: 5.0, ..Default::default() }], ..Default::default() });
+    }
+    let last = |d: &Diagram| *run(d).scopes[0].traces[0].2.last().unwrap();
+    assert_eq!(last(&d), 10.0, "2 K with the mask's K = 5");
+    d.apply_params();
+    d.expand(outer, false);
+    assert_eq!(last(&d), 10.0, "ungrouped: the mask's value stays");
+    let s = d.blocks.iter().find(|b| matches!(b.kind, BKind::Subsystem { .. })).unwrap().id;
+    d.expand(s, false);
+    d.apply_params();
+    assert_eq!(last(&d), 10.0);
+    assert_eq!(d.by_name("G").unwrap().size, Some([90.0, 70.0]));
+}
+
+/// Expressions stored under the panel's old longer texts are found again when the file opens.
+#[test]
+fn expressions_follow_a_model_parameter_in_every_field() {
+    let mut d = Diagram::default();
+    let s = d.add_named("Sine", BType::Sine.default_kind(), [0.0, 0.0]);
+    d.params.push(scape::MaskParam { name: "f0".into(), value: 3.0, ..Default::default() });
+    d.block_mut(s).unwrap().exprs.insert("Frequency f".into(), "2*f0".into());
+    let (_, mut d) = scape::from_json(&scape::to_json("m", &d), "m").unwrap();
+    d.apply_params();
+    let key = scape::mask_fields(&d.block(s).unwrap().kind).into_iter().find(|f| f.label == "Frequency").unwrap().key;
+    assert_eq!(scape::get_field(&d.block(s).unwrap().kind, &key), Some(6.0));
 }

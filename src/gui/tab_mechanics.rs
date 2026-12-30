@@ -218,6 +218,8 @@ impl MechanicsTab {
                             // a built-in system at rest shows no motion: let it start a little away
                             if self.op.q.iter().chain(&self.op.v).all(|x| *x == 0.0) {
                                 match p.joints.iter().rposition(|j| j.hinge) {
+                                    // (a rotor that nothing pulls back rests at every angle: a speed)
+                                    Some(i) if matches!(&self.equations, Some(Ok(e)) if e.g[i].is_empty() && e.s[i].is_empty()) => self.op.v[i] = 0.5,
                                     Some(i) => self.op.q[i] = 0.5,
                                     None => self.op.v[0] = 0.5,
                                 }
@@ -440,6 +442,9 @@ fn equation_items(e: &Equations, short: bool) -> Vec<Item> {
         it.push(Item::Warn("The mechanism has a closed loop. $\\mathbf{J}^{T}\\lambda$ are the forces of the pins that close it; its joints \
                             are not independent.".into()));
     }
+    if e.limited {
+        it.push(Item::Note("The force limits of the motors are not in the equations: they hold while no motor is at its limit.".into()));
+    }
     if e.touch {
         it.push(Item::Note("The equations hold while no parts touch each other or the ground.".into()));
     }
@@ -452,7 +457,7 @@ fn equation_items(e: &Equations, short: bool) -> Vec<Item> {
 /// The matrices at the moment shown, for every model (also those without formulas).
 fn values(s: &mut Mechanics, p: &Plant, x: &Moment) -> Vec<Item> {
     let nv = p.model.nv();
-    if nv == 0 || nv > 8 {
+    if nv == 0 || nv > me::MAX_MATRIX {
         return vec![];
     }
     let (m, h) = s.matrices();

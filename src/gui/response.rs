@@ -56,6 +56,8 @@ struct InSel {
     amp: f64,
     t0: f64,
     sine: f64,
+    /// typed on the page (amp, t0, sine): kept when the diagram changes; the others follow it
+    typed: [bool; 3],
 }
 
 /// One step run.
@@ -122,6 +124,8 @@ struct Bode {
     lin: HashMap<String, Result<LoopLinear, String>>,
     lin_seen: u64,
     sweeps: Vec<Sweep>,
+    /// the controllers of the sweeps, for the Julia files
+    files: Vec<(String, Option<String>)>,
     job: Option<BodeJob>,
     summary: Vec<Item>,
     julia: String,
@@ -137,9 +141,12 @@ struct Bode {
 pub struct DiagramResponse {
     setup: Option<Setup>,
     seen: u64,
-    /// the search for the operating point while it runs, and the inputs whose step time follows it
+    /// the search for the operating point while it runs
     search: Option<crate::scape::SettleRun>,
-    fresh: Vec<String>,
+    /// the simulation time was typed on the page
+    typed_duration: bool,
+    /// the plant and the controllers of the runs shown, for the Julia files
+    ran: Option<(String, Vec<Option<String>>)>,
     ins: Vec<InSel>,
     outputs: Vec<String>,
     duration: f64,
@@ -168,11 +175,11 @@ fn bode_hook() -> bool {
 impl DiagramResponse {
     pub fn new() -> Self {
         DiagramResponse {
-            setup: None, seen: u64::MAX, search: None, fresh: vec![], ins: vec![], outputs: vec![], duration: 5.0, auto: true,
+            setup: None, seen: u64::MAX, search: None, typed_duration: false, ran: None, ins: vec![], outputs: vec![], duration: 5.0, auto: true,
             job: None, res: vec![], summary: vec![], julia: String::new(), julia_file: None, error: None, rerun: false,
             entered: (u8::MAX, u64::MAX), done_no: 0, cmp: Compare::default(),
             bode: Bode { lo: 0.1, hi: 100.0, n: 15, settle: 10.0, auto_range: true, lin: HashMap::new(), lin_seen: u64::MAX,
-                         sweeps: vec![], job: None, summary: vec![], julia: String::new(), julia_file: None, array_phase: false,
+                         sweeps: vec![], files: vec![], job: None, summary: vec![], julia: String::new(), julia_file: None, array_phase: false,
                          entry: (String::new(), String::new()), stale: false },
         }
     }
@@ -203,28 +210,30 @@ impl DiagramResponse {
                 j.cancel.store(true, Ordering::Relaxed);
             }
             self.bode.sweeps.clear();
+            let old = self.setup.take();
             self.setup = pick.diagram.as_ref().map(|d| Setup {
                 name: d.name.clone(), flat: d.flat.clone(), inputs: d.inputs.clone(), outputs: d.outputs.clone(),
                 stop_time: d.stop_time, settle: None,
             });
             self.search = None;
-            self.fresh.clear();
             if let Some(s) = &self.setup {
-                // keep the settings of the inputs that still exist; a new one takes its own step
-                let old = std::mem::take(&mut self.ins);
+                // what was typed on the page stays for the inputs that still exist; the rest follows the diagram
+                let same = old.as_ref().is_some_and(|o| o.name == s.name);
+                let before = std::mem::take(&mut self.ins);
                 for (id, n) in &s.inputs {
-                    let keep = old.iter().find(|i| i.name == *n);
+                    let keep = before.iter().find(|i| same && i.name == *n);
                     let (amp, t0) = s.flat.default_test_step(*id);
-                    if keep.is_none() {
-                        self.fresh.push(n.clone());
-                    }
                     let sine = if matches!(s.flat.block(*id).map(|b| &b.kind), Some(crate::scape::BKind::Step { .. })) { 0.1 * amp } else { amp };
                     self.ins.push(match keep {
-                        Some(k) => InSel { id: *id, ..k.clone() },
-                        None => InSel { name: n.clone(), id: *id, on: false, amp, t0, sine },
+                        Some(k) => InSel { id: *id, amp: if k.typed[0] { k.amp } else { amp }, t0: if k.typed[1] { k.t0 } else { t0 },
+                                           sine: if k.typed[2] { k.sine } else { sine }, ..k.clone() },
+                        None => InSel { name: n.clone(), id: *id, on: false, amp, t0, sine, typed: [false; 3] },
                     });
                 }
-                self.duration = s.stop_time;
+                self.typed_duration &= same && old.is_some_and(|o| o.stop_time == s.stop_time);
+                if !self.typed_duration {
+                    self.duration = s.stop_time;
+                }
             }
         }
         // the window's choice
@@ -244,6 +253,15 @@ impl DiagramResponse {
             self.rerun |= ch_in && self.auto;
             self.bode.stale = true;
             self.summary = self.summary_items();
+            // the Julia texts name the outputs
+            if ch_out && self.job.is_none() {
+                if let Some((x, f)) = self.ran.clone() {
+                    self.write_time_julia(&x, f);
+                }
+            }
+            if ch_out && self.bode.job.is_none() && !self.bode.sweeps.is_empty() {
+                self.write_bode_julia(self.bode.files.clone());
+            }
         }
         if let Some(s) = self.search.as_ref().and_then(|r| r.poll(std::time::Duration::ZERO)) {
             self.settled(s);
@@ -336,13 +354,12 @@ impl DiagramResponse {
         let Some(s) = &mut self.setup else { return };
         if let crate::scape::Settle::Settled { t, .. } = &settle {
             let ts = ((t * 1.1) / 0.5).ceil() * 0.5;
-            for i in self.ins.iter_mut().filter(|i| self.fresh.contains(&i.name)) {
-                i.t0 = i.t0.max(ts);
+            for i in self.ins.iter_mut().filter(|i| !i.typed[1]) {
+                i.t0 = s.flat.default_test_step(i.id).1.max(ts);
             }
-            self.duration = s.stop_time + ts;
-        }
-        if !matches!(settle, crate::scape::Settle::TimeOut { .. }) {
-            self.fresh.clear();
+            if !self.typed_duration || self.duration <= ts {
+                (self.duration, self.typed_duration) = (s.stop_time + ts, false);
+            }
         }
         s.settle = Some(settle);
         self.bode.lin.clear();
@@ -471,8 +488,9 @@ impl DiagramResponse {
         if let Some(r) = self.res.first() {
             view.set_trajectory(r.t.clone(), r.qpos.clone(), true);
         }
-        if let Some(x) = xml {
-            self.write_time_julia(&x, job.files);
+        self.ran = xml.map(|x| (x, job.files));
+        if let Some((x, f)) = self.ran.clone() {
+            self.write_time_julia(&x, f);
         }
         self.summary = self.summary_items();
     }
@@ -564,10 +582,15 @@ impl DiagramResponse {
             }
         }
         let steps: Vec<String> = self.res.iter().map(|r| format!("{} by {} at t = {} s (from {})", r.input, fmt(r.amp), fmt(r.t0), fmt(r.v0))).collect();
-        let settled = self.setup.as_ref().is_some_and(|s| matches!(s.settle, Some(crate::scape::Settle::Settled { .. })));
+        let rest = self.setup.as_ref().and_then(|s| match &s.settle { Some(crate::scape::Settle::Settled { t, .. }) => Some(*t), _ => None });
+        let early: Vec<&str> = self.res.iter().filter(|r| rest.is_some_and(|t| r.t0 < t)).map(|r| r.input.as_str()).collect();
         it.push(Item::P(format!("{}: {}; the other sources held at their values at t = 0{}.",
                                 if many { "One run per input, a step on" } else { "Step on" }, steps.join("; "),
-                                if settled { ". The step comes after the diagram settled (it was not at rest at t = 0)" } else { "" })));
+                                if rest.is_some() && early.is_empty() { ". The step comes after the diagram settled (it was not at rest at t = 0)" } else { "" })));
+        if let Some(t) = rest.filter(|_| !early.is_empty()) {
+            it.push(Item::Warn(format!("The diagram is not at rest when the step comes ({}): it settles only at t = {} s, and that motion is in \
+                                        these numbers too. Set the step's time (at t [s]) later.", early.join(", "), fmt(t))));
+        }
         it.push(num_table(&[if many { "Input → output" } else { "Output" }, "before step", "end", "overshoot",
                             "rise 10–90 %", "settle 2 %"], rows));
         if !returns.is_empty() {
@@ -615,8 +638,10 @@ impl DiagramResponse {
                 ui.end_row();
                 for i in self.ins.iter_mut().filter(|i| i.on) {
                     ui.label(i.name.as_str());
-                    changed |= ui.add(egui::DragValue::new(&mut i.amp).speed(0.01)).changed();
-                    changed |= ui.add(egui::DragValue::new(&mut i.t0).speed(0.01).range(0.0..=self.duration)).changed();
+                    let a = ui.add(egui::DragValue::new(&mut i.amp).speed(0.01)).changed();
+                    let t = ui.add(egui::DragValue::new(&mut i.t0).speed(0.01).range(0.0..=self.duration)).changed();
+                    i.typed = [i.typed[0] | a, i.typed[1] | t, i.typed[2]];
+                    changed |= a | t;
                     ui.end_row();
                 }
             });
@@ -629,9 +654,11 @@ impl DiagramResponse {
         egui::CentralPanel::default().show(ui, |ui| {
             let right = |ui: &mut Ui| {
                 let plant_dt = sys.plant.as_ref().map(|p| p.dt).unwrap_or(0.0);
+                let length = self.duration;
                 let (ch, g) = super::loop_diagram::header_run(ui, Some(("Run the diagram with the test step", true)),
                     "⏱ Step response of the whole diagram", "The KinetusLab diagram with its controller blocks (closed loop)",
                     &mut self.duration, "Length of the simulation", None, &mut shared.timing, plant_dt);
+                self.typed_duration |= self.duration != length;
                 changed |= ch;
                 go |= g;
                 if let Some(j) = &self.job {
@@ -697,7 +724,7 @@ impl DiagramResponse {
                     let mut p = Plot::new(("resp_arr", row, col)).height(h).width(w).link_axis("resp_arr", [true, false])
                         .link_cursor("resp_arr", [true, false]).axes().pad_flat(&[&y[..n]]);
                     if col == 0 {
-                        p = p.y_axis_label(if unit.is_empty() { name.clone() } else { format!("{name} [{unit}]") });
+                        p = p.y_axis_label(y_name(name, &if unit.is_empty() { String::new() } else { format!(" [{unit}]") }, h));
                     }
                     if row + 1 == shown.len() {
                         p = p.x_axis_label(format!("t [s] · step on {}", r.input));
@@ -728,7 +755,7 @@ impl DiagramResponse {
             let (name, _, unit, _) = &s.outputs[oi];
             let Some((_, _, y)) = r.traces.iter().find(|t| t.0 == *name) else { continue };
             let n = y.len().min(r.t.len());
-            let label = if unit.is_empty() { name.clone() } else { format!("{name} [{unit}]") };
+            let label = y_name(name, &if unit.is_empty() { String::new() } else { format!(" [{unit}]") }, h);
             Plot::new(("resp_y", k)).height(h * 1.1).legend(plot_legend()).link_axis("resp_link", [true, false])
                 .link_cursor("resp_link", [true, false]).axes().pad_flat(&[&y[..n]])
                 .x_axis_label("t [s]").y_axis_label(label)
@@ -745,9 +772,11 @@ impl DiagramResponse {
             ui.add_space(3.0);
         }
         let u: Vec<f64> = r.t.iter().map(|&t| if t >= r.t0 { r.v0 + r.amp } else { r.v0 }).collect();
+        // (the legend has the whole name)
+        let label = Some(format!("input: {}", r.input)).filter(|l| *l == y_name(l, "", h * 0.8)).unwrap_or("input".into());
         Plot::new("resp_u").height(h * 0.8).legend(plot_legend()).link_axis("resp_link", [true, false])
             .link_cursor("resp_link", [true, false]).axes().pad_flat(&[&u])
-            .x_axis_label("t [s]").y_axis_label(format!("input: {}", r.input))
+            .x_axis_label("t [s]").y_axis_label(label)
             .show(ui, |pu| {
                 if let Some((t, y)) = run.and_then(|x| x.source(&r.input)) {
                     last_run::draw(pu, (&t, &y), &u, end);
@@ -860,6 +889,15 @@ impl DiagramResponse {
             return;
         }
         if self.bode.auto_range {
+            self.range_from_poles();
+        }
+        self.bode.summary = self.bode_summary();
+    }
+
+    /// The range and the settle time from the linearised loop's poles.
+    fn range_from_poles(&mut self) {
+        let Some(s) = &self.setup else { return };
+        {
             let cap = 0.05 / Self::step_h(s);
             if let Some(l) = self.bode.lin.values().find_map(|l| l.as_ref().ok()) {
                 let poles = l.poles();
@@ -874,7 +912,6 @@ impl DiagramResponse {
                 self.bode.settle = if sig < f64::MAX { (5.0 / sig).clamp(2.0, 120.0) } else { 10.0 };
             }
         }
-        self.bode.summary = self.bode_summary();
     }
 
     fn bode_controls(&mut self, ui: &mut Ui) {
@@ -882,10 +919,10 @@ impl DiagramResponse {
         let b = &mut self.bode;
         egui::Grid::new("resp_bode").num_columns(2).show(ui, |ui| {
             ui.label("ω from [rad/s]");
-            ui.add_enabled(!b.auto_range, egui::DragValue::new(&mut b.lo).speed(0.01).range(1e-3..=1e5));
+            b.stale |= ui.add_enabled(!b.auto_range, egui::DragValue::new(&mut b.lo).speed(0.01).range(1e-3..=1e5)).changed();
             ui.end_row();
             ui.label("ω to [rad/s]");
-            ui.add_enabled(!b.auto_range, egui::DragValue::new(&mut b.hi).speed(0.1).range(1e-3..=1e6));
+            b.stale |= ui.add_enabled(!b.auto_range, egui::DragValue::new(&mut b.hi).speed(0.1).range(1e-3..=1e6)).changed();
             ui.end_row();
             ui.label("Frequencies");
             ui.add(egui::DragValue::new(&mut b.n).range(3..=60));
@@ -894,11 +931,15 @@ impl DiagramResponse {
             ui.add_enabled(!b.auto_range, egui::DragValue::new(&mut b.settle).speed(0.1).range(0.0..=600.0).max_decimals(1));
             ui.end_row();
         });
-        ui.checkbox(&mut b.auto_range, "Range and settle time from the loop's poles")
+        let ticked = ui.checkbox(&mut b.auto_range, "Range and settle time from the loop's poles")
             .on_hover_text("ω from 0.2 × the slowest to 5 × the fastest pole (below 0.05/h); settle 5/σ of the slowest decaying pole, \
-                            then 4 periods are measured");
+                            then 4 periods are measured").changed();
         if b.hi <= b.lo {
             b.hi = b.lo * 10.0;
+        }
+        if ticked && self.bode.auto_range {
+            self.range_from_poles();
+            self.bode.stale = true;
         }
     }
 
@@ -961,6 +1002,7 @@ impl DiagramResponse {
                 let job = self.bode.job.take().unwrap();
                 self.bode.sweeps = sw;
                 self.bode.summary = self.bode_summary();
+                self.bode.files = job.files.clone();
                 self.write_bode_julia(job.files);
             }
             Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(80)),
@@ -1215,7 +1257,7 @@ impl DiagramResponse {
                 ui.end_row();
                 for i in self.ins.iter_mut().filter(|i| i.on) {
                     ui.label(i.name.as_str());
-                    ui.add(egui::DragValue::new(&mut i.sine).speed(0.01));
+                    i.typed[2] |= ui.add(egui::DragValue::new(&mut i.sine).speed(0.01)).changed();
                     ui.end_row();
                 }
             });
@@ -1400,7 +1442,7 @@ impl DiagramResponse {
         p = if mag { p.axes_y() } else { p.phase_axis() };
         if edge.1 {
             let u = if unit.is_empty() { String::new() } else { format!(" [{unit}]") };
-            p = p.y_axis_label(format!("{name}{u} · {}", if mag { "dB" } else { "deg" }));
+            p = p.y_axis_label(y_name(name, &format!("{u} · {}", if mag { "dB" } else { "deg" }), h));
         }
         p = p.x_axis_label(if edge.0 { format!("ω [rad/s] · from {input}") } else if rc.0 == 0 { format!("from {input}") } else { String::new() });
         p.show(ui, |pu| {
@@ -1661,7 +1703,6 @@ mod tests {
         r.seen = u64::MAX;
         r.follow(&pick);
         r.search = None;
-        r.fresh = vec!["Ref".into()];
         r.ins[0].t0 = 0.1;
         r.settled(Settle::TimeOut { t: 0.4, max_t: 10.0 });
         r.ensure_lin();
@@ -1672,6 +1713,49 @@ mod tests {
         r.find_settle(crate::scape::SETTLE_LIMIT);
         r.ensure_lin();
         assert!(r.lin_curve("Ref", 0).is_some() && r.ins[0].t0 == t0 && r.timed_out().is_none());
+    }
+
+    /// A changed diagram: what was typed on the page stays, the rest follows the diagram; the text says when a
+    /// step comes too early, and the Julia text names the outputs shown.
+    #[test]
+    fn the_step_follows_the_diagram() {
+        let mut d = model(2);
+        let (mut reg, mut m) = (Registry::new(std::env::temp_dir()), SharedModel::new());
+        let (mut r, mut pick) = (DiagramResponse::new(), Pick::default());
+        show(&mut r, &mut pick, &mut reg, &mut m, &d);
+        assert_eq!((r.ins[0].amp, r.ins[0].t0, r.duration), (1.0, 0.1, 1.0), "at rest at t = 0");
+        // now it starts away from its rest: the step moves behind that
+        let r0 = d.by_name("Ref").unwrap().id;
+        d.block_mut(r0).unwrap().kind = BKind::Step { t0: 0.1, y0: 1.0, y1: 3.0 };
+        show(&mut r, &mut pick, &mut reg, &mut m, &d);
+        let crate::scape::Settle::Settled { t, .. } = r.setup.as_ref().unwrap().settle.clone().unwrap() else { panic!() };
+        assert!(r.ins[0].amp == 2.0 && r.ins[0].t0 >= t && r.duration > r.ins[0].t0, "{} {}", r.ins[0].t0, r.duration);
+        let text = |r: &DiagramResponse| r.summary_items().iter().map(|i| match i { Item::P(s) | Item::Warn(s) => s.clone(), _ => String::new() }).collect::<String>();
+        let run = |r: &mut DiagramResponse| {
+            r.start();
+            let rx = r.job.take().unwrap().rx;
+            r.res = rx.recv().unwrap().into_iter().map(|x| x.unwrap().0).collect();
+        };
+        run(&mut r);
+        assert!(text(&r).contains("after the diagram settled") && !text(&r).contains("not at rest when"), "{}", text(&r));
+        // typed on the page: it stays, and the text warns
+        (r.ins[0].t0, r.ins[0].typed) = (0.2, [false, true, false]);
+        (r.duration, r.typed_duration) = (7.0, true);
+        run(&mut r);
+        assert!(!text(&r).contains("after the diagram settled") && text(&r).contains("not at rest when the step comes (Ref)"), "{}", text(&r));
+        d.blocks.iter_mut().find(|b| b.name == "Lag0").unwrap().kind = BKind::TransferFcn { num: vec![2.0], den: vec![0.2, 1.0] };
+        show(&mut r, &mut pick, &mut reg, &mut m, &d);
+        assert_eq!((r.ins[0].t0, r.duration), (0.2, 7.0));
+        // a moved block changes nothing
+        r.bode.sweeps = vec![Sweep { input: "Ref".into(), amp: 1.0, points: vec![] }];
+        d.block_mut(r0).unwrap().pos = [-50.0, 30.0];
+        show(&mut r, &mut pick, &mut reg, &mut m, &d);
+        assert_eq!((r.bode.sweeps.len(), r.duration), (1, 7.0));
+        r.bode.sweeps.clear();
+        // another stop time: the page takes it
+        d.stop_time = 2.0;
+        show(&mut r, &mut pick, &mut reg, &mut m, &d);
+        assert!(r.duration >= 2.0 && r.duration < 7.0, "{}", r.duration);
     }
 
     /// Adding a Scope signal after a sweep, and ticking no input at all: no crash (A8, A9).

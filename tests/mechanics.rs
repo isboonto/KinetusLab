@@ -414,3 +414,94 @@ fn julia_text_gives_the_same_accelerations() {
     let _ = std::fs::remove_file(&path);
     println!("{n} models: {text}");
 }
+
+fn mjcf(body: &str) -> Plant {
+    Plant::new(&format!("<mujoco><compiler angle=\"radian\"/><option timestep=\"0.001\"/>{body}</mujoco>"), "test", None, None, None).unwrap()
+}
+
+/// The equations hold for a motor with a small force limit: they are those below the limit (bug hunt 2026-12-30: with a
+/// limit under 1 N m the spring, the damping and the input left the equations).
+#[test]
+fn a_force_limit_leaves_the_equations_as_they_are() {
+    for limit in ["", " forcerange=\"-0.5 0.5\"", " forcerange=\"-3 3\""] {
+        let p = mjcf(&format!("<worldbody><body><joint name=\"j\" axis=\"0 0 1\" stiffness=\"0.3\" damping=\"0.02\"/><geom type=\"box\" size=\".1 .1 .1\" mass=\"1\"/></body></worldbody>
+                               <actuator><motor name=\"tau\" joint=\"j\"{limit}/></actuator>"));
+        let e = Equations::new(&p).unwrap();
+        assert!(e.forces_ok && e.limited == !limit.is_empty(), "{limit}");
+        assert!((c(&e.b[0][0], &[0], &[0], false) - 1.0).abs() < 1e-9 && (c(&e.s[0], &[1], &[0], false) - 0.3).abs() < 1e-9
+                && (c(&e.d[0][0], &[0], &[0], false) - 0.02).abs() < 1e-9, "{limit}");
+    }
+}
+
+/// A spring between two points along a slide is k x + c ẋ, however short it is, also between two frames that coincide.
+#[test]
+fn a_short_spring_along_a_slide_is_linear() {
+    for (axis, d) in [("1 0 0", 0.3), ("1 0 0", 0.1), ("1 0 0", 0.03), ("0 0 1", 0.05), ("1 0 0", 0.0), ("0 1 0", 0.0), ("0 0 1", 0.0)] {
+        let a: Vec<f64> = axis.split(' ').map(|x| x.parse::<f64>().unwrap() * d).collect();
+        let p = mjcf(&format!("<worldbody><site name=\"w\"/><body pos=\"{} {} {}\"><joint name=\"x\" type=\"slide\" axis=\"{axis}\"/><geom type=\"box\" size=\".1 .1 .1\" mass=\"2\"/>
+                               <site name=\"s\"/></body></worldbody><tendon><spatial stiffness=\"50\" damping=\"1.5\"><site site=\"w\"/><site site=\"s\"/></spatial></tendon>", a[0], a[1], a[2]));
+        let e = Equations::new(&p).unwrap();
+        assert!(e.forces_ok, "{axis} {d}");
+        assert!((c(&e.s[0], &[1], &[0], false) - 50.0).abs() < 1e-6 && (c(&e.d[0][0], &[0], &[0], false) - 1.5).abs() < 1e-6, "{axis} {d}: {:?} {:?}", e.s, e.d);
+        assert!(e.s[0].len() == 1 && e.d[0][0].len() == 1, "{axis} {d}: {:?} {:?}", e.s, e.d);
+    }
+}
+
+/// A vertical axis has no gravity term, also when the frames before it are turned (the rounding was written as "+ 0 cos θ").
+#[test]
+fn a_turned_turntable_has_no_gravity_term() {
+    let p = mjcf("<worldbody><body euler=\"1.5707963267948966 0 0\"><joint name=\"a\" axis=\"0 1 0\"/><geom type=\"box\" size=\".1 .1 .1\" pos=\"0.3 0 0\" mass=\"3\"/>
+                  <body pos=\"0.5 0 0\"><joint name=\"b\" axis=\"0 1 0\"/><geom type=\"box\" size=\".05 .05 .05\" pos=\"0.2 0 0.1\" mass=\"0.01\"/></body></body></worldbody>");
+    let e = Equations::new(&p).unwrap();
+    assert!(e.g.iter().all(|g| g.is_empty()), "{:?}", e.g);
+    // a small part on a horizontal axis keeps its own: 0.01 kg at 0.02 m under 100 kg
+    let p = mjcf("<worldbody><body><joint name=\"a\" axis=\"0 0 1\"/><geom type=\"box\" size=\".1 .1 .1\" mass=\"100\"/>
+                  <body pos=\"0.5 0 0\"><joint name=\"b\" axis=\"0 1 0\"/><geom type=\"sphere\" size=\".005\" pos=\"0.02 0 0\" mass=\"0.01\"/></body></body></worldbody>");
+    let e = Equations::new(&p).unwrap();
+    assert!((c(&e.g[1], &[0, 0], &[0, 1], false).abs() - 0.01 * 9.81 * 0.02).abs() < 1e-9, "{:?}", e.g);
+}
+
+/// Ball and free joints: their damping, spring and motors are loads of their own; the bearing of a ball carries no moment.
+#[test]
+fn ball_and_free_joints_show_their_forces() {
+    let ball = mjcf("<worldbody><body><joint name=\"ball\" type=\"ball\" damping=\"0.05\" stiffness=\"0.4\"/><geom type=\"box\" size=\".1 .05 .02\" pos=\"0 0 -0.4\" mass=\"1\"/></body></worldbody>
+                     <actuator><motor name=\"m1\" joint=\"ball\" gear=\"1 2 0\"/><motor name=\"m2\" jointinparent=\"ball\" gear=\"0 1 -1\"/></actuator>");
+    let free = mjcf("<worldbody><body pos=\"0 0 1\"><joint name=\"r\" type=\"free\" damping=\"0.5\"/><geom type=\"box\" size=\".1 .05 .02\" pos=\"0.05 0 0\" mass=\"1\"/></body></worldbody>
+                     <actuator><motor name=\"m1\" joint=\"r\" gear=\"0 0 1 0 0 0\"/><motor name=\"m2\" joint=\"r\" gear=\"0 0 0 0.1 0 0.2\"/><motor name=\"m3\" jointinparent=\"r\" gear=\"0 1 0 0 0.3 0\"/></actuator>");
+    let air = Plant::new("<mujoco><option density=\"50\" viscosity=\"0.1\"/><worldbody><body pos=\"0 0 1\"><freejoint name=\"r\"/><geom type=\"box\" size=\".1 .05 .02\" mass=\"1\"/></body></worldbody></mujoco>", "air", None, None, None).unwrap();
+    for (p, kinds) in [(&ball, vec![LoadKind::Input, LoadKind::Spring, LoadKind::Damper]), (&free, vec![LoadKind::Input, LoadKind::Damper]), (&air, vec![LoadKind::Other])] {
+        let mut x = me::run(p, &vec![2.0; p.nu() * 200], 200, &p.zero_state());
+        let mut m = Mechanics::new(p);
+        let mut at = x.moments.remove(150);
+        at.v.iter_mut().enumerate().for_each(|(i, v)| *v += [0.7, -1.1, 0.4, 2.0, 1.0, -0.5][i]);
+        m.set(&at);
+        let f = m.free_body(1);
+        let (ef, em) = f.errors();
+        assert!(ef < 1e-6 * f.max_force() && em < 1e-6 * f.max_force(), "{}: {ef} {em} {f:#?}", p.name);
+        for k in kinds {
+            assert!(f.loads.iter().any(|l| l.kind == k), "{k:?}: {f:#?}");
+        }
+        if let Some(r) = f.loads.iter().find(|l| l.kind == LoadKind::Reaction) {
+            assert!(me::norm(r.moment) < 1e-7, "{r:?}");
+        }
+    }
+    // the damping of the ball is −c ω
+    let mut m = Mechanics::new(&ball);
+    let mut at = me::run(&ball, &[0.0; 4], 2, &ball.zero_state()).moments.remove(0);
+    at.v.copy_from_slice(&[2.0, 1.0, 0.5]);
+    m.set(&at);
+    let f = m.free_body(1);
+    let d = f.loads.iter().find(|l| l.kind == LoadKind::Damper).unwrap();
+    assert!((0..3).all(|i| (d.moment[i] + 0.05 * [2.0, 1.0, 0.5][i]).abs() < 1e-9), "{d:?}");
+}
+
+/// A start speed on every joint of a closed mechanism: none is left to follow (this crashed the program).
+#[test]
+fn a_closed_mechanism_with_every_speed_given() {
+    let p = mjcf("<worldbody><body><joint name=\"a\" axis=\"0 0 1\"/><geom type=\"box\" size=\".1 .1 .1\" mass=\"1\"/></body><body pos=\"1 0 0\"><joint name=\"b\" axis=\"0 0 1\"/>
+                  <geom type=\"box\" size=\".1 .1 .1\" mass=\"1\"/></body></worldbody><equality><joint joint1=\"a\" joint2=\"b\" polycoef=\"0 2 0 0 0\"/></equality>");
+    let x = p.make_state(&[0.2, 0.3], &[1.0, 1.0]);
+    let r = me::run(&p, &[], 5, &x);
+    let v = &r.moments[0].v;
+    assert!((v[0] - 2.0 * v[1]).abs() < 1e-6, "{v:?}");
+}

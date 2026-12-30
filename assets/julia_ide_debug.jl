@@ -154,6 +154,14 @@ const KEYS = ["\e[21~" => :n, "\e[23~" => :s, "\e[23;2~" => :finish, "\e[15~" =>
               "\e[23\$" => :finish, "\e[[E" => :c, "\e[28~" => :quit]
 const WORDS = Dict("dbstep" => :n, "dbstep in" => :s, "dbstep out" => :finish, "dbcont" => :c, "dbquit" => :quit)
 
+# several statements (F9 on a selection) go as one block: some versions of eval_code run only the last one
+statements(ex) = Meta.isexpr(ex, :toplevel) ? Any[s for a in ex.args for s in statements(a)] : Any[ex]
+function evaluate(fr, text)
+    ex = Base.parse_input_line(text)
+    Meta.isexpr(ex, :toplevel) || return ex === nothing ? nothing : JI.eval_code(fr, text)
+    JI.eval_code(fr, Expr(:block, statements(ex)...))
+end
+
 function ask(fr)
     repl = Base.active_repl
     term = repl.t
@@ -175,7 +183,7 @@ function ask(fr)
         isempty(text) && return
         text == "dbstack" && return foreach(println, stack(fr))
         try
-            val = Base.invokelatest(JI.eval_code, fr, String(text))
+            val = Base.invokelatest(evaluate, fr, String(text))
             val === nothing || REPL.ends_with_semicolon(text) || Base.invokelatest(display, val)
         catch e
             printstyled("ERROR: "; color = :red, bold = true)
@@ -228,7 +236,7 @@ function warm()
             end
             fr = JI.enter_call(sqrt, 2.0)
             variables(fr)
-            JI.eval_code(fr, "1 + 1")
+            evaluate(fr, "1 + 1")
         catch
             # only a speed-up
         finally

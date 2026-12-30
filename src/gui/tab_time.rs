@@ -136,6 +136,7 @@ impl TimeTab {
             }
             self.runs.clear();
             self.cur = None;
+            (self.summary, self.info) = (vec![], vec![]);
             if p.theory.is_none() && self.lin == 0 {
                 self.lin = 1;
             }
@@ -587,7 +588,13 @@ impl TimeTab {
         }
         if std::mem::take(&mut self.whole) {
             diagram.leave();
-            self.on_plant(&shared.registry);
+            // the same plant again: only the 3-D view is new
+            if let Some(p) = self.sys.plant.clone() {
+                self.view.set_plant(&p);
+                if self.sys.sel == super::common::SysSel::Builder {
+                    self.ic.seed_if_new(&p, &shared.registry);
+                }
+            }
             rerun |= self.auto;
         }
         rerun |= self.io.take(&shared.pick.plant) && self.auto;

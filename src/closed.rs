@@ -39,6 +39,10 @@ pub fn residual(d: &mut Data) -> (DVector<f64>, Mat) {
 
 /// Least-squares minimum-norm solution of A x = b.
 fn lstsq(a: &Mat, b: &Mat) -> Mat {
+    // (every joint was given a value: nothing is free to follow)
+    if a.nrows() == 0 || a.ncols() == 0 {
+        return Mat::zeros(a.ncols(), b.ncols());
+    }
     let s = a.clone().svd(true, true);
     let tol = 1e-9 * s.singular_values.iter().fold(0.0f64, |m, v| m.max(*v));
     s.solve(b, tol.max(1e-300)).unwrap_or_else(|_| Mat::zeros(a.ncols(), b.ncols()))

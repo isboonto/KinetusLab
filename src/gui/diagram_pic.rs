@@ -172,10 +172,13 @@ impl Picture {
         let c = &self.choice;
         if c.whole {
             if !self.reaches {
-                return (format!("Nothing in the diagram leads from {} to {}: this output does not answer to this input.",
-                                c.ins.join(", "), c.outs.join(", ")), true);
+                return (format!("Nothing in the diagram leads from {} to {}: {} not answer to {}.", c.ins.join(", "), c.outs.join(", "),
+                                if c.outs.len() > 1 { "these outputs do" } else { "this output does" },
+                                if c.ins.len() > 1 { "these inputs" } else { "this input" }), true);
             }
-            let mut t = "Filled: the way from the input to the output, loops included.".to_string();
+            let many = |v: &[String], one: &'static str, all: &'static str| if v.len() > 1 { all } else { one };
+            let (ins, outs) = (many(&c.ins, "the input", "the inputs"), many(&c.outs, "the output", "the outputs"));
+            let mut t = format!("Filled: the way from {ins} to {outs}, loops included.");
             // why the others are not filled: the first few by name
             let (mut held, mut shows, mut rest) = (vec![], vec![], vec![]);
             for b in self.d.blocks.iter().filter(|b| !self.strong.contains(&b.id) && b.kind.btype() != BType::World) {
@@ -188,7 +191,7 @@ impl Picture {
                 why.push(format!("{} (held at t = 0's value)", list(&held)));
             }
             if !rest.is_empty() {
-                why.push(format!("{} (no effect on this output)", list(&rest)));
+                why.push(format!("{} (no effect on {})", list(&rest), many(&c.outs, "this output", "these outputs")));
             }
             if !shows.is_empty() {
                 why.push(format!("{} (only {} signals)", list(&shows), if shows.len() > 1 { "take" } else { "takes" }));

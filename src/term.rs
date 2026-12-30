@@ -27,18 +27,19 @@ pub struct Style {
     pub inverse: bool,
 }
 
-/// One column. A wide character (CJK) is followed by a cell with `c == '\0'`; combining marks
-/// (`x̂`, Thai vowels) are kept with the character they sit on.
+/// One column. A wide character (CJK) is followed by a cell with `c == '\0'`. A combining mark (`x̂`, Thai
+/// vowels) has a column of its own, as in Windows' console: the program behind places its text by those
+/// columns, so with any other count it would write over the wrong place. The window draws the mark on the
+/// character before it ([`Row::seen`]).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Cell {
     pub c: char,
-    pub marks: [char; 2],
     pub style: Style,
 }
 
 impl Default for Cell {
     fn default() -> Cell {
-        Cell { c: ' ', marks: ['\0'; 2], style: Style::default() }
+        Cell { c: ' ', style: Style::default() }
     }
 }
 
@@ -46,8 +47,11 @@ impl Cell {
     pub fn push_to(&self, s: &mut String) {
         if self.c != '\0' {
             s.push(self.c);
-            s.extend(self.marks.iter().filter(|m| **m != '\0'));
         }
+    }
+    /// a combining mark: it sits on the character before it
+    pub fn is_mark(&self) -> bool {
+        !self.c.is_ascii() && self.c.width() == Some(0)
     }
     fn blank(&self) -> bool {
         self.c == ' ' && self.style.bg == Col::Default && !self.style.inverse && !self.style.underline
@@ -64,6 +68,20 @@ pub struct Row {
 impl Row {
     fn used(&self) -> usize {
         self.cells.iter().rposition(|c| !c.blank()).map_or(0, |i| i + 1)
+    }
+    /// Where column `x` is drawn: the combining marks before it take no room.
+    pub fn seen(&self, x: usize) -> usize {
+        x - self.cells[..x.min(self.cells.len())].iter().filter(|c| c.is_mark()).count()
+    }
+    /// The column drawn at place `v` (the other way round of [`Row::seen`]).
+    pub fn column(&self, v: usize) -> usize {
+        let mut seen = 0;
+        for (x, c) in self.cells.iter().enumerate() {
+            if c.is_mark() { continue }
+            if seen == v { return x }
+            seen += 1;
+        }
+        self.cells.len() + v - seen
     }
     pub fn text(&self) -> String {
         let mut s = String::new();
@@ -175,6 +193,13 @@ impl Term {
         self.drop_scrollback();
         self.drop_on_clear = true;
     }
+    /// Forget the text above the cursor's row while a program runs. The cursor stays: the program does not
+    /// know that anything was cleared, and goes on writing where it was.
+    pub fn clear_above(&mut self) {
+        self.drop_scrollback();
+        let empty = blank_row(self.cols);
+        self.screen[..self.cy].fill(empty);
+    }
     fn drop_scrollback(&mut self) {
         self.base += self.scrollback.len();
         self.scrollback.clear();
@@ -259,7 +284,9 @@ impl Term {
         while i < all.len() {
             // one line: rows i..=j
             let mut j = i;
-            while all[j].wrapped && j + 1 < all.len() {
+            // (a line that crosses the top of the screen stays in two: Windows' console has only its tail,
+            // and what it writes next is placed by its own rows)
+            while all[j].wrapped && j + 1 < all.len() && j + 1 != old_top {
                 j += 1;
             }
             if (i..=j).contains(&old_top) {
@@ -271,7 +298,7 @@ impl Term {
                 if k == cursor_at.0 {
                     cursor = Some(cells.len() + cursor_at.1);
                 }
-                cells.extend(&r.cells[..if k < j { r.cells.len() } else { r.used() }]);
+                cells.extend(&r.cells[..if r.wrapped { r.cells.len() } else { r.used() }]);
             }
             let n = cells.len().max(cursor.map_or(0, |c| c + 1)).max(1);
             cells.resize(n, Cell::default());
@@ -286,14 +313,20 @@ impl Term {
                     at = (out.len(), c - a);
                 }
                 let mut r = cells[a..b].to_vec();
-                r.resize(cols, Cell::default());
-                out.push(Row { cells: r, wrapped: b < n });
+                let on = b == n && all[j].wrapped;
+                if !on {
+                    r.resize(cols, Cell::default());
+                }
+                out.push(Row { cells: r, wrapped: b < n || on });
                 a = b;
             }
             i = j + 1;
         }
         let top = top.max(out.len().saturating_sub(rows));
         let mut screen = out.split_off(top);
+        for r in &mut screen {
+            r.cells.resize(cols, Cell::default());
+        }
         screen.resize(rows, blank_row(cols));
         self.scrollback = out.into();
         self.screen = screen;
@@ -388,17 +421,7 @@ impl Term {
     }
 
     fn put(&mut self, c: char) {
-        let w = c.width().unwrap_or(0);
-        if w == 0 {
-            // a combining mark joins the character before it
-            let x = if self.wrap_next { self.cx } else { self.cx.saturating_sub(1) };
-            let cells = &mut self.screen[self.cy].cells;
-            let x = if cells[x].c == '\0' { x.saturating_sub(1) } else { x };
-            if let Some(m) = cells[x].marks.iter_mut().find(|m| **m == '\0') {
-                *m = c;
-            }
-            return;
-        }
+        let w = c.width().unwrap_or(1).max(1);
         if self.wrap_next || self.cx + w > self.cols {
             self.screen[self.cy].wrapped = true;
             self.cx = 0;
@@ -413,9 +436,9 @@ impl Term {
         if x + w < cells.len() && cells[x + w].c == '\0' {
             cells[x + w] = Cell::default();
         }
-        cells[x] = Cell { c, marks: ['\0'; 2], style };
+        cells[x] = Cell { c, style };
         if w == 2 {
-            cells[x + 1] = Cell { c: '\0', marks: ['\0'; 2], style };
+            cells[x + 1] = Cell { c: '\0', style };
         }
         self.wrap_next = x + w >= self.cols;
         self.cx = (x + w).min(self.cols - 1);
@@ -670,7 +693,38 @@ mod tests {
             t.feed(&[b]);
         }
         assert_eq!(all(&t), ["θ漢x\u{302}ก\u{e35}"]);
-        assert_eq!(t.cx, 5);
+        assert_eq!(t.cx, 7);
+        let r = t.row(0).unwrap();
+        // drawn without a gap: the mark on its x, the ก after it
+        assert_eq!((0..8).map(|x| r.seen(x)).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 4, 5, 5]);
+        assert_eq!((0..7).map(|v| r.column(v)).collect::<Vec<_>>(), [0, 1, 2, 3, 5, 7, 8]);
+        // marks count as columns where a line wraps, as in Windows' console
+        assert_eq!(all(&term(4, 3, "x\u{302}x\u{302}x\u{302}\r\nb")), ["x\u{302}x\u{302}x\u{302}", "b"]);
+        assert_eq!(term(4, 3, "x\u{302}x\u{302}x\u{302}").cy, 1);
+    }
+
+    /// A wrapped line whose start has scrolled away: the screen keeps the rows Windows' console has, so its
+    /// repaint after a resize does not write over another line.
+    #[test]
+    fn a_line_across_the_top_is_not_pulled_back_onto_the_screen() {
+        let mut t = term(5, 3, "abcdefghij\r\nk\r\nl");
+        assert_eq!((t.screen_top(), t.row(1).unwrap().text().as_str()), (1, "fghij"));
+        t.resize(20, 3);
+        assert_eq!(all(&t), ["abcdefghij", "k", "l"]);
+        assert_eq!((t.screen_top(), t.row(1).unwrap().text().as_str(), t.cy), (1, "fghij", 2));
+        t.feed(b"\x1b[Hfghij\x1b[K\r\nk\x1b[K\r\nl\x1b[K");
+        assert_eq!(all(&t), ["abcdefghij", "k", "l"]);
+        t.resize(4, 3);
+        assert_eq!(all(&t), ["abcdefghij", "k", "l"]);
+    }
+
+    #[test]
+    fn clearing_during_a_run_leaves_the_cursor_where_the_program_has_it() {
+        let mut t = term(10, 4, "1\r\n2\r\n3\r\n4\r\n5\r\nab");
+        t.clear_above();
+        assert_eq!((t.cx, t.cy), (2, 3));
+        t.feed(b"c\x1b[4;1HX\r\nend");
+        assert_eq!(all(&t).join("|").trim_start_matches('|'), "Xbc|end");
     }
 
     #[test]

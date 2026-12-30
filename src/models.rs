@@ -407,7 +407,7 @@ fn two_mass_theory(p: &Params) -> Theory {
         outputs: vec![("x1".into(), unit(4, 0)), ("x2".into(), unit(4, 1)), ("v1".into(), unit(4, 2)), ("v2".into(), unit(4, 3))],
         equations: vec![
             r"\begin{aligned} m_1\ddot{x}_1 &= -k_1 x_1 - c_1\dot{x}_1 + k_2(x_2 - x_1) + c_2(\dot{x}_2 - \dot{x}_1) \\ m_2\ddot{x}_2 &= -k_2(x_2 - x_1) - c_2(\dot{x}_2 - \dot{x}_1) + F \end{aligned}".into(),
-            r"Fourth-order system with two resonances. The force acts on $m_2$: $X_2(s)/F(s)$ has an anti-resonance (a pair of lightly damped zeros, where $m_1$ on $k_1$ absorbs the motion), while $X_1(s)/F(s)$ has only one real zero.".into(),
+            r"Fourth-order system with two resonances. The force acts on $m_2$: $X_2(s)/F(s)$ has an anti-resonance (a pair of lightly damped zeros, where $m_1$ on $k_1$ and $k_2$ absorbs the motion, near $\sqrt{(k_1+k_2)/m_1}$), while $X_1(s)/F(s)$ has only one real zero.".into(),
         ],
         info: vec![],
     }

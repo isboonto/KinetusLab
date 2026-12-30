@@ -90,6 +90,12 @@ pub fn polyval_c(p: &[f64], s: Complex64) -> Complex64 {
 /// SISO state space -> transfer function num/den (like scipy.signal.ss2tf).
 /// `b` is a column (n), `c` a row (n), `d` scalar.
 pub fn ss2tf(a: &Mat, b: &DVector<f64>, c: &DVector<f64>, d: f64) -> (Vec<f64>, Vec<f64>) {
+    let (num, den) = ss2tf_raw(a, b, c, d);
+    (clean_num(&num, &den), den)
+}
+
+/// [`ss2tf`] with the numerator's noise left in.
+pub fn ss2tf_raw(a: &Mat, b: &DVector<f64>, c: &DVector<f64>, d: f64) -> (Vec<f64>, Vec<f64>) {
     let n = a.nrows();
     if n == 0 {
         return (vec![d], vec![1.0]);
@@ -99,7 +105,7 @@ pub fn ss2tf(a: &Mat, b: &DVector<f64>, c: &DVector<f64>, d: f64) -> (Vec<f64>, 
     let p2 = poly_from_roots(&eig(&abc));
     // num = poly(A - BC) + (D - 1) den
     let num = polyadd(&p2, &polyscale(&den, d - 1.0));
-    (clean_num(&num, &den), den)
+    (num, den)
 }
 
 /// `ss2tf` followed by `minreal`: the transfer function as students should see it.
@@ -117,6 +123,12 @@ pub const MINREAL_TOL: f64 = 1e-4;
 /// s·N(s) / (s·D(s)) from `ss2tf`: the s = 0 pole is not part of the transfer function and must not
 /// be shown as a pole (or make a speed loop look marginally stable). The gain is kept.
 pub fn minreal(num: &[f64], den: &[f64], tol: f64) -> (Vec<f64>, Vec<f64>) {
+    let (n, d) = cancel(num, den, tol);
+    if d.len() == trim_leading(den).len() { (n, d) } else { (clean_num(&n, &d), d) }
+}
+
+/// [`minreal`] with the numerator's noise left in.
+pub fn cancel(num: &[f64], den: &[f64], tol: f64) -> (Vec<f64>, Vec<f64>) {
     let num = trim_leading(num);
     let den = trim_leading(den);
     if num.len() < 2 || den.len() < 2 || num.iter().all(|&c| c == 0.0) {
@@ -140,7 +152,7 @@ pub fn minreal(num: &[f64], den: &[f64], tol: f64) -> (Vec<f64>, Vec<f64>) {
     }
     let n = polyscale(&poly_from_roots(&keep_z), num[0]);
     let d = polyscale(&poly_from_roots(&ps), den[0]);
-    (clean_num(&n, &d), d)
+    (n, d)
 }
 
 /// Remove numerical noise from the numerator of num/den: rounding, and the finite differences of

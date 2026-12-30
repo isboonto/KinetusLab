@@ -57,6 +57,8 @@ struct Doc {
     path: Option<PathBuf>,
     text: String,
     saved: String,
+    /// the file has Windows line ends (\r\n): it is written with them again
+    crlf: bool,
     untitled: usize,
     /// cursor / selection (character indices)
     cursor: Option<(usize, usize)>,
@@ -118,6 +120,11 @@ impl Doc {
         self.text != self.saved
     }
 
+    /// The text as it is written to the file.
+    fn for_disk(&self) -> String {
+        if self.crlf { self.text.replace('\n', "\r\n") } else { self.text.clone() }
+    }
+
     /// The text on disk when another program changed the file since it was read or saved here.
     fn changed_outside(&self) -> Option<String> {
         let t = std::fs::read_to_string(self.path.as_ref()?).ok()?.replace("\r\n", "\n");
@@ -158,6 +165,11 @@ struct Find {
 }
 
 /// The character ranges where `q` occurs in `text` (`case`: match case; `word`: whole words only).
+/// The first match at or after `from`; after the last one, the first of the text.
+fn next_match(hits: &[(usize, usize)], from: usize) -> Option<usize> {
+    (!hits.is_empty()).then(|| hits.iter().position(|h| h.0 >= from).unwrap_or(0))
+}
+
 fn find_matches(text: &str, q: &str, case: bool, word: bool) -> Vec<(usize, usize)> {
     if q.is_empty() {
         return vec![];
@@ -810,7 +822,7 @@ impl Ide {
                             *n += t.matches('✓').count();
                         }
                     }
-                    self.view.term.feed(&b);
+                    self.view.feed(&b);
                     let r = std::mem::take(&mut self.view.term.reply);
                     if let Some(s) = self.session.as_ref().filter(|_| !r.is_empty()) {
                         s.keys(&r);
@@ -1029,7 +1041,7 @@ impl Ide {
 
     fn new_doc(&mut self, text: String) {
         self.untitled += 1;
-        self.docs.push(Doc { path: None, saved: String::new(), text, untitled: self.untitled, cursor: None, dots: vec![] });
+        self.docs.push(Doc { path: None, saved: String::new(), crlf: false, text, untitled: self.untitled, cursor: None, dots: vec![] });
         self.cur = self.docs.len() - 1;
     }
 
@@ -1041,12 +1053,13 @@ impl Ide {
         }
         match std::fs::read_to_string(p) {
             Ok(text) => {
+                let crlf = text.contains("\r\n");
                 let text = text.replace("\r\n", "\n");
                 // replace an untouched empty Untitled tab
                 if self.docs.len() == 1 && self.docs[0].path.is_none() && self.docs[0].text.is_empty() {
                     self.docs.clear();
                 }
-                self.docs.push(Doc { path: Some(p.to_path_buf()), saved: text.clone(), text, untitled: 0, cursor: None, dots: vec![] });
+                self.docs.push(Doc { path: Some(p.to_path_buf()), saved: text.clone(), crlf, text, untitled: 0, cursor: None, dots: vec![] });
                 self.cur = self.docs.len() - 1;
                 self.mode = Mode::Edit;
                 self.push_recent(p);
@@ -1084,7 +1097,7 @@ impl Ide {
                 None => return false,
             },
         };
-        match std::fs::write(&path, &d.text) {
+        match std::fs::write(&path, d.for_disk()) {
             Ok(()) => {
                 d.saved = d.text.clone();
                 d.path = Some(path.clone());
@@ -1175,7 +1188,7 @@ impl Ide {
         };
         if let (Some(s), Some(_)) = (&self.session, &self.paused) {
             // into the debug> prompt
-            s.keys(format!("{}\r", code.trim().replace('\n', ";")).as_bytes());
+            s.keys(&super::ide_term::prompt_keys(&code));
         } else if !code.trim().is_empty() {
             self.submit(code);
         }
@@ -1561,9 +1574,9 @@ impl Ide {
             if let Some(&(a, b)) = self.find.cur.and_then(|c| hits.get(c)) {
                 let (ba, bb) = (byte_of(&d.text, a), byte_of(&d.text, b));
                 d.text.replace_range(ba..bb, &self.find.with);
-                let n = find_matches(&d.text, &self.find.query, self.find.case, self.find.word).len();
-                self.find.cur = (n > 0).then(|| self.find.cur.unwrap_or(0).min(n - 1));
-                self.find_jump = n > 0;
+                let next = find_matches(&d.text, &self.find.query, self.find.case, self.find.word);
+                self.find.cur = next_match(&next, a + self.find.with.chars().count());
+                self.find_jump = self.find.cur.is_some();
             }
         }
         if repl_all {
@@ -2166,7 +2179,7 @@ impl Ide {
                 // a new query: the first match from the cursor on
                 if self.find.query != self.find.last {
                     let from = d.cursor.map_or(0, |c| c.0);
-                    self.find.cur = (!hits.is_empty()).then(|| hits.iter().position(|h| h.0 >= from).unwrap_or(0));
+                    self.find.cur = next_match(&hits, from);
                     self.find.last = self.find.query.clone();
                     self.find_jump = self.find.cur.is_some();
                 }
@@ -2231,7 +2244,9 @@ impl Ide {
         match &self.session {
             // Ctrl+L: the REPL draws its prompt again
             Some(s) if self.ready && self.busy.is_none() => s.keys(b"\x0c"),
-            _ => self.view.term.feed(b"\x1b[H\x1b[2J"),
+            // a program that writes, or debug>: the row it is in stays
+            Some(_) => self.view.term.clear_above(),
+            None => self.view.term.feed(b"\x1b[H\x1b[2J"),
         }
         self.view.focus = true;
     }
@@ -2749,7 +2764,9 @@ fn focus(ctx: &egui::Context) {
 fn args() -> (bool, Option<PathBuf>) {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let run = a.iter().any(|x| x == "--run");
-    let file = a.iter().find(|x| !x.starts_with("--")).map(PathBuf::from).filter(|p| p.is_file());
+    let file = a.iter().find(|x| !x.starts_with("--")).map(PathBuf::from).filter(|p| p.is_file())
+        // the whole path: Julia works in the editor's folder, not in the terminal's
+        .map(|p| std::fs::canonicalize(&p).map(|c| PathBuf::from(plain(&c))).unwrap_or(p));
     (run, file)
 }
 
@@ -3147,7 +3164,7 @@ pub fn run() {
     }
     if !solo && super::ide_link::send("PING").is_ok() {
         let (run, file) = args();
-        let file = file.map(|p| plain(&std::fs::canonicalize(&p).unwrap_or(p)));
+        let file = file.map(|p| plain(&p));
         let cmd = match (run, file) {
             (true, Some(f)) => format!("RUN {f}"),
             (false, Some(f)) => format!("OPEN {f}"),
@@ -3190,12 +3207,35 @@ pub fn run() {
 mod dot_tests {
     use super::{Doc, code_line, moved_dots};
 
+    /// A file with Windows line ends keeps them; a new one has \n.
+    #[test]
+    fn line_ends_stay() {
+        let mut d = Doc { path: None, text: "a\nb\n".into(), saved: String::new(), crlf: true, untitled: 0, cursor: None, dots: vec![] };
+        assert_eq!(d.for_disk(), "a\r\nb\r\n");
+        d.crlf = false;
+        assert_eq!(d.for_disk(), "a\nb\n");
+    }
+
+    /// Replace goes to the next match after the text put in, also when that text contains the word looked for.
+    #[test]
+    fn replace_goes_on_after_its_own_text() {
+        let (mut t, with) = ("kp = 1; y = kp * e; kp".to_string(), "kp2");
+        let mut cur = Some(0);
+        for want in ["kp2 = 1; y = kp * e; kp", "kp2 = 1; y = kp2 * e; kp", "kp2 = 1; y = kp2 * e; kp2"] {
+            let (a, b) = super::find_matches(&t, "kp", true, false)[cur.unwrap()];
+            t.replace_range(a..b, with);
+            assert_eq!(t, want);
+            cur = super::next_match(&super::find_matches(&t, "kp", true, false), a + with.len());
+        }
+        assert_eq!((cur, super::next_match(&[], 0)), (Some(0), None));
+    }
+
     /// A file another program changes: a tab without edits follows it, a tab with edits notices.
     #[test]
     fn a_file_changed_outside() {
         let p = std::env::temp_dir().join(format!("kl_outside_{}.jl", std::process::id()));
         std::fs::write(&p, "x = 1\r\n").unwrap();
-        let mut d = Doc { path: Some(p.clone()), text: "x = 1\n".into(), saved: "x = 1\n".into(), untitled: 0, cursor: None, dots: vec![] };
+        let mut d = Doc { path: Some(p.clone()), text: "x = 1\n".into(), saved: "x = 1\n".into(), crlf: true, untitled: 0, cursor: None, dots: vec![] };
         assert!(d.changed_outside().is_none() && !d.follow_disk(), "line ends are no change");
         std::fs::write(&p, "x = 2\n").unwrap();
         assert!(d.follow_disk());

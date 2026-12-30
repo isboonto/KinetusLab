@@ -226,8 +226,9 @@ pub static PAGES: &[Page] = &[
         params: &[("Stiffness", "k [N/m]"),
                   ("Damping", "c [N·s/m], on the rate of change of the length"),
                   ("Rest length", "L₀ [m]. 0 does not mean a spring of zero length: it means 'use the distance between B and F \
-                                   at the start', so the spring gives no force at t = 0")],
-        notes: &["Rest length 0 (the default) = the starting distance: the mechanism starts at rest unless something else moves it.",
+                                   with every joint at 0' (or at its Spring equilibrium, if you set one)")],
+        notes: &["Rest length 0 (the default): the spring gives no force with every joint at 0. A joint with an Initial position starts with the spring \
+                  already stretched or compressed; type the starting distance as Rest length for no force at t = 0.",
                  "It is not along a joint axis: for a spring on a joint, use the joint's own Spring stiffness.",
                  "Coupled pendulums: a Spring-Damper between the two bobs."],
         mujoco: "a <spatial> tendon between two sites, with stiffness, damping and springlength",

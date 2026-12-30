@@ -1,7 +1,7 @@
 //! Julia Editor's Command Window against a real Julia: keys go in as a student types them, and the
 //! screen and the link beside it are read back. Skipped when Julia or the project is missing.
 
-use kinetuslab::gui::ide_term::{Ev, Session};
+use kinetuslab::gui::ide_term::{Ev, Session, prompt_keys};
 use kinetuslab::julia as jl;
 use kinetuslab::term::Term;
 use std::time::{Duration, Instant};
@@ -238,6 +238,9 @@ fn red_dots_pause_the_code() {
     r.until("error", 60, |r| r.screen().contains("UndefVarError"));
     r.s.keys(b"b = 100\r");
     r.until("new value", 20, |r| r.screen().contains("\n100\n"));
+    // F9 on several lines: a comment ends with its line, an open bracket goes on, every statement runs
+    r.s.keys(&prompt_keys("b = 1  # gain\nb = max(b,\n\t  40)\nk2 = b + 2\nb = k2 + 58\n"));
+    r.until("several lines", 20, |r| r.screen().contains("\n100\n\n") && r.screen().matches("\n100\n").count() == 2);
     // step, step out, and on
     r.ctrl.clear();
     r.s.keys(over.as_bytes());
@@ -297,6 +300,33 @@ fn red_dots_pause_the_code() {
     let (s, _) = r.run("g(5)\r");
     assert!(s.contains("\n11"), "{s}");
     assert!(!r.ctrl.iter().any(|l| l.starts_with("PAUSE")), "{:?}", r.ctrl);
+    drop(r);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Long lines, accents and a changing window size: no line is lost or written over. (The Command Window waits for a
+/// pause in the output before it resizes, as here.)
+#[test]
+fn resizing_keeps_every_line() {
+    let Some((mut r, dir)) = rig("resize") else { return };
+    r.s.keys("for i in 1:120; println(\"line \", i, \" x\u{302} = \", \"θ\u{307}abc \"^(i % 23), \"end\", i); end\r".as_bytes());
+    r.until("the last line", 60, |r| r.screen().contains("end120\n"));
+    r.until("prompt", 20, |r| r.screen().trim_end().ends_with("\njulia>"));
+    let want: Vec<String> = (1..=120).map(|i| format!("line {i} x\u{302} = {}end{i}", "θ\u{307}abc ".repeat(i % 23))).collect();
+    for (c, h) in [(60, 24), (133, 40), (47, 30), (100, 24), (81, 51), (110, 24)] {
+        r.t.resize(c, h);
+        r.s.resize(c, h);
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(400) {
+            r.pump();
+        }
+        let got: Vec<String> = r.t.lines_from(0).join("").split("line ").skip(1).map(|l| format!("line {}", l.trim_end_matches("julia> ").trim_end())).collect();
+        // (a line across the top of the screen is in two parts: the text is compared, not the rows)
+        let lost: Vec<&String> = want.iter().filter(|w| !got.iter().any(|g| g.starts_with(w.as_str()))).collect();
+        assert!(lost.is_empty() && got.len() >= want.len(), "at {c}×{h}: {} lines, lost {lost:?}\n{}", got.len(), r.screen());
+    }
+    r.s.keys(b"6 * 7\r");
+    r.until("value", 20, |r| r.screen().contains("\n42"));
     drop(r);
     let _ = std::fs::remove_dir_all(&dir);
 }

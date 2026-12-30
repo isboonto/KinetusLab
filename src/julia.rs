@@ -240,6 +240,8 @@ pub struct Julia {
     stdin: ChildStdin,
     rx: Receiver<String>,
     console: Arc<Mutex<Vec<String>>>,
+    /// it did not answer in time and was stopped
+    gave_up: bool,
     /// the HELLO line once Julia is up (package and MuJoCo versions)
     pub hello: Option<String>,
     /// SETUP replies that arrived while waiting for another reply, by slot
@@ -275,7 +277,7 @@ impl Julia {
                 }
             }
         });
-        Ok(Julia { child, stdin, rx, console, hello: None, setup_replies: Default::default() })
+        Ok(Julia { child, stdin, rx, console, gave_up: false, hello: None, setup_replies: Default::default() })
     }
 
     /// Non-blocking: Ok(true) once Julia has said HELLO, Err if it exited.
@@ -306,6 +308,9 @@ impl Julia {
 
     /// Non-blocking read of one reply line.
     pub fn try_reply(&mut self) -> Result<Option<String>, String> {
+        if self.gave_up {
+            return Err(self.exit_message());
+        }
         match self.rx.try_recv() {
             Ok(l) => Ok(Some(l)),
             Err(TryRecvError::Empty) => Ok(None),
@@ -319,7 +324,12 @@ impl Julia {
         loop {
             let l = match self.rx.recv_timeout(timeout) {
                 Ok(l) => l,
-                Err(RecvTimeoutError::Timeout) => return Err(format!("Julia did not answer within {:.0} s", timeout.as_secs_f64())),
+                Err(RecvTimeoutError::Timeout) => {
+                    // its late answer would be read as the answer to the next question: this Julia is stopped
+                    self.gave_up = true;
+                    kill_tree(&mut self.child);
+                    return Err(format!("Julia did not answer within {:.0} s", timeout.as_secs_f64()));
+                }
                 Err(RecvTimeoutError::Disconnected) => return Err(self.exit_message()),
             };
             match split_setup_reply(&l) {

@@ -168,8 +168,6 @@ impl LinearTab {
         let hi = y.iter().cloned().fold(f64::MIN, f64::max);
         let span = (hi - lo).max(1e-6);
         self.diverged = yl.iter().any(|v| !v.is_finite() || *v > hi + 2.0 * span || *v < lo - 2.0 * span);
-        // clip the diverging linear prediction so the nonlinear response stays readable
-        let yl = yl.into_iter().map(|v| if v.is_finite() { v.clamp(lo - 2.0 * span, hi + 2.0 * span) } else { hi + 2.0 * span }).collect();
         self.view.set_trajectory(res.t.clone(), res.qpos, true);
         self.sim = Some((t, y, yl));
     }
@@ -304,7 +302,14 @@ impl LinearTab {
         }
         if std::mem::take(&mut self.whole_shown) {
             self.whole.leave();
-            self.seen_gen = u64::MAX;
+            // the same plant again: only the 3-D view is new
+            if let Some(p) = self.sys.plant.clone().filter(|_| self.sys.generation == self.seen_gen) {
+                self.view.set_plant(&p);
+                if self.sys.sel == super::common::SysSel::Builder {
+                    self.op.seed_if_new(&p, &shared.registry);
+                }
+                recompute = true;
+            }
         }
         let out_before = self.io.i_out;
         recompute |= self.io.take(&shared.pick.plant);
@@ -478,12 +483,16 @@ impl LinearTab {
                     });
                     return;
                 }
+                // clip the diverging linear prediction so the nonlinear response stays readable (the CSV has it whole)
+                let (lo, hi) = y.iter().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+                let room = 2.0 * (hi - lo).max(1e-6);
+                let shown: Vec<f64> = yl.iter().map(|v| if v.is_finite() { v.clamp(lo - room, hi + room) } else { hi + room }).collect();
                 Plot::new("lin_resp").height(h).width(w).legend(plot_legend()).axes()
                     .x_axis_label("t [s]").y_axis_label(out)
                     .show(ui, |pu| {
                         pu.line(Line::new("MuJoCo", pts(t, y)).color(pal().mj).width(2.2));
                         pu.line(Line::new(if self.diverged { "linearised model (clipped: diverges)" } else { "linearised model" },
-                                          pts(t, yl)).color(pal().th).width(1.8).style(LineStyle::dashed_loose()));
+                                          pts(t, &shown)).color(pal().th).width(1.8).style(LineStyle::dashed_loose()));
                         if let Some(c) = cursor {
                             pu.vline(VLine::new("", c).color(pal().cursor));
                         }

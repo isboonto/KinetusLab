@@ -72,6 +72,8 @@ pub struct Pick {
     seen: u64,
     /// counts the changes of `diagram`: the pages set up again when it is another one
     pub version: u64,
+    /// counts every edit, a moved block too: the picture is drawn again
+    drawn: u64,
     /// signals on no Scope that were chosen on the canvas
     probes: Vec<Probe>,
     pub diagram: Option<Arc<DiagramIo>>,
@@ -97,7 +99,7 @@ impl Default for Pick {
     fn default() -> Self {
         // MUJOCO_LAB_ANALYSE=plant starts with Plant only (screenshots)
         let scope = if std::env::var("MUJOCO_LAB_ANALYSE").is_ok_and(|v| v == "plant") { Scope::Plant } else { Scope::Diagram };
-        Pick { scope, seen: u64::MAX, version: 0, probes: vec![], diagram: None, ins: vec![], outs: vec![], plant: IoSelect::default(), builder: false,
+        Pick { scope, seen: u64::MAX, version: 0, drawn: 0, probes: vec![], diagram: None, ins: vec![], outs: vec![], plant: IoSelect::default(), builder: false,
                picture: None, show_run: true }
     }
 }
@@ -117,7 +119,8 @@ impl Pick {
     /// Take over the KinetusLab diagram.
     fn load(&mut self, reg: &Registry) {
         self.seen = reg.live_diagram_version;
-        self.version += 1;
+        self.drawn += 1;
+        let before = self.diagram.take();
         self.diagram = reg.live_diagram.as_ref().zip(reg.live.as_ref()).map(|(d, (name, _))| {
             // a chosen signal stays while its block is there (another model may have a block with its number)
             let mut unscoped = vec![];
@@ -147,6 +150,11 @@ impl Pick {
             }).collect();
             Arc::new(DiagramIo { name: name.clone(), inputs: flat.test_inputs(), outputs, out_ports, unscoped, stop_time: d.stop_time, flat, model, origin })
         });
+        // positions, routes and plot styles change no result: the pages keep theirs
+        let norm = super::tab_scape::normalized;
+        let same = before.zip(self.diagram.as_ref()).is_some_and(|(a, b)| a.name == b.name && a.inputs == b.inputs && a.outputs == b.outputs
+            && a.stop_time == b.stop_time && norm(&a.flat) == norm(&b.flat));
+        self.version += !same as u64;
         let Some(d) = &self.diagram else { return };
         self.ins.retain(|i| d.inputs.iter().any(|x| x.1 == *i));
         self.outs.retain(|o| d.outputs.iter().any(|x| x.0 == *o));
@@ -296,7 +304,7 @@ impl Pick {
         } else {
             (vec![], vec![])
         };
-        let c = Choice { version: self.version, page, whole, ins, outs };
+        let c = Choice { version: self.drawn, page, whole, ins, outs };
         if self.picture.as_ref().is_none_or(|p| p.choice != c) {
             self.picture = Some(Picture::new(d, c));
         }
@@ -538,6 +546,11 @@ mod tests {
         let mut lin = super::super::linear_model::DiagramLinear::new();
         lin.follow(&p);
         assert_eq!(lin.gains_now(), [2.0], "Load → Lag1 → Twice");
+        // a moved block is no new model
+        let v = p.version;
+        d.block_mut(g).unwrap().pos = [340.0, 140.0];
+        show(&mut p, &mut reg, &mut m, Some(d.clone()));
+        assert!(p.version == v && p.diagram.as_ref().unwrap().model == d);
         // an edit keeps it, also with a new name
         d.block_mut(g).unwrap().name = "Double".into();
         show(&mut p, &mut reg, &mut m, Some(d.clone()));

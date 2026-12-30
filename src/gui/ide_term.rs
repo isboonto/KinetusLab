@@ -60,6 +60,10 @@ impl Session {
     pub fn keys(&self, b: &[u8]) {
         self.pty.write(b);
     }
+    /// The window has this many columns and rows now.
+    pub fn resize(&self, cols: usize, rows: usize) {
+        self.pty.resize(cols, rows);
+    }
     /// A command line for the server script; false when the socket is not open.
     pub fn send(&self, line: &str) -> bool {
         self.link.lock().unwrap().as_mut().is_some_and(|s| s.write_all(format!("{line}\n").as_bytes()).is_ok())
@@ -104,6 +108,8 @@ pub struct TermView {
     sel: Option<((usize, usize), (usize, usize))>,
     /// the size the window has room for, and since when it differs from the terminal's
     want: (usize, usize, Instant),
+    /// when the program wrote last
+    fed: Instant,
     pub focus: bool,
     /// scroll to the prompt (something was typed)
     to_end: bool,
@@ -124,7 +130,13 @@ pub fn view_id() -> egui::Id {
 
 impl TermView {
     pub fn new() -> TermView {
-        TermView { term: Term::new(110, MIN_ROWS), sel: None, want: (110, MIN_ROWS, Instant::now()), focus: true, to_end: false }
+        TermView { term: Term::new(110, MIN_ROWS), sel: None, want: (110, MIN_ROWS, Instant::now()), fed: Instant::now(), focus: true, to_end: false }
+    }
+
+    /// What the program wrote.
+    pub fn feed(&mut self, b: &[u8]) {
+        self.fed = Instant::now();
+        self.term.feed(b);
     }
 
     pub fn selected(&self) -> Option<String> {
@@ -170,9 +182,9 @@ impl TermView {
         area.show_viewport(ui, |ui, view| {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), total as f32 * ch), Sense::hover());
             let resp = ui.interact(rect, id, Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Text);
-            let at = |p: Pos2| (first + ((p.y - rect.top()) / ch).clamp(0.0, (total - 1) as f32) as usize,
-                                ((p.x - rect.left()) / cw + 0.3).clamp(0.0, size.0 as f32) as usize);
-            self.mouse(ui, &resp, &at, &mut asked);
+            let place = |p: Pos2| (first + ((p.y - rect.top()) / ch).clamp(0.0, (total - 1) as f32) as usize,
+                                   ((p.x - rect.left()) / cw + 0.3).clamp(0.0, size.0 as f32) as usize);
+            self.mouse(ui, &resp, &place, &mut asked);
             let focused = ui.memory(|m| m.has_focus(id));
             if focused {
                 // Tab, the arrows and Esc belong to the REPL
@@ -188,8 +200,8 @@ impl TermView {
                 let y = rect.top() + i as f32 * ch;
                 let Some(row) = self.term.row(n) else { continue };
                 if let Some((a, b)) = sel.filter(|(a, b)| a.0 <= n && n <= b.0) {
-                    let x0 = if n == a.0 { a.1 } else { 0 };
-                    let x1 = if n == b.0 { b.1 } else { size.0 };
+                    let x0 = if n == a.0 { row.seen(a.1) } else { 0 };
+                    let x1 = if n == b.0 { row.seen(b.1) } else { size.0 };
                     let r = Rect::from_min_max(pos2(rect.left() + x0 as f32 * cw, y), pos2(rect.left() + x1 as f32 * cw, y + ch));
                     p.rect_filled(r, 0.0, ui.visuals().selection.bg_fill);
                 }
@@ -198,7 +210,8 @@ impl TermView {
             // the cursor: a block when the keys go here, an outline when they do not
             if self.term.cursor_on && session.is_some() {
                 let i = self.term.screen_top() - first + self.term.cy;
-                let r = Rect::from_min_size(pos2(rect.left() + self.term.cx as f32 * cw, rect.top() + i as f32 * ch), vec2(cw, ch));
+                let x = self.term.row(self.term.screen_top() + self.term.cy).map_or(self.term.cx, |r| r.seen(self.term.cx));
+                let r = Rect::from_min_size(pos2(rect.left() + x as f32 * cw, rect.top() + i as f32 * ch), vec2(cw, ch));
                 if focused {
                     p.rect_filled(r, 1.0, pal().ink.gamma_multiply(0.45));
                     ui.output_mut(|o| o.ime = Some(egui::output::IMEOutput { rect, cursor_rect: r, should_interrupt_composition: false }));
@@ -224,28 +237,39 @@ impl TermView {
             ctx.request_repaint_after(wait);
             return;
         }
+        // what is still on its way was laid out for the old size: wait for a pause in the output, but not for ever
+        let quiet = Duration::from_millis(100);
+        if session.is_some() && self.fed.elapsed() < quiet && self.want.2.elapsed() < Duration::from_secs(4) {
+            ctx.request_repaint_after(quiet);
+            return;
+        }
         self.term.resize(cols, rows);
         self.sel = None;
         if let Some(s) = session {
-            s.pty.resize(cols, rows);
+            s.resize(cols, rows);
         }
     }
 
-    fn mouse(&mut self, ui: &Ui, resp: &egui::Response, at: &dyn Fn(Pos2) -> (usize, usize), asked: &mut Asked) {
+    fn mouse(&mut self, ui: &Ui, resp: &egui::Response, place: &dyn Fn(Pos2) -> (usize, usize), asked: &mut Asked) {
+        // the row and column under the pointer
+        let columns = |t: &Term, p: Pos2| {
+            let (n, v) = place(p);
+            (n, t.row(n).map_or(v, |r| r.column(v)))
+        };
         let pointer = ui.input(|i| i.pointer.interact_pos());
         if resp.clicked() || resp.drag_started() {
             resp.request_focus();
         }
         if resp.drag_started_by(egui::PointerButton::Primary) {
             let from = ui.input(|i| i.pointer.press_origin()).or(pointer);
-            self.sel = from.map(|p| (at(p), at(p)));
+            self.sel = from.map(|p| columns(&self.term, p)).map(|c| (c, c));
         } else if resp.dragged_by(egui::PointerButton::Primary) {
             if let (Some((_, b)), Some(p)) = (&mut self.sel, pointer) {
-                *b = at(p);
+                *b = columns(&self.term, p);
             }
-        } else if let Some((n, x)) = pointer.filter(|_| resp.double_clicked() || resp.triple_clicked()).map(at) {
+        } else if let Some((n, x)) = pointer.filter(|_| resp.double_clicked() || resp.triple_clicked()).map(|p| columns(&self.term, p)) {
             if let Some(r) = self.term.row(n) {
-                let word = |c: Option<&Cell>| c.is_some_and(|c| c.c.is_alphanumeric() || matches!(c.c, '_' | '!' | '\0'));
+                let word = |c: Option<&Cell>| c.is_some_and(|c| c.c.is_alphanumeric() || c.is_mark() || matches!(c.c, '_' | '!' | '\0'));
                 let (mut a, mut b) = (0, r.cells.len());
                 if resp.double_clicked() {
                     (a, b) = (x.min(r.cells.len()), x);
@@ -331,6 +355,12 @@ impl TermView {
     }
 }
 
+/// Code typed into the debug> prompt (F9 while paused): its line ends as Alt+Enter, so comments and open
+/// brackets keep their meaning; tabs, which ask the prompt for completions, as spaces.
+pub fn prompt_keys(code: &str) -> Vec<u8> {
+    format!("{}\r", code.trim().replace('\t', "    ").replace('\n', "\x1b\r")).into_bytes()
+}
+
 /// What a terminal sends for a key that types no character.
 fn key_bytes(key: Key, m: egui::Modifiers) -> Vec<u8> {
     let modifier = 1 + m.shift as u8 + 2 * m.alt as u8 + 4 * m.ctrl as u8;
@@ -371,22 +401,26 @@ fn key_bytes(key: Key, m: egui::Modifiers) -> Vec<u8> {
 /// The cells of a row: backgrounds, then runs of one style. Characters outside ASCII are placed one by
 /// one, so that a symbol from another font does not shift the columns after it.
 fn draw_row(p: &egui::Painter, cells: &[Cell], at: Pos2, cw: f32, ch: f32, font: &FontId) {
-    let mut i = 0;
+    // `seen`: the place in the window, where marks take no room
+    let (mut i, mut seen) = (0, 0);
     let mut text = String::new();
     while i < cells.len() {
         let st = cells[i].style;
-        let alone = |c: &Cell| !c.c.is_ascii() || c.marks[0] != '\0' || c.c == '\0';
+        // (a mark is drawn with the character before it)
+        let marked = |k: usize| cells.get(k).is_some_and(|c| c.c == '\0' || c.is_mark());
+        let alone = |k: usize| !cells[k].c.is_ascii() || cells[k].c == '\0' || marked(k + 1);
         let mut j = i + 1;
-        if alone(&cells[i]) {
-            while j < cells.len() && cells[j].c == '\0' { j += 1 }
+        if alone(i) {
+            while marked(j) { j += 1 }
         } else {
-            while j < cells.len() && cells[j].style == st && !alone(&cells[j]) { j += 1 }
+            while j < cells.len() && cells[j].style == st && !alone(j) { j += 1 }
         }
         text.clear();
         cells[i..j].iter().for_each(|c| c.push_to(&mut text));
         let (fg, bg) = colours(&st);
-        let x = at.x + i as f32 * cw;
-        let r = Rect::from_min_size(pos2(x, at.y), vec2((j - i) as f32 * cw, ch));
+        let wide = cells[i..j].iter().filter(|c| !c.is_mark()).count();
+        let r = Rect::from_min_size(pos2(at.x + seen as f32 * cw, at.y), vec2(wide as f32 * cw, ch));
+        seen += wide;
         if let Some(bg) = bg {
             p.rect_filled(r, 0.0, bg);
         }
