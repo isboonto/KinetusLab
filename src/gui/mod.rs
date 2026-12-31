@@ -325,7 +325,7 @@ impl App {
     }
 
     /// Test hooks: MUJOCO_LAB_SYSTEM=<key> selects a built-in system in every page, and the KinetusLab
-    /// hooks below (README: Tests).
+    /// hooks below (docs/guide/development.md: Tests).
     fn with_scenario(mut self) -> App {
         self.builder.clip_file = Some(clip_path());
         let want = std::env::var("MUJOCO_LAB_SYSTEM").ok();

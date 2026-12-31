@@ -3027,15 +3027,18 @@ fn model_files_are_safe() {
     let _ = std::fs::remove_dir(&dir);
 }
 
-/// WP59: the teaching texts use today's names. The README, the Teaching guide and block help (non-comment
-/// lines), and KinetusLab.jl's source, README and manual do not mention removed pages or old names, except
-/// the history notes (the rename note at the top of the README, "was removed", "Up to 0.…").
+/// WP59: the teaching texts use today's names. The README, docs/guide, the Teaching guide and block help
+/// (non-comment lines), and KinetusLab.jl's source, README and manual do not mention removed pages or old names,
+/// except the history notes (the rename note at the top of docs/guide/app.md, "was removed", "Up to 0.…").
 #[test]
 fn texts_use_current_names() {
     let old = ["PID page", "Model Builder", "MuJoCo Lab", "Julia Lab", "the Builder's", "Control tab", "Tune preview",
                "Open-loop response"];
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = vec![root.join("README.md"), root.join("src/gui/mod.rs"), root.join("src/gui/block_help.rs")];
+    let guide: Vec<_> = std::fs::read_dir(root.join("docs/guide")).unwrap().flatten().map(|e| e.path()).collect();
+    assert!(guide.len() >= 5, "{guide:?}");
+    files.extend(guide);
     let jl = root.join("../KinetusLab.jl");
     if jl.exists() {
         files.push(jl.join("README.md"));
@@ -3052,13 +3055,13 @@ fn texts_use_current_names() {
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
         let rust = f.extension().is_some_and(|x| x == "rs");
-        let readme = f.ends_with("README.md") && f.starts_with(root) && !f.starts_with(&jl);
+        let history = f.ends_with("guide/app.md");
         for (n, line) in text.lines().enumerate() {
             let t = line.trim_start();
             if rust && (t.starts_with("//") || t.starts_with("#[")) {
                 continue;
             }
-            if (readme && n < 40 && t.starts_with('>')) || line.contains("removed") || line.contains("Up to 0.") {
+            if (history && n < 40 && t.starts_with('>')) || line.contains("removed") || line.contains("Up to 0.") {
                 continue; // history notes
             }
             for o in old {

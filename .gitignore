@@ -2,7 +2,7 @@
 /target/
 /target_*/
 /dist/
-# MuJoCo's official Windows release (download it: see README, "Run")
+# MuJoCo's official Windows release (download it: see docs/guide/development.md)
 /third_party/mujoco-4.1.0/
 # run-time files
 MUJOCO_LOG.TXT
