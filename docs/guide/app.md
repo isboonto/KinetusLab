@@ -998,7 +998,7 @@ MATLAB-like figure windows in LaTeX (Computer Modern) fonts (typed in the comman
 a script calls `display(fig)`; *Julia ▸ Close figures* closes them; closing Julia Editor closes them). CairoMakie
 saves vector PDF/SVG (`paper_theme(columns = 1)` for a journal column); on a PC without OpenGL the command window
 saves the figure as `figure_<n>.pdf`/`.png` instead. *File ▸ Examples ▸ 06_plots.jl* shows them all; the
-KinetusLab.jl README has the details. (`plot!(lab, t, v)` is now `lab_plot!`, so it does not clash with Makie's
+[KinetusLab.jl details](https://github.com/isboonto/KinetusLab.jl/blob/main/docs/details.md#plots-makie) say more. (`plot!(lab, t, v)` is now `lab_plot!`, so it does not clash with Makie's
 `plot!`.) **Edit and export a figure from the menu:** *Julia ▸ ✎ Edit figure…* (as MATLAB's figure Property
 Editor) changes the current figure's title, axis labels (`$…$` is LaTeX), x and y limits, grid, line width, legend
 place and size; *Apply* updates its window (the script is not changed). *Julia ▸ 💾 Export figure (PDF, SVG,

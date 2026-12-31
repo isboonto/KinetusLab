@@ -3034,7 +3034,7 @@ const HELP: &[(&str, &str)] = &[
       (File ▸ Examples) show the whole workflow."),
     ("For MATLAB users",
      "using ControlSystemsBase gives the Control System Toolbox names. Results are matrices (1×N, 1×1×N): \
-      wrap them in vec(…) to plot. Figures need using GLMakie first. The KinetusLab.jl README has the same table."),
+      wrap them in vec(…) to plot. Figures need using GLMakie first. The table of commands is in the KinetusLab.jl manual (Help menu), chapter 9."),
     ("📈 Figures (Makie)",
      "using GLMakie (once per session: it takes a few seconds) draws figures in their own windows, like MATLAB \
       figures: scroll to zoom, right-drag to pan, Ctrl+click to reset. Typed in the command window, bodeplot(G) or \

@@ -3042,6 +3042,7 @@ fn texts_use_current_names() {
     let jl = root.join("../KinetusLab.jl");
     if jl.exists() {
         files.push(jl.join("README.md"));
+        files.push(jl.join("docs/details.md"));
         for d in ["src", "docs/src"] {
             for e in std::fs::read_dir(jl.join(d)).unwrap().flatten() {
                 let p = e.path();

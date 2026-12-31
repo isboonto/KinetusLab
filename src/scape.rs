@@ -6881,7 +6881,7 @@ impl Diagram {
             s += &param_preamble(pe, model_name);
         }
         s += "    outs, ins = output_labels(p), input_labels(p)\n";
-        s += "    out_index(n) = (k = findfirst(==(n), outs); k === nothing ? error(\"the plant has no output '$n' (outputs: $(join(outs, \", \")); names inside subsystems follow their ports (README: Subsystems))\") : k)\n";
+        s += "    out_index(n) = (k = findfirst(==(n), outs); k === nothing ? error(\"the plant has no output '$n' (outputs: $(join(outs, \", \")); names inside subsystems follow their ports)\") : k)\n";
         s += "    in_index(n) = (k = findfirst(==(n), ins); k === nothing ? error(\"the plant has no input '$n' (inputs: $(join(ins, \", \")))\") : k)\n";
         s += "    nu = length(ins)\n";
         s += &head;
