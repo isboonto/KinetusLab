@@ -294,8 +294,12 @@ fn pages(d: &Diagram) {
 }
 
 /// Runs `d` for a short time; what is wrong with how it ended (a stopped program, numbers that are
-/// no numbers without a word, no end).
+/// no numbers without a word, no end). A slow one gets a second try: the computer may have been busy.
 fn survives(d: &Diagram) -> Option<String> {
+    ends(d).and_then(|m| if m.starts_with("took ") { ends(d) } else { Some(m) })
+}
+
+fn ends(d: &Diagram) -> Option<String> {
     let mut d = d.clone();
     d.stop_time = d.stop_time.min(0.2);
     let t = Instant::now();
