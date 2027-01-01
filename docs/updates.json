@@ -2,38 +2,38 @@
     "updates":  [
                     {
                         "part":  "KinetusLab",
-                        "version":  "1.0.0-beta.21",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.21/KinetusLab-1.0.0-beta.21.kinetusupdate",
-                        "sha256":  "09cad79b275713ee45cbeb869a0d0d17a2c6c3a4af5bca3d4e5c0a221895c712",
-                        "size":  9156438,
+                        "version":  "1.0.0-beta.22",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.22/KinetusLab-1.0.0-beta.22.kinetusupdate",
+                        "sha256":  "58dff597d38ea434a5aa1ed63e7fef60fe853cde1d656a0f452f7f4a0ab8e9b0",
+                        "size":  9105408,
                         "requires":  {
-                                         "KinetusLab.jl":  "\u003e=1.0.0-beta.4"
+                                         "KinetusLab.jl":  "\u003e=1.0.0-beta.5"
                                      },
-                        "notes":  "Many bugs fixed in the diagram, Mechanics, Analysis and the Julia Editor; about a third of the memory with every page open; discrete transfer functions keep their slow poles"
+                        "notes":  "Fixes only: no more frozen runs with very large gains, no minutes of waiting with a part very far away, 18 wrong texts corrected. Julia 1.13.6 comes with the full setup"
                     },
                     {
                         "part":  "Julia Editor",
-                        "version":  "1.0.0-beta.6",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.21/Julia-Editor-1.0.0-beta.6.kinetusupdate",
-                        "sha256":  "5604b07c2ee46cedff96c76bce838b9232c8b9bdd13fa0aaeabe8b6e25eaa204",
-                        "size":  4125363,
+                        "version":  "1.0.0-beta.7",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.22/Julia-Editor-1.0.0-beta.7.kinetusupdate",
+                        "sha256":  "c282695a8dbdd07b0560de128bd2d9cd6fda031b8412027bd93ef53a8530b8d5",
+                        "size":  4130688,
                         "requires":  {
-                                         "KinetusLab.jl":  "\u003e=1.0.0-beta.4"
+                                         "KinetusLab.jl":  "\u003e=1.0.0-beta.5"
                                      },
-                        "notes":  "Many bugs fixed in the diagram, Mechanics, Analysis and the Julia Editor; about a third of the memory with every page open; discrete transfer functions keep their slow poles"
+                        "notes":  "Fixes only: no more frozen runs with very large gains, no minutes of waiting with a part very far away, 18 wrong texts corrected. Julia 1.13.6 comes with the full setup"
                     },
                     {
                         "part":  "KinetusLab.jl",
-                        "version":  "1.0.0-beta.4",
-                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.21/KinetusLab.jl-1.0.0-beta.4.kinetusupdate",
-                        "sha256":  "c19ee38b069be4c7f24c7ba54fe79d2980680a56643082e7c76f9d7c2d407959",
-                        "size":  2433756,
-                        "notes":  "Many bugs fixed in the diagram, Mechanics, Analysis and the Julia Editor; about a third of the memory with every page open; discrete transfer functions keep their slow poles"
+                        "version":  "1.0.0-beta.5",
+                        "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.22/KinetusLab.jl-1.0.0-beta.5.kinetusupdate",
+                        "sha256":  "1aeb3ecc88eeaa891e245d3db6e6a3e77c7cee375887859f57ab26baaa0eff89",
+                        "size":  2421472,
+                        "notes":  "Fixes only: no more frozen runs with very large gains, no minutes of waiting with a part very far away, 18 wrong texts corrected. Julia 1.13.6 comes with the full setup"
                     }
                 ],
     "setup":  {
-                  "version":  "1.0.0-beta.21",
-                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.21/KinetusLab-1.0.0-beta.21-Setup.exe",
+                  "version":  "1.0.0-beta.22",
+                  "file":  "https://github.com/isboonto/KinetusLab/releases/download/v1.0.0-beta.22/KinetusLab-1.0.0-beta.22-Setup.exe",
                   "notes":  "the full setup (a new Julia or MuJoCo needs it)"
               }
 }
